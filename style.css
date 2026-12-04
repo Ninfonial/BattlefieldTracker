@@ -163,3 +163,8 @@ body.dragging #toast { opacity:0; }
 .toggle[aria-pressed="true"] { background:var(--accent); color:#171204; }
 
 .status.failed { color:#ff9a9f; font-weight:700; }
+
+/* Token copy badge, top middle */
+.tbadge { position:absolute; top:1px; left:50%; transform:translateX(-50%); z-index:2; min-width:max(13px, calc(var(--cw) * .2)); height:max(13px, calc(var(--cw) * .19)); display:flex; align-items:center; justify-content:center; background:#fff; color:#000; border:1px solid #000; border-radius:4px; font-style:normal; font-weight:900; font-size:max(10px, calc(var(--cw) * .15)); line-height:1; pointer-events:none; }
+.big .tbadge { top:6px; min-width:36px; height:32px; font-size:24px; }
+#ghost .tbadge { left:0; top:-100px; }

@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 5;
+const VERSION = 6;
 // One fixed colour per field, used to show who owns a card.
 const COLORS = [['Red', '#ff3b30'], ['Orange', '#ff9500'], ['Yellow', '#ffe100'], ['Green', '#2ecc40'],
   ['Blue', '#1e9bff'], ['Indigo', '#5b3df5'], ['Violet', '#ff5bd0'], ['White', '#ffffff']];
@@ -100,7 +100,7 @@ const currentPT = c => `${stat(baseP(c), c.counters + c.dp)}/${stat(baseH(c), c.
 
 /* ---------- stacks ----------
    Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE. */
-const identity = c => JSON.stringify([c.o, c.face, c.token, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.tapped]);
+const identity = c => JSON.stringify([c.o, c.face, c.token, c.tcopy, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.tapped]);
 const signature = c => JSON.stringify([c.field, c.section, identity(c)]);
 const alike = (a, b) => identity(a) === identity(b);
 const newGroup = () => 'g' + S.nextId++;
@@ -119,6 +119,8 @@ function normalize() {
   S.version = 2;
   for (const c of Object.values(S.cards)) {
     c.generic ??= 0; c.base ??= null; c.custom ??= {}; c.owner ??= c.field;
+    // Token copies made before the badge existed: tokens whose printed type isn't a token.
+    c.tcopy ??= c.token && !/\b(Token|Emblem)\b/.test(face(c).t || '');
     if (c.section === 'Battles') c.section = 'Other';
     if (upgrading && c.section === 'Creatures' && c.token && is(c, 'Creature')) c.section = 'Tokens';
     if (upgrading && c.section === 'Artifacts' && isEquipment(c)) c.section = 'Equipment';
@@ -152,7 +154,7 @@ function normalize() {
 /* ---------- actions ---------- */
 function newCard(data, field) {
   const id = 'c' + S.nextId++;
-  const c = { id, field, owner: field, custom: {}, host: null, order: S.nextId, o: data.o, n: data.n, faces: structuredClone(data.faces),
+  const c = { id, field, owner: field, custom: {}, tcopy: false, host: null, order: S.nextId, o: data.o, n: data.n, faces: structuredClone(data.faces),
     face: 0, tapped: false, counters: 0, generic: 0, dp: 0, dt: 0, base: null, token: !!data.token, group: null };
   c.section = naturalSection(c);
   S.cards[id] = c;
@@ -174,19 +176,21 @@ async function addFromSearch(entry, field) {
   render();
   if (openId === made) showCard(made);
 }
-function copyCards(id, { amount, keepCounters, p, h, token }) {
+function copyCards(id, { amount, keepCounters, p, h, asToken }) {
   const c = S.cards[id];
   change(() => {
     for (let i = 0; i < amount; i++) {
       const n = newCard(c, c.field);
-      n.face = c.face; n.token = token;
+      n.face = c.face;
+      // A plain copy stays what the original is; a token copy is always a token and wears the T badge.
+      n.token = asToken || c.token; n.tcopy = asToken || c.tcopy;
       n.section = c.host || n.token !== c.token ? naturalSection(n) : c.section;
       if (keepCounters) { n.counters = c.counters; n.generic = c.generic; n.custom = { ...c.custom }; }
       if (p !== '' || h !== '') n.base = { p: p === '' ? null : p, h: h === '' ? null : h };
       n.group = newGroup(); joinPile(n);
     }
   });
-  toast(`${amount} cop${amount > 1 ? 'ies' : 'y'} of ${face(c).n} added`);
+  toast(`${amount} ${asToken ? 'token ' : ''}cop${amount > 1 ? 'ies' : 'y'} of ${face(c).n} added`);
 }
 function copyDialog(id) {
   const c = S.cards[id];
@@ -194,8 +198,6 @@ function copyDialog(id) {
   const count = () => Math.min(50, Math.max(1, Math.floor(Number(amount.value)) || 1));
   const nudge = d => () => { amount.value = Math.min(50, Math.max(1, count() + d)); };
   const keep = el('input', { type: 'checkbox' });
-  const asToken = el('input', { type: 'checkbox' });
-  asToken.checked = c.token || is(c, 'Creature');
   const ptInput = (label, value, printed) => el('input', { type: 'text', value: value ?? '', placeholder: printed ?? '–',
     maxlength: 4, inputmode: 'numeric', 'aria-label': label });
   const p = ptInput('Custom power', c.base?.p, face(c).p), h = ptInput('Custom toughness', c.base?.h, face(c).h);
@@ -204,13 +206,14 @@ function copyDialog(id) {
       btn('+', nudge(1), { 'aria-label': 'One more' })),
     el('label', { class: 'check' }, keep, `Keep counters (${[`+1/+1: ${c.counters}`, `generic: ${c.generic}`,
       ...customList(c).map(([k, v]) => `${k}: ${v}`)].join(', ')})`),
-    el('label', { class: 'check' }, asToken, 'Copies are tokens'),
     el('div', { class: 'custom' }, el('span', {}, 'Custom P/T'), p, el('b', {}, '/'), h),
     el('small', { class: 'hint' }, 'Leave blank to use the printed values.'),
-    btn('Add', () => {
-      const opts = { amount: count(), keepCounters: keep.checked, token: asToken.checked, p: p.value.trim(), h: h.value.trim() };
-      closeOverlay(); copyCards(id, opts);
-    }, { class: 'add' }));
+    btn('Add copy', () => add(false), { class: 'add' }),
+    btn('Add token copy', () => add(true), { class: 'add tokencopy' }));
+  function add(asToken) {
+    const opts = { amount: count(), keepCounters: keep.checked, asToken, p: p.value.trim(), h: h.value.trim() };
+    closeOverlay(); copyCards(id, opts);
+  }
 }
 /* Remove cards. Auras on a removed card go with it; other attachments stay on the field. */
 function removeCards(ids) {
@@ -327,9 +330,10 @@ function dot(field, cls = '') {
   return d;
 }
 const ownerDot = c => c.owner !== c.field ? dot(c.owner, 'owner') : null;
+const tokenBadge = c => c.tcopy ? el('i', { class: 'tbadge', title: 'Token copy' }, 'T') : null;
 function cardNode(c) {
   return el('div', { class: 'card' + (c.tapped ? ' tapped' : ''), data: { id: c.id }, 'aria-label': face(c).n },
-    el('div', { class: 'turn' }, cardImage(c)), badges(c), ownerDot(c));
+    el('div', { class: 'turn' }, cardImage(c)), badges(c), ownerDot(c), tokenBadge(c));
 }
 /* A host card with everything attached to it fanned out behind, name strips showing. */
 function stackNode(root) {
@@ -356,7 +360,7 @@ function pileNode(list) {
   list.forEach((c, i) => {
     const front = i === list.length - 1;
     const node = el('div', { class: 'card' + (front ? ' front' : ' piled') + (c.tapped ? ' dimmed' : ''), data: { id: c.id }, 'aria-label': face(c).n },
-      el('div', { class: 'turn' }, cardImage(c)), front ? badges(c) : null, ownerDot(c),
+      el('div', { class: 'turn' }, cardImage(c)), front ? badges(c) : null, ownerDot(c), tokenBadge(c),
       front && c.tapped ? el('span', { class: 'tappedtag' }, 'TAPPED') : null);
     node.style.setProperty('--i', i);
     pile.append(node);
@@ -470,7 +474,7 @@ function showCard(id) {
       ...attached.map(a => el('div', {}, btn(face(a).n, () => showCard(a.id), { class: 'link' }),
         btn('Detach', redo(() => detach(a.id)))))) : null,
     btn('Close', closeOverlay, { class: 'cancel' }));
-  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big', data: { id } }, cardImage(c, true), badges(c), ownerDot(c)), panel));
+  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big', data: { id } }, cardImage(c, true), badges(c), ownerDot(c), tokenBadge(c)), panel));
 }
 
 /* One popup for counters and P/T, used for a single card ({ id }) or every creature on a field ({ field }). */
@@ -680,7 +684,7 @@ function startDrag() {
   // Hide, don't remove, the enlarged view: removing the touched element makes Chrome drop the next tap.
   if (p.big) $('#overlay').style.visibility = 'hidden';
   navigator.vibrate?.(25);
-  const ghost = el('div', { id: 'ghost' }, cardImage(c), p.handle ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, c.owner !== c.field ? dot(c.owner, 'owner') : null, el('div', { class: 'hint' }));
+  const ghost = el('div', { id: 'ghost' }, cardImage(c), p.handle ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, c.owner !== c.field ? dot(c.owner, 'owner') : null, tokenBadge(c), el('div', { class: 'hint' }));
   const dock = el('div', { id: 'dock' }, ...[...Array(S.players).keys()].map(i =>
     el('div', { class: 'drop' + (i === c.field ? ' own' : ''), data: { field: i } }, dot(i), S.fields[i].name)));
   document.body.append(ghost, dock);
