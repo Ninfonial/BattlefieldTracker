@@ -1,9 +1,10 @@
 /* Battlefield tracker: state, rendering, touch controls. */
 'use strict';
-const SECTIONS = ['Creatures', 'Planeswalkers', 'Battles', 'Artifacts', 'Enchantments', 'Lands', 'Other'];
+const SECTIONS = ['Creatures', 'Planeswalkers', 'Artifacts', 'Enchantments', 'Lands', 'Other'];
 const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchantments', 'Enchantment'], ['Lands', 'Land'], ['All', null]];
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
+const MAX_PILE = 5;
 const $ = s => document.querySelector(s);
 
 function el(tag, props = {}, ...kids) {
@@ -40,6 +41,7 @@ function persist() {
 function change(fn) {
   const before = JSON.stringify(S);
   fn();
+  normalize();
   if (JSON.stringify(S) === before) return;
   history_.push(before);
   if (history_.length > 200) history_.shift();
@@ -65,7 +67,7 @@ const frontTypes = c => (face(c).t || '').split('//')[0].split('—')[0];
 const is = (c, type) => new RegExp(`\\b${type}\\b`).test(frontTypes(c));
 const isAura = c => /\bAura\b/.test((face(c).t || '').split('//')[0]);
 function naturalSection(c) {
-  const hit = [['Creature', 'Creatures'], ['Planeswalker', 'Planeswalkers'], ['Battle', 'Battles'],
+  const hit = [['Creature', 'Creatures'], ['Planeswalker', 'Planeswalkers'], ['Battle', 'Other'],
     ['Land', 'Lands'], ['Artifact', 'Artifacts'], ['Enchantment', 'Enchantments']].find(([t]) => is(c, t));
   return hit ? hit[1] : 'Other';
 }
@@ -80,22 +82,76 @@ function stat(base, delta) {
   return delta ? `${b}${delta > 0 ? '+' : ''}${delta}` : b;
 }
 const signed = n => (n >= 0 ? `+${n}` : `${n}`);
-const hasPT = c => face(c).p != null || face(c).h != null;
-const modified = c => c.counters || c.dp || c.dt;
-const currentPT = c => `${stat(face(c).p, c.counters + c.dp)}/${stat(face(c).h, c.counters + c.dt)}`;
+const baseP = c => c.base?.p ?? face(c).p;
+const baseH = c => c.base?.h ?? face(c).h;
+const hasPT = c => baseP(c) != null || baseH(c) != null;
+const ptChanged = c => !!(c.counters || c.dp || c.dt || c.base);
+const modified = c => ptChanged(c) || !!c.generic;
+const currentPT = c => `${stat(baseP(c), c.counters + c.dp)}/${stat(baseH(c), c.counters + c.dt)}`;
+
+/* ---------- token stacks ----------
+   Every card has a group id. Tokens that are exactly alike may share one, up to MAX_PILE. */
+const signature = c => JSON.stringify([c.field, c.section, c.o, c.face, c.base, c.counters, c.generic, c.dp, c.dt, c.tapped]);
+const alike = (a, b) => a.o === b.o && a.face === b.face && JSON.stringify(a.base) === JSON.stringify(b.base) &&
+  ['counters', 'generic', 'dp', 'dt', 'tapped'].every(k => a[k] === b[k]);
+const newGroup = () => 'g' + S.nextId++;
+const members = g => Object.values(S.cards).filter(c => c.group === g).sort((a, b) => a.order - b.order);
+const canPile = c => c.token && !c.host && !kids(c.id).length;
+function joinPile(c) {
+  if (!canPile(c)) return;
+  const mate = Object.values(S.cards).filter(x => x.id !== c.id && canPile(x) && signature(x) === signature(c))
+    .sort((a, b) => b.order - a.order).find(x => members(x.group).length < MAX_PILE);
+  if (mate) c.group = mate.group;
+}
+/* Cards that stopped matching their stack move into a stack of their own. */
+function normalize() {
+  const groups = new Map();
+  for (const c of Object.values(S.cards)) {
+    c.generic ??= 0; c.base ??= null;
+    if (c.section === 'Battles') c.section = 'Other';
+    if (!c.group) continue;
+    if (!groups.has(c.group)) groups.set(c.group, []);
+    groups.get(c.group).push(c);
+  }
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const parts = new Map();
+    for (const c of list) {
+      if (!canPile(c)) { c.group = newGroup(); continue; }
+      const key = signature(c);
+      if (!parts.has(key)) parts.set(key, []);
+      parts.get(key).push(c);
+    }
+    [...parts.values()].sort((a, b) => b.length - a.length).forEach((part, i) => {
+      for (let at = 0; at < part.length; at += MAX_PILE) {
+        if (i === 0 && at === 0) continue;
+        const g = newGroup();
+        part.slice(at, at + MAX_PILE).forEach(c => { c.group = g; });
+      }
+    });
+  }
+  // Cards from an older version have no group yet.
+  for (const c of Object.values(S.cards).filter(x => !x.group).sort((a, b) => a.order - b.order)) {
+    c.group = newGroup(); joinPile(c);
+  }
+}
 
 /* ---------- actions ---------- */
 function newCard(data, field) {
   const id = 'c' + S.nextId++;
   const c = { id, field, host: null, order: S.nextId, o: data.o, n: data.n, faces: structuredClone(data.faces),
-    face: 0, tapped: false, counters: 0, dp: 0, dt: 0, token: !!data.token };
+    face: 0, tapped: false, counters: 0, generic: 0, dp: 0, dt: 0, base: null, token: !!data.token, group: null };
   c.section = naturalSection(c);
   S.cards[id] = c;
   return c;
 }
 async function addFromSearch(entry, field) {
   let made;
-  change(() => { made = newCard({ o: entry.o, n: entry.n, faces: entry.f, token: entry.k }, field).id; });
+  change(() => {
+    const c = newCard({ o: entry.o, n: entry.n, faces: entry.f, token: entry.k }, field);
+    c.group = newGroup(); normalize(); joinPile(c);
+    made = c.id;
+  });
   toast(`${entry.n} added to ${S.fields[field].name}`);
   const better = await CardDB.plainPrinting(entry);
   if (!better) return;
@@ -105,13 +161,42 @@ async function addFromSearch(entry, field) {
   render();
   if (openId === made) showCard(made);
 }
-function copyCard(id) {
+function copyCards(id, { amount, keepCounters, p, h, token }) {
   const c = S.cards[id];
   change(() => {
-    const n = newCard(c, c.field);
-    n.face = c.face; n.section = rootOf(c).id === c.id ? c.section : naturalSection(n);
+    for (let i = 0; i < amount; i++) {
+      const n = newCard(c, c.field);
+      n.face = c.face; n.token = token;
+      n.section = c.host ? naturalSection(n) : c.section;
+      if (keepCounters) { n.counters = c.counters; n.generic = c.generic; }
+      if (p !== '' || h !== '') n.base = { p: p === '' ? null : p, h: h === '' ? null : h };
+      n.group = newGroup(); joinPile(n);
+    }
   });
-  toast(`Copy of ${face(c).n} added`);
+  toast(`${amount} cop${amount > 1 ? 'ies' : 'y'} of ${face(c).n} added`);
+}
+function copyDialog(id) {
+  const c = S.cards[id];
+  const amount = el('input', { type: 'number', min: 1, max: 50, value: 1, inputmode: 'numeric', 'aria-label': 'How many copies' });
+  const count = () => Math.min(50, Math.max(1, Math.floor(Number(amount.value)) || 1));
+  const nudge = d => () => { amount.value = Math.min(50, Math.max(1, count() + d)); };
+  const keep = el('input', { type: 'checkbox' });
+  const asToken = el('input', { type: 'checkbox' });
+  asToken.checked = c.token || is(c, 'Creature');
+  const ptInput = (label, value, printed) => el('input', { type: 'text', value: value ?? '', placeholder: printed ?? '–',
+    maxlength: 4, inputmode: 'numeric', 'aria-label': label });
+  const p = ptInput('Custom power', c.base?.p, face(c).p), h = ptInput('Custom toughness', c.base?.h, face(c).h);
+  dialog(`Copy ${face(c).n}`,
+    el('div', { class: 'amount' }, el('span', {}, 'How many'), btn('−', nudge(-1), { 'aria-label': 'One fewer' }), amount,
+      btn('+', nudge(1), { 'aria-label': 'One more' })),
+    el('label', { class: 'check' }, keep, `Keep counters (+1/+1: ${c.counters}, other: ${c.generic})`),
+    el('label', { class: 'check' }, asToken, 'Copies are tokens (they can stack)'),
+    el('div', { class: 'custom' }, el('span', {}, 'Custom P/T'), p, el('b', {}, '/'), h),
+    el('small', { class: 'hint' }, 'Leave blank to use the printed values.'),
+    btn('Add', () => {
+      const opts = { amount: count(), keepCounters: keep.checked, token: asToken.checked, p: p.value.trim(), h: h.value.trim() };
+      closeOverlay(); copyCards(id, opts);
+    }, { class: 'add' }));
 }
 /* Remove cards. Auras on a removed card go with it; other attachments stay on the field. */
 function removeCards(ids) {
@@ -133,17 +218,55 @@ const targets = (fieldList, type) => Object.values(S.cards)
   .filter(c => fieldList.includes(c.field) && (!type || is(c, type))).map(c => c.id);
 
 function setField(id, field) { subtree(id).forEach(c => { c.field = field; }); }
-function moveCard(id, field, section) {
+/* The stacks of a section, left to right. */
+function units(field, section) {
+  const map = new Map();
+  Object.values(S.cards).filter(c => c.field === field && !c.host && c.section === section)
+    .sort((a, b) => a.order - b.order)
+    .forEach(c => { if (!map.has(c.group)) map.set(c.group, []); map.get(c.group).push(c); });
+  return [...map.values()];
+}
+/* Place a stack in front of the stack holding card `before` (or at the end). */
+function place(group, field, section, before) {
+  const list = units(field, section);
+  const mine = list.find(u => u[0].group === group);
+  const rest = list.filter(u => u !== mine);
+  let at = before ? rest.findIndex(u => u.some(c => c.id === before)) : -1;
+  if (at < 0) at = rest.length;
+  rest.splice(at, 0, mine);
+  if (rest.every((u, i) => u === list[i])) return;
+  rest.flat().forEach(c => { c.order = S.nextId++; });
+}
+/* Move one card, or a whole stack, to where it was dropped. */
+function moveCards(ids, field, section, before) {
   change(() => {
-    const c = S.cards[id];
-    const sameField = c.field === field;
-    const wasAttached = !!c.host;
-    if (sameField && !wasAttached && (!section || c.section === section)) return;
-    c.host = null;
+    const lead = S.cards[ids[0]];
+    const sameField = lead.field === field;
+    const wasAttached = !!lead.host;
+    const leavesStack = members(lead.group).length > ids.length;
+    if (sameField && !section && !wasAttached && !leavesStack) return;
     // Same player: the section you drop on wins. Another player: sorted by card type.
-    c.section = sameField && section ? section : (wasAttached || !sameField ? naturalSection(c) : c.section);
-    c.order = S.nextId++;
-    setField(id, field);
+    const dest = sameField && section ? section : (wasAttached || !sameField ? naturalSection(lead) : lead.section);
+    const group = leavesStack ? newGroup() : lead.group;
+    for (const id of ids) {
+      const c = S.cards[id];
+      c.host = null; c.section = dest; c.group = group;
+      setField(id, field);
+    }
+    place(group, field, dest, section === dest ? before : null);
+  });
+}
+/* Drop cards onto a matching stack; any beyond the limit stay together beside it. */
+function pileOnto(ids, targetId) {
+  change(() => {
+    const t = S.cards[targetId];
+    let room = MAX_PILE - members(t.group).length;
+    const spill = newGroup();
+    for (const id of ids) {
+      const c = S.cards[id];
+      c.host = null; c.field = t.field; c.section = t.section; c.order = S.nextId++;
+      c.group = room-- > 0 ? t.group : spill;
+    }
   });
 }
 const canAttach = (id, hostId) => id !== hostId && S.cards[hostId] && !subtree(id).some(c => c.id === hostId) && S.cards[id].host !== hostId;
@@ -152,7 +275,7 @@ function attach(id, hostId) {
   const name = face(S.cards[id]).n, host = face(S.cards[hostId]).n;
   change(() => {
     const c = S.cards[id];
-    c.host = hostId; c.order = S.nextId++;
+    c.host = hostId; c.order = S.nextId++; c.group = newGroup();
     setField(id, S.cards[hostId].field);
   });
   toast(`${name} attached to ${host}`);
@@ -178,10 +301,11 @@ function cardImage(c, big) {
 function badges(c) {
   if (!modified(c)) return null;
   const b = el('div', { class: 'badges' });
+  if (c.generic) b.append(el('span', { class: 'chip generic' }, `◆ ${c.generic}`));
   if (c.counters) b.append(el('span', { class: 'chip counter' + (c.counters < 0 ? ' neg' : '') },
     `● ${Math.abs(c.counters)}× ${c.counters > 0 ? '+1/+1' : '-1/-1'}`));
   if (c.dp || c.dt) b.append(el('span', { class: 'chip mod' }, `mod ${signed(c.dp)}/${signed(c.dt)}`));
-  if (hasPT(c) || is(c, 'Creature')) b.append(el('span', { class: 'pt' }, currentPT(c)));
+  if (ptChanged(c) && (hasPT(c) || is(c, 'Creature'))) b.append(el('span', { class: 'pt' }, currentPT(c)));
   return b;
 }
 function cardNode(c) {
@@ -191,7 +315,7 @@ function cardNode(c) {
 /* A host card with everything attached to it fanned out behind, name strips showing. */
 function stackNode(root) {
   const attached = subtree(root.id).slice(1).reverse();
-  const stack = el('div', { class: 'stack' + (root.tapped ? ' hosttapped' : '') });
+  const stack = el('div', { class: 'stack' + (root.tapped ? ' hosttapped' : ''), data: { unit: root.id } });
   stack.style.setProperty('--n', attached.length);
   attached.forEach((a, i) => {
     const node = cardNode(a);
@@ -205,15 +329,30 @@ function stackNode(root) {
   stack.append(host);
   return stack;
 }
+/* Matching tokens overlapped top to bottom, with a handle that drags them all. */
+function pileNode(list) {
+  const pile = el('div', { class: 'stack pile', data: { unit: list[0].id } },
+    btn(`⠿ ×${list.length}`, null, { class: 'handle', data: { group: list[0].group }, 'aria-label': `Drag all ${list.length} ${face(list[0]).n}` }));
+  pile.style.setProperty('--n', list.length - 1);
+  list.forEach((c, i) => {
+    const front = i === list.length - 1;
+    const node = el('div', { class: 'card' + (front ? ' front' : ' piled') + (c.tapped ? ' dimmed' : ''), data: { id: c.id }, 'aria-label': face(c).n },
+      el('div', { class: 'turn' }, cardImage(c)), front ? badges(c) : null,
+      front && c.tapped ? el('span', { class: 'tappedtag' }, 'TAPPED') : null);
+    node.style.setProperty('--i', i);
+    pile.append(node);
+  });
+  return pile;
+}
 function fieldNode(i) {
   const f = S.fields[i];
-  const mine = Object.values(S.cards).filter(c => c.field === i);
   const body = el('div', { class: 'body' });
   for (const name of SECTIONS) {
-    const roots = mine.filter(c => !c.host && c.section === name).sort((a, b) => a.order - b.order);
-    body.append(el('section', { class: roots.length ? 'sec' : 'sec empty', data: { section: name } },
-      el('h3', {}, name, roots.length ? el('span', {}, String(roots.length)) : null),
-      el('div', { class: 'row' }, ...roots.map(stackNode))));
+    const list = units(i, name);
+    const total = list.flat().length;
+    body.append(el('section', { class: total ? 'sec' : 'sec empty', data: { section: name } },
+      el('h3', {}, name, total ? el('span', {}, String(total)) : null),
+      el('div', { class: 'row' }, ...list.map(u => u.length > 1 ? pileNode(u) : stackNode(u[0])))));
   }
   return el('article', { class: 'field', data: { field: i } },
     el('header', {},
@@ -264,6 +403,7 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
 }
 function dialog(title, ...content) {
+  openId = null;
   overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': title },
     el('h2', {}, title), ...content, btn('Cancel', closeOverlay, { class: 'cancel' })));
 }
@@ -291,20 +431,20 @@ function showCard(id) {
   if (!c) return closeOverlay();
   openId = id;
   const redo = fn => () => { fn(); showCard(id); };
-  const adjust = (key, d) => redo(() => change(() => { S.cards[id][key] += d; }));
+  const adjust = (key, d) => redo(() => change(() => { const x = S.cards[id]; x[key] = key === 'generic' ? Math.max(0, x[key] + d) : x[key] + d; }));
   const stepper = (label, key) => el('div', { class: 'stepper', data: { stat: key } },
     el('span', {}, label), btn('−', adjust(key, -1), { 'aria-label': `${label} minus one` }),
-    el('output', {}, signed(c[key])), btn('+', adjust(key, 1), { 'aria-label': `${label} plus one` }));
+    el('output', {}, key === 'generic' ? String(c[key]) : signed(c[key])), btn('+', adjust(key, 1), { 'aria-label': `${label} plus one` }));
   const attached = kids(id);
   const host = c.host && S.cards[c.host];
   const panel = el('div', { class: 'panel' },
     el('h2', {}, face(c).n),
     el('p', { class: 'where' }, `${S.fields[c.field].name}${host ? ` · attached to ${face(host).n}` : ''}`),
-    modified(c) || hasPT(c) || is(c, 'Creature') ? el('p', { class: 'now' }, `Now ${currentPT(c)}`,
+    ptChanged(c) || hasPT(c) || is(c, 'Creature') ? el('p', { class: 'now' }, `Now ${currentPT(c)}`,
       c.counters ? el('small', {}, ` includes ${Math.abs(c.counters)} ${c.counters > 0 ? '+1/+1' : '-1/-1'} counter(s)`) : null) : null,
-    stepper('Power', 'dp'), stepper('Toughness', 'dt'),
+    stepper('Power', 'dp'), stepper('Toughness', 'dt'), stepper('Counter', 'generic'),
     el('div', { class: 'actions' },
-      btn('Add copy', () => { copyCard(id); closeOverlay(); }, { class: 'add' }),
+      btn('Add copy', () => copyDialog(id), { class: 'add' }),
       btn('Delete', () => { closeOverlay(); change(() => removeCards([id])); }, { class: 'danger' }),
       btn('Attach to…', () => { attaching = id; closeOverlay(); render(); }),
       host ? btn('Detach', redo(() => detach(id))) : null,
@@ -372,18 +512,24 @@ const HOLD = 280, SLOP = 10;
 document.addEventListener('pointerdown', e => {
   if (!e.isPrimary || e.button > 0) return;
   swallowClick = false;
-  const node = e.target.closest('.card, .big');
+  const handle = e.target.closest('.handle');
+  const node = handle || e.target.closest('.card, .big');
   if (!node) return;
-  press = { id: node.dataset.id, x: e.clientX, y: e.clientY, node, big: node.classList.contains('big'), pointer: e.pointerId };
+  const ids = handle ? members(handle.dataset.group).map(c => c.id) : [node.dataset.id];
+  press = { id: ids[0], ids, handle: !!handle, x: e.clientX, y: e.clientY, node, big: node.classList.contains('big'), pointer: e.pointerId };
   press.timer = setTimeout(startDrag, HOLD);
 });
 document.addEventListener('pointermove', e => {
   if (drag && e.pointerId === drag.pointer) { drag.x = e.clientX; drag.y = e.clientY; moveDrag(); return; }
-  if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP) cancelPress(); // it is a scroll
+  if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP) {
+    if (!press.handle) return cancelPress(); // it is a scroll
+    clearTimeout(press.timer); startDrag(); // the handle drags straight away
+  }
 });
 document.addEventListener('pointerup', e => {
   if (drag && e.pointerId === drag.pointer) { drag.x = e.clientX; drag.y = e.clientY; return endDrag(true); }
-  if (press && !press.big) {
+  if (press && press.handle) toast('Drag this handle to move the whole stack.');
+  else if (press && !press.big) {
     const id = press.id;
     cancelPress();
     swallowClick = true;
@@ -409,27 +555,43 @@ function startDrag() {
   // Hide, don't remove, the enlarged view: removing the touched element makes Chrome drop the next tap.
   if (p.big) $('#overlay').style.visibility = 'hidden';
   navigator.vibrate?.(25);
-  const ghost = el('div', { id: 'ghost' }, cardImage(c), el('div', { class: 'hint' }));
+  const ghost = el('div', { id: 'ghost' }, cardImage(c), p.handle ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, el('div', { class: 'hint' }));
   const dock = el('div', { id: 'dock' }, ...[...Array(S.players).keys()].map(i =>
     el('div', { class: 'drop' + (i === c.field ? ' own' : ''), data: { field: i } }, S.fields[i].name)));
   document.body.append(ghost, dock);
   document.body.classList.add('dragging');
-  document.querySelectorAll(`.card[data-id="${p.id}"]`).forEach(n => n.classList.add('lifted'));
-  drag = { big: p.big, id: p.id, x: p.x, y: p.y, pointer: p.pointer, ghost, dock, target: null, moved: false, sx: p.x, sy: p.y };
+  p.ids.forEach(id => document.querySelector(`#board .card[data-id="${id}"]`)?.classList.add('lifted'));
+  drag = { big: p.big, handle: p.handle, ids: p.ids, id: p.id, x: p.x, y: p.y, pointer: p.pointer, ghost, dock, target: null, moved: false, sx: p.x, sy: p.y };
   moveDrag();
   drag.raf = requestAnimationFrame(autoScroll);
+}
+/* The stack the dropped card should go in front of, judged by finger position. */
+function insertionPoint(sec) {
+  if (!sec) return null;
+  for (const unit of sec.querySelectorAll('.stack')) {
+    const own = [...unit.querySelectorAll('.card')].every(n => drag.ids.includes(n.dataset.id));
+    if (own) continue;
+    const r = unit.getBoundingClientRect();
+    if (drag.y < r.top || (drag.y <= r.bottom && drag.x < r.left + r.width / 2)) return unit.dataset.unit;
+  }
+  return null;
 }
 function findTarget() {
   const c = S.cards[drag.id];
   for (const n of document.elementsFromPoint(drag.x, drag.y)) {
     const card = n.closest('.card');
     if (card) {
-      const own = subtree(drag.id).some(s => s.id === card.dataset.id);
-      if (!own && card.dataset.id !== c.host) {
-        const host = S.cards[card.dataset.id];
-        return { kind: 'attach', node: card, host: host.id, label: `Attach to ${face(host).n}` };
+      const t = S.cards[card.dataset.id];
+      const mine = drag.ids.some(id => subtree(id).some(s => s.id === t.id));
+      if (mine || t.id === c.host) return null;
+      if (t.group === c.group) return null; // dropped back on its own stack
+      if (c.token && !kids(c.id).length && canPile(t) && alike(c, t)) {
+        if (members(t.group).length < MAX_PILE) return { kind: 'pile', node: card, onto: t.id, label: 'Add to stack' };
+        // A full stack: fall through and place beside it.
+      } else if (!drag.handle) {
+        return { kind: 'attach', node: card, host: t.id, label: `Attach to ${face(t).n}` };
       }
-      if (own) return null;
+      continue;
     }
     const drop = n.closest('.drop');
     if (drop) {
@@ -444,7 +606,7 @@ function findTarget() {
       const section = sec?.dataset.section ?? null;
       const label = i === c.field ? (section ? `Move to ${section}` : c.host ? 'Detach' : '') :
         `Move to ${S.fields[i].name}`;
-      return { kind: 'move', node: i === c.field && sec ? sec : field, field: i, section, label };
+      return { kind: 'move', node: i === c.field && sec ? sec : field, field: i, section, label, before: insertionPoint(sec) };
     }
   }
   return null;
@@ -484,7 +646,8 @@ function endDrag(drop) {
   const t = d.target;
   if (!drop || !d.moved || !t || !S.cards[d.id]) return;
   if (t.kind === 'attach') attach(d.id, t.host);
-  else moveCard(d.id, t.field, t.section);
+  else if (t.kind === 'pile') pileOnto(d.ids, t.onto);
+  else moveCards(d.ids, t.field, t.section, t.before);
 }
 
 /* ---------- top bar ---------- */
@@ -506,6 +669,7 @@ $('#overlay').addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeOverlay(); });
 
+normalize();
 render();
 CardDB.load().then(ok => { if (!ok) dataDialog(); });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

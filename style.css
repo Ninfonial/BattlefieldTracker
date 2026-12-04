@@ -117,3 +117,19 @@ body.dragging .field .body, body.dragging #board { scroll-behavior:auto; }
 .sec[data-section="Creatures"] { flex-basis:100%; }
 .sec.empty { min-width:0; flex:1 0 auto; }
 body.dragging #toast { opacity:0; }
+
+/* Token stacks */
+.stack.pile { height:calc(var(--ch) + var(--n) * var(--strip) + 32px); }
+.pile .handle { position:absolute; top:0; left:0; width:var(--cw); min-height:28px; height:28px; padding:0; font-weight:800; color:var(--accent); touch-action:none; }
+.pile .card.piled { bottom:auto; top:calc(32px + var(--i) * var(--strip)); }
+.pile .card .art { box-shadow:0 -1px 4px #000c; }
+.card.dimmed .art { filter:brightness(.55); }
+.tappedtag { position:absolute; top:38%; left:50%; transform:translate(-50%,-50%) rotate(-20deg); background:#000d; border:1px solid var(--dim); border-radius:4px; padding:1px 4px; font-size:11px; font-weight:800; pointer-events:none; }
+#ghost .qty { position:absolute; left:-45px; top:-100px; background:#000e; color:var(--accent); font-weight:800; padding:2px 8px; border-radius:6px; }
+.chip.generic { background:var(--accent); color:#171204; }
+/* Copy popup */
+.amount, .custom { display:flex; align-items:center; gap:8px; } .amount span, .custom span { flex:1; }
+.amount input, .custom input { width:70px; text-align:center; font-size:18px; min-height:44px; }
+.amount button { min-width:44px; font-size:20px; }
+.check { display:flex; gap:10px; align-items:center; min-height:36px; } .check input { width:22px; height:22px; min-height:0; flex:none; }
+.hint { color:var(--dim); }
