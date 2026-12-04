@@ -161,3 +161,5 @@ body.dragging #toast { opacity:0; }
 .colors { display:flex; flex-wrap:wrap; gap:4px; flex-basis:100%; }
 .toggle { min-width:40px; font-weight:700; }
 .toggle[aria-pressed="true"] { background:var(--accent); color:#171204; }
+
+.status.failed { color:#ff9a9f; font-weight:700; }

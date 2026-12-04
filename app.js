@@ -5,6 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
+const VERSION = 5;
 // One fixed colour per field, used to show who owns a card.
 const COLORS = [['Red', '#ff3b30'], ['Orange', '#ff9500'], ['Yellow', '#ffe100'], ['Green', '#2ecc40'],
   ['Blue', '#1e9bff'], ['Indigo', '#5b3df5'], ['Violet', '#ff5bd0'], ['White', '#ffffff']];
@@ -586,23 +587,47 @@ function openSearch(field, tokenMode) {
   input.focus();
 }
 
+// One download at a time, which keeps going if the window is closed and reopened.
+const job = { running: false, failed: false, message: '', task: null, show: null };
+const savedSummary = () => `${CardDB.counts.cards.toLocaleString()} cards and ${CardDB.counts.tokens.toLocaleString()} tokens`;
+async function runJob(task) {
+  if (job.running) return;
+  Object.assign(job, { running: true, failed: false, task, message: 'Starting…' });
+  const say = m => { job.message = m; job.show?.(); };
+  job.show?.();
+  let lock;
+  try { lock = await navigator.wakeLock?.request('screen'); } catch {} // keep the screen on
+  try {
+    await task(say);
+    job.message = `Done. ${savedSummary()} ready.`;
+  } catch (e) {
+    job.failed = true;
+    job.message = `${e.message}${CardDB.ready ? ' Your earlier card list is still in use.' : ''}`;
+  }
+  lock?.release().catch(() => {});
+  job.running = false;
+  job.show?.();
+}
 function dataDialog() {
-  const status = el('p', { class: 'status' }, CardDB.ready
-    ? `${CardDB.counts.cards.toLocaleString()} cards and ${CardDB.counts.tokens.toLocaleString()} tokens saved ${new Date(CardDB.updated).toLocaleDateString()}.`
-    : 'The card list has to be downloaded once before you can search. Use Wi-Fi.');
-  const say = m => { status.textContent = m; };
-  let busy = false;
-  const run = async job => {
-    if (busy) return;
-    busy = true;
-    try { await job(); say(`Done. ${CardDB.counts.cards.toLocaleString()} cards and ${CardDB.counts.tokens.toLocaleString()} tokens ready.`); }
-    catch (e) { say(`That did not work: ${e.message} You can instead download "Oracle Cards" from scryfall.com/docs/api/bulk-data and load the file below.`); }
-    busy = false;
+  const status = el('p', { class: 'status', role: 'status' });
+  const start = btn(CardDB.ready ? 'Update from Scryfall' : 'Download card list', () => runJob(say => CardDB.download(say)), { class: 'add' });
+  const retry = btn('Retry', () => runJob(job.task), { class: 'add' });
+  const file = el('input', { type: 'file', onchange: () => {
+    const picked = file.files[0];
+    if (picked) runJob(say => CardDB.importFile(picked, say));
+  } });
+  job.show = () => {
+    status.textContent = job.message || (CardDB.ready ? `${savedSummary()} saved ${new Date(CardDB.updated).toLocaleDateString()}.`
+      : 'The card list has to be downloaded once before you can search. Use Wi-Fi.');
+    status.classList.toggle('failed', job.failed);
+    retry.hidden = !job.failed;
+    start.hidden = job.failed;
+    start.disabled = file.disabled = job.running;
   };
-  const file = el('input', { type: 'file', onchange: () => file.files[0] && run(() => CardDB.importFile(file.files[0], say)) });
-  dialog('Card data', status,
-    btn(CardDB.ready ? 'Update from Scryfall' : 'Download card list', () => run(() => CardDB.download(say)), { class: 'add' }),
-    el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file));
+  dialog('Card data', status, start, retry,
+    el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file),
+    el('small', { class: 'hint' }, `App version ${VERSION}`));
+  job.show();
 }
 
 /* ---------- touch: tap to enlarge, hold to drag ---------- */

@@ -15,15 +15,27 @@ const CardDB = (() => {
       r.onerror = () => rej(r.error);
     });
   }
-  async function kv(mode, fn) {
+  /* Runs one transaction. It never waits forever: after `limit` ms it is cancelled. */
+  async function kv(mode, fn, limit = timing.storage) {
     const db = await idb();
     return new Promise((res, rej) => {
-      const t = db.transaction('kv', mode);
-      const req = fn(t.objectStore('kv'));
-      t.oncomplete = () => { db.close(); res(req.result); };
-      t.onerror = t.onabort = () => { db.close(); rej(t.error); };
+      let timer;
+      const end = (ok, value) => { clearTimeout(timer); db.close(); ok ? res(value) : rej(value); };
+      try {
+        const t = db.transaction('kv', mode);
+        const req = fn(t.objectStore('kv'));
+        let late = false;
+        timer = setTimeout(() => { late = true; try { t.abort(); } catch {} }, limit);
+        t.oncomplete = () => end(true, req?.result);
+        t.onabort = () => end(false, late ? new Error('The tablet took too long to store the list.')
+          : t.error || new Error('The tablet refused to store the list.'));
+      } catch (e) { end(false, e); }
     });
   }
+  // How long to wait before giving up, in milliseconds.
+  const timing = { network: 30000, storage: 120000 };
+  const CHUNK = 4000;
+  const pause = () => new Promise(r => setTimeout(r, 30)); // lets the screen show the latest message
 
   /* ---------- slimming a Scryfall card ---------- */
   const isSpecial = c => !!(c.full_art || c.textless || c.promo || c.flavor_name ||
@@ -93,34 +105,94 @@ const CardDB = (() => {
     return out;
   }
 
-  async function save(list) {
+  /* The list is stored in pieces, all in one transaction, so a failure keeps the old list intact. */
+  async function save(list, onProgress) {
     const stamp = new Date().toISOString();
-    await kv('readwrite', s => s.put({ list, stamp }, 'cards'));
+    const parts = Math.ceil(list.length / CHUNK);
+    onProgress(`Saving to this tablet… 0 of ${parts}`);
+    await pause();
+    await kv('readwrite', s => {
+      for (let i = 0; i < parts; i++) {
+        s.put(list.slice(i * CHUNK, (i + 1) * CHUNK), `part${i}`).onsuccess = () => onProgress(`Saving to this tablet… ${i + 1} of ${parts}`);
+      }
+      s.delete('cards'); // the single-record format used by earlier versions
+      return s.put({ stamp, parts }, 'meta');
+    });
+    onProgress('Preparing search…');
+    await pause();
     use(list, stamp);
-    navigator.storage?.persist?.();
+    navigator.storage?.persist?.()?.catch?.(() => {});
+  }
+
+  /* Fetch that gives up if nothing arrives for a while. */
+  async function fetchWhole(url, options, onBytes) {
+    const stop = new AbortController();
+    let timer;
+    const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), timing.network); };
+    try {
+      alive();
+      const res = await fetch(url, { ...options, signal: stop.signal });
+      if (!res.ok) throw new Error(`Scryfall answered ${res.status}.`);
+      const reader = res.body.getReader();
+      const chunks = [];
+      let bytes = 0;
+      for (;;) {
+        alive();
+        const { value, done } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        bytes += value.length;
+        onBytes?.(bytes);
+      }
+      return new Blob(chunks);
+    } catch (e) {
+      if (stop.signal.aborted) throw new Error(`No data arrived for ${Math.round(timing.network / 1000)} seconds.`);
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+
+  /* Each step is named so a failure says where it happened. */
+  async function step(name, job) {
+    try { return await job(); }
+    catch (e) { throw new Error(`Stopped while ${name}. ${e?.message || 'No reason was given.'}`); }
   }
 
   async function download(onProgress) {
-    onProgress('Contacting Scryfall…');
-    const meta = await fetch(`${API}/bulk-data`, { headers: { Accept: 'application/json' } });
-    if (!meta.ok) throw new Error(`Scryfall answered ${meta.status}.`);
-    const entry = (await meta.json()).data.find(d => d.type === 'oracle_cards');
-    const url = entry && (entry.jsonl_download_uri || entry.download_uri);
-    if (!url) throw new Error('Scryfall did not list the Oracle Cards file.');
-    onProgress('Downloading the card list. Keep this screen open…');
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Download failed (${res.status}).`);
-    await save(await parseStream(res.body, onProgress));
+    const url = await step('contacting Scryfall', async () => {
+      onProgress('Contacting Scryfall…');
+      const meta = JSON.parse(await (await fetchWhole(`${API}/bulk-data`, { headers: { Accept: 'application/json' } })).text());
+      const entry = meta.data.find(d => d.type === 'oracle_cards');
+      const found = entry && (entry.jsonl_download_uri || entry.download_uri);
+      if (!found) throw new Error('Scryfall did not list the Oracle Cards file.');
+      return found;
+    });
+    // The whole file is received before it is read, so a slow tablet never holds the connection open.
+    const file = await step('downloading', () => {
+      onProgress('Downloading…');
+      return fetchWhole(url, {}, n => onProgress(`Downloading… ${(n / 1048576).toFixed(1)} MB received`));
+    });
+    const list = await step('reading the cards', () => parseStream(file.stream(), onProgress));
+    await step('saving to this tablet', () => save(list, onProgress));
   }
 
   async function importFile(file, onProgress) {
-    await save(await parseStream(file.stream(), onProgress));
+    const list = await step('reading the cards', () => parseStream(file.stream(), onProgress));
+    await step('saving to this tablet', () => save(list, onProgress));
   }
 
   async function load() {
-    const rec = await kv('readonly', s => s.get('cards')).catch(() => null);
-    if (rec) use(rec.list, rec.stamp);
-    return !!rec;
+    try {
+      const meta = await kv('readonly', s => s.get('meta'));
+      if (meta) {
+        const list = [];
+        for (let i = 0; i < meta.parts; i++) for (const c of await kv('readonly', s => s.get(`part${i}`))) list.push(c);
+        use(list, meta.stamp);
+        return true;
+      }
+      const old = await kv('readonly', s => s.get('cards'));
+      if (old) use(old.list, old.stamp);
+      return !!old;
+    } catch { return false; }
   }
 
   /* ---------- fuzzy search ---------- */
@@ -249,7 +321,7 @@ const CardDB = (() => {
     return safe;
   }
 
-  return { load, download, importFile, search, plainPrinting, filtering,
+  return { load, download, importFile, search, plainPrinting, filtering, timing,
     get hasValues() { return cards.length > 0 && cards[0].m !== undefined; },
     get ready() { return cards.length > 0; }, get updated() { return updated; },
     get counts() { return { cards: cards.length, tokens: tokens.length }; } };
