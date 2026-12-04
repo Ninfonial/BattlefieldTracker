@@ -1,10 +1,14 @@
 /* Battlefield tracker: state, rendering, touch controls. */
 'use strict';
-const SECTIONS = ['Creatures', 'Planeswalkers', 'Artifacts', 'Enchantments', 'Lands', 'Other'];
+const SECTIONS = ['Creatures', 'Tokens', 'Planeswalkers', 'Artifacts', 'Equipment', 'Enchantments', 'Lands', 'Other'];
 const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchantments', 'Enchantment'], ['Lands', 'Land'], ['All', null]];
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
+// One fixed colour per field, used to show who owns a card.
+const COLORS = [['Red', '#ff3b30'], ['Orange', '#ff9500'], ['Yellow', '#ffe100'], ['Green', '#2ecc40'],
+  ['Blue', '#1e9bff'], ['Indigo', '#5b3df5'], ['Violet', '#ff5bd0'], ['White', '#ffffff']];
+const NAMES_STORE = 'battlefield-counter-names-v1';
 const $ = s => document.querySelector(s);
 
 function el(tag, props = {}, ...kids) {
@@ -22,7 +26,7 @@ const btn = (label, onclick, props = {}) => el('button', { type: 'button', oncli
 
 /* ---------- state ---------- */
 const fresh = () => ({
-  players: 4, size: 1, nextId: 1,
+  version: 2, players: 4, size: 1, nextId: 1,
   fields: Array.from({ length: 8 }, (_, i) => ({ name: `Player ${i + 1}` })),
   cards: {} // id -> {id, field, section, host, order, o, n, faces, face, tapped, counters, dp, dt, token}
 });
@@ -66,8 +70,11 @@ const face = c => { const list = ART[c.o] || c.faces; return list[c.face] || lis
 const frontTypes = c => (face(c).t || '').split('//')[0].split('—')[0];
 const is = (c, type) => new RegExp(`\\b${type}\\b`).test(frontTypes(c));
 const isAura = c => /\bAura\b/.test((face(c).t || '').split('//')[0]);
+const isEquipment = c => /\bEquipment\b/.test((face(c).t || '').split('//')[0]);
 function naturalSection(c) {
-  const hit = [['Creature', 'Creatures'], ['Planeswalker', 'Planeswalkers'], ['Battle', 'Other'],
+  if (is(c, 'Creature')) return c.token ? 'Tokens' : 'Creatures';
+  if (isEquipment(c)) return 'Equipment';
+  const hit = [['Planeswalker', 'Planeswalkers'], ['Battle', 'Other'],
     ['Land', 'Lands'], ['Artifact', 'Artifacts'], ['Enchantment', 'Enchantments']].find(([t]) => is(c, t));
   return hit ? hit[1] : 'Other';
 }
@@ -86,17 +93,18 @@ const baseP = c => c.base?.p ?? face(c).p;
 const baseH = c => c.base?.h ?? face(c).h;
 const hasPT = c => baseP(c) != null || baseH(c) != null;
 const ptChanged = c => !!(c.counters || c.dp || c.dt || c.base);
-const modified = c => ptChanged(c) || !!c.generic;
+const customList = c => Object.entries(c.custom || {}).sort();
+const modified = c => ptChanged(c) || !!c.generic || customList(c).length > 0;
 const currentPT = c => `${stat(baseP(c), c.counters + c.dp)}/${stat(baseH(c), c.counters + c.dt)}`;
 
-/* ---------- token stacks ----------
-   Every card has a group id. Tokens that are exactly alike may share one, up to MAX_PILE. */
-const signature = c => JSON.stringify([c.field, c.section, c.o, c.face, c.base, c.counters, c.generic, c.dp, c.dt, c.tapped]);
-const alike = (a, b) => a.o === b.o && a.face === b.face && JSON.stringify(a.base) === JSON.stringify(b.base) &&
-  ['counters', 'generic', 'dp', 'dt', 'tapped'].every(k => a[k] === b[k]);
+/* ---------- stacks ----------
+   Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE. */
+const identity = c => JSON.stringify([c.o, c.face, c.token, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.tapped]);
+const signature = c => JSON.stringify([c.field, c.section, identity(c)]);
+const alike = (a, b) => identity(a) === identity(b);
 const newGroup = () => 'g' + S.nextId++;
 const members = g => Object.values(S.cards).filter(c => c.group === g).sort((a, b) => a.order - b.order);
-const canPile = c => c.token && !c.host && !kids(c.id).length;
+const canPile = c => !c.host && !kids(c.id).length;
 function joinPile(c) {
   if (!canPile(c)) return;
   const mate = Object.values(S.cards).filter(x => x.id !== c.id && canPile(x) && signature(x) === signature(c))
@@ -106,9 +114,13 @@ function joinPile(c) {
 /* Cards that stopped matching their stack move into a stack of their own. */
 function normalize() {
   const groups = new Map();
+  const upgrading = (S.version || 1) < 2;
+  S.version = 2;
   for (const c of Object.values(S.cards)) {
-    c.generic ??= 0; c.base ??= null;
+    c.generic ??= 0; c.base ??= null; c.custom ??= {}; c.owner ??= c.field;
     if (c.section === 'Battles') c.section = 'Other';
+    if (upgrading && c.section === 'Creatures' && c.token && is(c, 'Creature')) c.section = 'Tokens';
+    if (upgrading && c.section === 'Artifacts' && isEquipment(c)) c.section = 'Equipment';
     if (!c.group) continue;
     if (!groups.has(c.group)) groups.set(c.group, []);
     groups.get(c.group).push(c);
@@ -139,7 +151,7 @@ function normalize() {
 /* ---------- actions ---------- */
 function newCard(data, field) {
   const id = 'c' + S.nextId++;
-  const c = { id, field, host: null, order: S.nextId, o: data.o, n: data.n, faces: structuredClone(data.faces),
+  const c = { id, field, owner: field, custom: {}, host: null, order: S.nextId, o: data.o, n: data.n, faces: structuredClone(data.faces),
     face: 0, tapped: false, counters: 0, generic: 0, dp: 0, dt: 0, base: null, token: !!data.token, group: null };
   c.section = naturalSection(c);
   S.cards[id] = c;
@@ -167,8 +179,8 @@ function copyCards(id, { amount, keepCounters, p, h, token }) {
     for (let i = 0; i < amount; i++) {
       const n = newCard(c, c.field);
       n.face = c.face; n.token = token;
-      n.section = c.host ? naturalSection(n) : c.section;
-      if (keepCounters) { n.counters = c.counters; n.generic = c.generic; }
+      n.section = c.host || n.token !== c.token ? naturalSection(n) : c.section;
+      if (keepCounters) { n.counters = c.counters; n.generic = c.generic; n.custom = { ...c.custom }; }
       if (p !== '' || h !== '') n.base = { p: p === '' ? null : p, h: h === '' ? null : h };
       n.group = newGroup(); joinPile(n);
     }
@@ -189,8 +201,9 @@ function copyDialog(id) {
   dialog(`Copy ${face(c).n}`,
     el('div', { class: 'amount' }, el('span', {}, 'How many'), btn('−', nudge(-1), { 'aria-label': 'One fewer' }), amount,
       btn('+', nudge(1), { 'aria-label': 'One more' })),
-    el('label', { class: 'check' }, keep, `Keep counters (+1/+1: ${c.counters}, other: ${c.generic})`),
-    el('label', { class: 'check' }, asToken, 'Copies are tokens (they can stack)'),
+    el('label', { class: 'check' }, keep, `Keep counters (${[`+1/+1: ${c.counters}`, `generic: ${c.generic}`,
+      ...customList(c).map(([k, v]) => `${k}: ${v}`)].join(', ')})`),
+    el('label', { class: 'check' }, asToken, 'Copies are tokens'),
     el('div', { class: 'custom' }, el('span', {}, 'Custom P/T'), p, el('b', {}, '/'), h),
     el('small', { class: 'hint' }, 'Leave blank to use the printed values.'),
     btn('Add', () => {
@@ -246,7 +259,10 @@ function moveCards(ids, field, section, before) {
     const leavesStack = members(lead.group).length > ids.length;
     if (sameField && !section && !wasAttached && !leavesStack) return;
     // Same player: the section you drop on wins. Another player: sorted by card type.
-    const dest = sameField && section ? section : (wasAttached || !sameField ? naturalSection(lead) : lead.section);
+    let dest = sameField && section ? section : (wasAttached || !sameField ? naturalSection(lead) : lead.section);
+    // The Tokens area holds token creatures only, and they stay out of Creatures.
+    const natural = naturalSection(lead);
+    if (dest === 'Tokens' && natural !== 'Tokens' || dest === 'Creatures' && natural === 'Tokens') dest = natural;
     const group = leavesStack ? newGroup() : lead.group;
     for (const id of ids) {
       const c = S.cards[id];
@@ -283,13 +299,6 @@ function attach(id, hostId) {
 function detach(id) {
   change(() => { const c = S.cards[id]; c.host = null; c.section = naturalSection(c); c.order = S.nextId++; });
 }
-function bumpCounters(field, d) {
-  const list = Object.values(S.cards).filter(c => c.field === field && is(c, 'Creature'));
-  if (!list.length) return toast('No creatures on that field.');
-  change(() => list.forEach(c => { c.counters += d; }));
-  toast(`${d > 0 ? '+1/+1' : '-1/-1'} counter on ${list.length} creature${list.length > 1 ? 's' : ''}`);
-}
-
 /* ---------- rendering ---------- */
 function cardImage(c, big) {
   const f = face(c);
@@ -302,15 +311,24 @@ function badges(c) {
   if (!modified(c)) return null;
   const b = el('div', { class: 'badges' });
   if (c.generic) b.append(el('span', { class: 'chip generic' }, `◆ ${c.generic}`));
+  const custom = customList(c);
+  custom.slice(0, 3).forEach(([k, v]) => b.append(el('span', { class: 'chip custom-chip' }, `${k} ${v}`)));
+  if (custom.length > 3) b.append(el('span', { class: 'chip custom-chip' }, `+${custom.length - 3} more`));
   if (c.counters) b.append(el('span', { class: 'chip counter' + (c.counters < 0 ? ' neg' : '') },
     `● ${Math.abs(c.counters)}× ${c.counters > 0 ? '+1/+1' : '-1/-1'}`));
   if (c.dp || c.dt) b.append(el('span', { class: 'chip mod' }, `mod ${signed(c.dp)}/${signed(c.dt)}`));
   if (ptChanged(c) && (hasPT(c) || is(c, 'Creature'))) b.append(el('span', { class: 'pt' }, currentPT(c)));
   return b;
 }
+function dot(field, cls = '') {
+  const d = el('i', { class: 'dot ' + cls, title: `${COLORS[field][0]}: ${S.fields[field].name}` });
+  d.style.background = COLORS[field][1];
+  return d;
+}
+const ownerDot = c => c.owner !== c.field ? dot(c.owner, 'owner') : null;
 function cardNode(c) {
   return el('div', { class: 'card' + (c.tapped ? ' tapped' : ''), data: { id: c.id }, 'aria-label': face(c).n },
-    el('div', { class: 'turn' }, cardImage(c)), badges(c));
+    el('div', { class: 'turn' }, cardImage(c)), badges(c), ownerDot(c));
 }
 /* A host card with everything attached to it fanned out behind, name strips showing. */
 function stackNode(root) {
@@ -337,7 +355,7 @@ function pileNode(list) {
   list.forEach((c, i) => {
     const front = i === list.length - 1;
     const node = el('div', { class: 'card' + (front ? ' front' : ' piled') + (c.tapped ? ' dimmed' : ''), data: { id: c.id }, 'aria-label': face(c).n },
-      el('div', { class: 'turn' }, cardImage(c)), front ? badges(c) : null,
+      el('div', { class: 'turn' }, cardImage(c)), front ? badges(c) : null, ownerDot(c),
       front && c.tapped ? el('span', { class: 'tappedtag' }, 'TAPPED') : null);
     node.style.setProperty('--i', i);
     pile.append(node);
@@ -353,19 +371,17 @@ function fieldNode(i) {
     body.append(el('section', { class: total ? 'sec' : 'sec empty', data: { section: name } },
       el('h3', {}, name, total ? el('span', {}, String(total)) : null),
       el('div', { class: 'row' }, ...list.map(u => u.length > 1 ? pileNode(u) : stackNode(u[0])))));
+    if (name === 'Tokens') body.append(el('div', { class: 'rowbreak' }));
   }
   return el('article', { class: 'field', data: { field: i } },
     el('header', {},
-      btn(f.name, () => rename(i), { class: 'name', title: 'Rename' }),
+      el('button', { type: 'button', class: 'name', title: 'Rename', onclick: () => rename(i) }, dot(i), f.name),
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
         { class: 'zoom', 'aria-label': focus === i ? 'Back to all fields' : 'Show this field full screen' }),
       el('div', { class: 'tools' },
         btn('+ Card', () => openSearch(i, false), { class: 'add' }),
         btn('+ Token', () => openSearch(i, true), { class: 'token' }),
-        el('span', { class: 'counters' },
-          btn('−', () => bumpCounters(i, -1), { 'aria-label': 'Remove a counter from all creatures' }),
-          el('em', {}, 'counters'),
-          btn('+', () => bumpCounters(i, 1), { 'aria-label': 'Add a counter to all creatures' })),
+        btn('Counters', () => counterDialog({ field: i }), { class: 'counterbtn' }),
         btn('Destroy', () => destroyDialog([i], f.name), { class: 'danger' }))),
     body);
 }
@@ -431,10 +447,6 @@ function showCard(id) {
   if (!c) return closeOverlay();
   openId = id;
   const redo = fn => () => { fn(); showCard(id); };
-  const adjust = (key, d) => redo(() => change(() => { const x = S.cards[id]; x[key] = key === 'generic' ? Math.max(0, x[key] + d) : x[key] + d; }));
-  const stepper = (label, key) => el('div', { class: 'stepper', data: { stat: key } },
-    el('span', {}, label), btn('−', adjust(key, -1), { 'aria-label': `${label} minus one` }),
-    el('output', {}, key === 'generic' ? String(c[key]) : signed(c[key])), btn('+', adjust(key, 1), { 'aria-label': `${label} plus one` }));
   const attached = kids(id);
   const host = c.host && S.cards[c.host];
   const panel = el('div', { class: 'panel' },
@@ -442,7 +454,8 @@ function showCard(id) {
     el('p', { class: 'where' }, `${S.fields[c.field].name}${host ? ` · attached to ${face(host).n}` : ''}`),
     ptChanged(c) || hasPT(c) || is(c, 'Creature') ? el('p', { class: 'now' }, `Now ${currentPT(c)}`,
       c.counters ? el('small', {}, ` includes ${Math.abs(c.counters)} ${c.counters > 0 ? '+1/+1' : '-1/-1'} counter(s)`) : null) : null,
-    stepper('Power', 'dp'), stepper('Toughness', 'dt'), stepper('Counter', 'generic'),
+    c.owner !== c.field ? el('p', { class: 'where' }, dot(c.owner), `Owned by ${S.fields[c.owner].name}`) : null,
+    btn('Counters', () => counterDialog({ id }), { class: 'counterbtn' }),
     el('div', { class: 'actions' },
       btn('Add copy', () => copyDialog(id), { class: 'add' }),
       btn('Delete', () => { closeOverlay(); change(() => removeCards([id])); }, { class: 'danger' }),
@@ -456,7 +469,61 @@ function showCard(id) {
       ...attached.map(a => el('div', {}, btn(face(a).n, () => showCard(a.id), { class: 'link' }),
         btn('Detach', redo(() => detach(a.id)))))) : null,
     btn('Close', closeOverlay, { class: 'cancel' }));
-  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big', data: { id } }, cardImage(c, true), badges(c)), panel));
+  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big', data: { id } }, cardImage(c, true), badges(c), ownerDot(c)), panel));
+}
+
+/* One popup for counters and P/T, used for a single card ({ id }) or every creature on a field ({ field }). */
+function counterDialog(target) {
+  const whole = target.id === undefined;
+  const list = () => whole ? Object.values(S.cards).filter(c => c.field === target.field && is(c, 'Creature'))
+    : [S.cards[target.id]].filter(Boolean);
+  const cards = list();
+  if (!cards.length) { closeOverlay(); return whole ? toast('No creatures on that field.') : undefined; }
+  let known = [];
+  try { known = JSON.parse(localStorage.getItem(NAMES_STORE)) || []; } catch {}
+  const again = fn => () => {
+    const y = $('#overlay .dialog')?.scrollTop || 0;
+    change(() => list().forEach(fn));
+    counterDialog(target);
+    const box = $('#overlay .dialog'); if (box) box.scrollTop = y;
+  };
+  // With several creatures a value is shown only when they all share it.
+  const shared = (get, fmt) => { const values = new Set(cards.map(get)); return values.size === 1 ? fmt(get(cards[0])) : 'mixed'; };
+  const row = (label, value, minus, plus) => el('div', { class: 'stepper' }, el('span', {}, label),
+    btn('−', again(minus), { 'aria-label': `${label} minus one` }), el('output', {}, value),
+    btn('+', again(plus), { 'aria-label': `${label} plus one` }));
+  const field = (label, key, floor) => row(label, shared(c => c[key], floor ? String : signed),
+    x => { x[key] = floor ? Math.max(0, x[key] - 1) : x[key] - 1; },
+    x => { x[key] += 1; });
+  const have = (c, name) => Object.hasOwn(c.custom, name) ? c.custom[name] : 0;
+  // A custom counter that reaches zero is removed.
+  const bump = (name, d) => x => {
+    const next = { ...x.custom, [name]: have(x, name) + d };
+    if (next[name] <= 0) delete next[name];
+    x.custom = next;
+  };
+  const names = [...new Set(cards.flatMap(c => Object.keys(c.custom)))].sort();
+  const input = el('input', { type: 'text', maxlength: 14, placeholder: 'e.g. Shield', 'aria-label': 'Custom counter name' });
+  const addNamed = name => {
+    name = name.trim();
+    if (!name || name === '__proto__') return;
+    try { localStorage.setItem(NAMES_STORE, JSON.stringify([name, ...known.filter(k => k !== name)].slice(0, 12))); } catch {}
+    again(bump(name, 1))();
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') addNamed(input.value); });
+  const unused = known.filter(k => !names.includes(k));
+  const c = cards[0];
+  const title = whole ? `Counters: all creatures, ${S.fields[target.field].name}` : `Counters: ${face(c).n}`;
+  const note = whole ? `Each tap changes all ${cards.length} creature${cards.length > 1 ? 's' : ''}.`
+    : hasPT(c) || is(c, 'Creature') ? `Now ${currentPT(c)}` : '';
+  openId = null;
+  overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Counters' },
+    el('h2', {}, title), el('p', { class: 'status' }, note),
+    field('+1/+1 counters', 'counters'), field('Power', 'dp'), field('Toughness', 'dt'), field('Generic', 'generic', true),
+    ...names.map(name => row(name, shared(x => have(x, name), String), bump(name, -1), bump(name, 1))),
+    el('div', { class: 'newcounter' }, input, btn('Add custom', () => addNamed(input.value))),
+    unused.length ? el('div', { class: 'chips' }, ...unused.map(k => btn(k, () => addNamed(k)))) : null,
+    btn('Done', () => whole ? closeOverlay() : showCard(target.id), { class: 'add' })));
 }
 
 function openSearch(field, tokenMode) {
@@ -465,24 +532,57 @@ function openSearch(field, tokenMode) {
   const input = el('input', { type: 'search', placeholder: tokenMode ? 'Token name, e.g. soldier' : 'Card name', autocomplete: 'off',
     autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', 'aria-label': 'Search' });
   let hits = [], timer;
+  const filters = { type: '', subtype: '', mv: '', colors: [], multi: false };
   const pick = h => { closeOverlay(); addFromSearch(h, field); };
+  const LIMIT = tokenMode ? 60 : 40;
   const run = () => {
-    hits = CardDB.search(input.value, tokenMode, tokenMode ? 60 : 25);
+    hits = CardDB.search(input.value, tokenMode, LIMIT, filters);
     list.replaceChildren(...hits.map(h => {
       const f = h.f[0];
       const detail = [tokenMode ? (h.c ? h.c.split('').join('/') : 'Colorless') : null,
+        !tokenMode && h.m !== undefined ? `MV ${h.m}` : null,
         f.p != null ? `${f.p}/${f.h}` : null, f.t].filter(Boolean).join(' · ');
       return el('li', {}, el('button', { type: 'button', role: 'option', onclick: () => pick(h) },
         tokenMode && f.img ? el('img', { src: f.img, alt: '', loading: 'lazy' }) : null,
         el('span', {}, el('b', {}, h.n), el('small', {}, detail), h.x ? el('small', { class: 'rules' }, h.x) : null)));
     }));
-    if (input.value.trim() && !hits.length) list.append(el('li', { class: 'none' }, 'No match. Try fewer letters.'));
+    const active = CardDB.filtering(filters);
+    if ((input.value.trim() || active) && !hits.length) list.append(el('li', { class: 'none' }, active ? 'No match. Try removing a filter.' : 'No match. Try fewer letters.'));
+    else if (hits.length === LIMIT) list.append(el('li', { class: 'none' }, `Showing the first ${LIMIT}. Type or filter to narrow.`));
   };
+  const select = (label, key, options) => {
+    const node = el('select', { 'aria-label': label }, el('option', { value: '' }, `Any ${label.toLowerCase()}`),
+      ...options.map(o => el('option', { value: o }, o)));
+    node.addEventListener('change', () => { filters[key] = node.value; run(); });
+    return node;
+  };
+  const toggle = (label, name, flip) => {
+    const node = btn(label, () => { node.setAttribute('aria-pressed', String(flip())); run(); },
+      { class: 'toggle', 'aria-pressed': 'false', 'aria-label': name });
+    return node;
+  };
+  const color = ([key, name]) => toggle(key, name, () => {
+    const on = !filters.colors.includes(key);
+    filters.colors = on ? [...filters.colors, key] : filters.colors.filter(k => k !== key);
+    return on;
+  });
+  const subtype = el('input', { type: 'text', placeholder: 'Subtype, e.g. elf', 'aria-label': 'Subtype', autocomplete: 'off', spellcheck: 'false' });
+  subtype.addEventListener('input', () => { filters.subtype = subtype.value; clearTimeout(timer); timer = setTimeout(run, 150); });
+  const mv = tokenMode ? null : select('Mana value', 'mv', ['0', '1', '2', '3', '4', '5', '6', '7+']);
+  if (mv && !CardDB.hasValues) mv.disabled = true;
+  const types = tokenMode ? ['Creature', 'Artifact', 'Enchantment', 'Land']
+    : ['Creature', 'Planeswalker', 'Artifact', 'Equipment', 'Enchantment', 'Land', 'Instant', 'Sorcery', 'Battle'];
+  const panel = el('div', { class: 'filters', hidden: '' },
+    select('Type', 'type', types), subtype, mv,
+    el('div', { class: 'colors' }, ...[['W', 'White'], ['U', 'Blue'], ['B', 'Black'], ['R', 'Red'], ['G', 'Green'], ['C', 'Colorless']].map(color),
+      toggle('Multi', 'Multicolor', () => (filters.multi = !filters.multi))),
+    !tokenMode && !CardDB.hasValues ? btn('Update card data to filter by mana value', dataDialog) : null);
+  const showFilters = btn('Filters', () => { panel.hidden = !panel.hidden; if (!panel.hidden) input.blur(); }, { class: 'filterbtn' });
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 120); });
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); run(); if (hits[0]) pick(hits[0]); } });
   overlay('top', el('div', { class: 'search' },
-    el('div', { class: 'searchhead' }, el('strong', {}, `${tokenMode ? 'Token' : 'Card'} → ${S.fields[field].name}`), btn('Close', closeOverlay)),
-    input, list));
+    el('div', { class: 'searchhead' }, el('strong', {}, `${tokenMode ? 'Token' : 'Card'} → ${S.fields[field].name}`), showFilters, btn('Close', closeOverlay)),
+    input, panel, list));
   input.focus();
 }
 
@@ -555,9 +655,9 @@ function startDrag() {
   // Hide, don't remove, the enlarged view: removing the touched element makes Chrome drop the next tap.
   if (p.big) $('#overlay').style.visibility = 'hidden';
   navigator.vibrate?.(25);
-  const ghost = el('div', { id: 'ghost' }, cardImage(c), p.handle ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, el('div', { class: 'hint' }));
+  const ghost = el('div', { id: 'ghost' }, cardImage(c), p.handle ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, c.owner !== c.field ? dot(c.owner, 'owner') : null, el('div', { class: 'hint' }));
   const dock = el('div', { id: 'dock' }, ...[...Array(S.players).keys()].map(i =>
-    el('div', { class: 'drop' + (i === c.field ? ' own' : ''), data: { field: i } }, S.fields[i].name)));
+    el('div', { class: 'drop' + (i === c.field ? ' own' : ''), data: { field: i } }, dot(i), S.fields[i].name)));
   document.body.append(ghost, dock);
   document.body.classList.add('dragging');
   p.ids.forEach(id => document.querySelector(`#board .card[data-id="${id}"]`)?.classList.add('lifted'));
@@ -585,10 +685,11 @@ function findTarget() {
       const mine = drag.ids.some(id => subtree(id).some(s => s.id === t.id));
       if (mine || t.id === c.host) return null;
       if (t.group === c.group) return null; // dropped back on its own stack
-      if (c.token && !kids(c.id).length && canPile(t) && alike(c, t)) {
+      if (!kids(c.id).length && canPile(t) && alike(c, t)) {
         if (members(t.group).length < MAX_PILE) return { kind: 'pile', node: card, onto: t.id, label: 'Add to stack' };
         // A full stack: fall through and place beside it.
-      } else if (!drag.handle) {
+      } else if (!drag.handle && !(t.o === c.o && t.face === c.face)) {
+        // A different card: attach. The same card with differences is placed beside it instead.
         return { kind: 'attach', node: card, host: t.id, label: `Attach to ${face(t).n}` };
       }
       continue;

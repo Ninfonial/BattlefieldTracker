@@ -51,9 +51,11 @@ const CardDB = (() => {
     const fs = faces(c);
     return {
       id: c.id, o: c.oracle_id || c.card_faces?.[0]?.oracle_id || c.id, n: c.name, k: token ? 1 : 0,
-      f: fs, c: (c.colors || c.card_faces?.[0]?.colors || []).join(''),
+      f: fs,
       x: token ? (c.oracle_text || c.card_faces?.[0]?.oracle_text || '').slice(0, 90) : '',
-      s: isSpecial(c) ? 1 : 0
+      s: isSpecial(c) ? 1 : 0,
+      m: c.cmc ?? c.card_faces?.[0]?.cmc ?? 0,
+      c: [...new Set(c.colors || (c.card_faces || []).flatMap(f => f.colors || []))].join('')
     };
   }
 
@@ -160,10 +162,33 @@ const CardDB = (() => {
     return Math.min(...prev);
   }
 
-  function search(query, wantTokens, limit = 25) {
+  /* filters: { type, subtype, mv: '' | '0'..'6' | '7+', colors: ['W','C',…], multi } */
+  const filtering = f => !!(f && (f.type || norm(f.subtype || '') || f.mv || f.colors?.length || f.multi));
+  function passes(card, f) {
+    const lines = card.f.map(x => x.t.split('—'));
+    if (f.type) {
+      const re = new RegExp(`\\b${f.type}\\b`);
+      // "Equipment" is a subtype; the others are card types.
+      if (!lines.some(l => re.test(f.type === 'Equipment' ? l[1] || '' : l[0]))) return false;
+    }
+    const sub = norm(f.subtype || '');
+    if (sub) {
+      const have = lines.flatMap(l => norm(l[1] || '').split(' '));
+      if (!sub.split(' ').every(t => have.some(w => w.startsWith(t)))) return false;
+    }
+    if (f.mv && card.m !== undefined && (f.mv === '7+' ? card.m < 7 : card.m !== Number(f.mv))) return false;
+    if (f.multi && card.c.length < 2) return false;
+    if (f.colors?.length && !f.colors.some(k => k === 'C' ? !card.c : card.c.includes(k))) return false;
+    return true;
+  }
+
+  function search(query, wantTokens, limit = 25, filters = null) {
     const q = norm(query);
-    const idx = wantTokens ? tokenIdx : cardIdx;
-    if (!q) return [];
+    let idx = wantTokens ? tokenIdx : cardIdx;
+    const on = filtering(filters);
+    if (!q && !on) return [];
+    if (on) idx = idx.filter(e => passes(e.card, filters));
+    if (!q) return [...idx].sort((a, b) => a.key.localeCompare(b.key)).slice(0, limit).map(e => e.card);
     const squash = q.replace(/ /g, ''), qw = q.split(' ');
     const found = new Map();
     for (const e of idx) {
@@ -224,7 +249,8 @@ const CardDB = (() => {
     return safe;
   }
 
-  return { load, download, importFile, search, plainPrinting,
+  return { load, download, importFile, search, plainPrinting, filtering,
+    get hasValues() { return cards.length > 0 && cards[0].m !== undefined; },
     get ready() { return cards.length > 0; }, get updated() { return updated; },
     get counts() { return { cards: cards.length, tokens: tokens.length }; } };
 })();
