@@ -4,7 +4,7 @@ const CardDB = (() => {
   const API = 'https://api.scryfall.com';
   const TOKEN_LAYOUTS = ['token', 'double_faced_token', 'emblem'];
   const SKIP_LAYOUTS = ['art_series', 'vanguard', 'scheme', 'planar'];
-  let cards = [], tokens = [], updated = null;
+  let cards = [], tokens = [], updated = null, byOracle = new Map(), tokenById = new Map();
 
   /* ---------- storage ---------- */
   function idb() {
@@ -64,6 +64,9 @@ const CardDB = (() => {
     return {
       id: c.id, o: c.oracle_id || c.card_faces?.[0]?.oracle_id || c.id, n: c.name, k: token ? 1 : 0,
       f: fs,
+      // Tokens and emblems this card can make, as [id, name].
+      tk: token ? [] : (c.all_parts || []).filter(p => p.id !== c.id && (p.component === 'token' || /^(Token|Emblem)\b/.test(p.type_line || '')))
+        .map(p => [p.id, p.name]),
       x: token ? (c.oracle_text || c.card_faces?.[0]?.oracle_text || '').slice(0, 90) : '',
       s: isSpecial(c) ? 1 : 0,
       m: c.cmc ?? c.card_faces?.[0]?.cmc ?? 0,
@@ -210,6 +213,8 @@ const CardDB = (() => {
     updated = stamp;
     cards = list.filter(c => !c.k);
     tokens = list.filter(c => c.k);
+    byOracle = new Map(cards.map(c => [c.o, c]));
+    tokenById = new Map(tokens.map(c => [c.id, c]));
     cardIdx = index(cards); tokenIdx = index(tokens);
     cardVocab = [...new Set(cardIdx.flatMap(e => e.words))];
     tokenVocab = [...new Set(tokenIdx.flatMap(e => e.words))];
@@ -321,7 +326,36 @@ const CardDB = (() => {
     return safe;
   }
 
-  return { load, download, importFile, search, plainPrinting, filtering, timing,
+  /* ---------- tokens made by a card ---------- */
+  const makesTokens = oracle => !!byOracle.get(oracle)?.tk?.length;
+  async function tokensFor(oracle) {
+    const links = byOracle.get(oracle)?.tk || [];
+    const missing = links.filter(([id]) => !tokenById.has(id));
+    let approximate = false;
+    // The saved list holds one printing of each token, so others are looked up once on Scryfall.
+    if (missing.length) {
+      try {
+        const res = await fetch(`${API}/cards/collection`, { method: 'POST', signal: AbortSignal.timeout(8000),
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifiers: missing.slice(0, 75).map(([id]) => ({ id })) }) });
+        if (!res.ok) throw new Error(res.status);
+        for (const raw of (await res.json()).data) {
+          const found = slim(raw);
+          if (found) tokenById.set(raw.id, { ...found, k: 1 });
+        }
+      } catch { approximate = true; }
+    }
+    const result = new Map();
+    for (const [id, name] of links) {
+      const exact = tokenById.get(id);
+      // Offline: offer every saved token of that name and let the person choose.
+      for (const t of exact ? [exact] : tokens.filter(x => x.n === name)) result.set(t.o, t);
+    }
+    return { list: [...result.values()], approximate };
+  }
+
+  return { load, download, importFile, search, plainPrinting, filtering, timing, makesTokens, tokensFor,
+    get hasLinks() { return cards.length > 0 && cards[0].tk !== undefined; },
     get hasValues() { return cards.length > 0 && cards[0].m !== undefined; },
     get ready() { return cards.length > 0; }, get updated() { return updated; },
     get counts() { return { cards: cards.length, tokens: tokens.length }; } };

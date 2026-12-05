@@ -168,3 +168,69 @@ body.dragging #toast { opacity:0; }
 .tbadge { position:absolute; top:1px; left:50%; transform:translateX(-50%); z-index:2; min-width:max(13px, calc(var(--cw) * .2)); height:max(13px, calc(var(--cw) * .19)); display:flex; align-items:center; justify-content:center; background:#fff; color:#000; border:1px solid #000; border-radius:4px; font-style:normal; font-weight:900; font-size:max(10px, calc(var(--cw) * .15)); line-height:1; pointer-events:none; }
 .big .tbadge { top:6px; min-width:36px; height:32px; font-size:24px; }
 #ghost .tbadge { left:0; top:-100px; }
+
+/* Compact field headers */
+.field header { display:flex; flex-wrap:wrap; gap:3px; padding:3px; align-items:center; }
+.field header .name { flex:1 1 70px; min-height:32px; padding:2px 4px; }
+.field header .tools { display:flex; flex-wrap:wrap; gap:3px; }
+.field header .tools button, .field header .zoom { min-height:32px; padding:1px 7px; font-size:13px; }
+.field header .zoom { order:3; }
+.field .body { padding-top:2px; }
+
+/* Empty sections only appear while dragging, after the cards so nothing shifts */
+.sec.empty { display:none; }
+body.dragging .sec.empty { display:block; order:10; flex:1 0 auto; min-width:min-content; border:1px dashed var(--line); padding:0 6px; }
+body.dragging .field .body::before { content:""; flex-basis:100%; order:9; }
+.nocards { margin:8px auto; color:var(--dim); font-size:12px; }
+body.dragging .nocards { display:none; }
+
+/* Quantity and card tokens */
+.quantity input { width:60px; min-height:40px; font-size:16px; } .quantity button { min-height:40px; }
+.makes { display:flex; flex-direction:column; gap:6px; } .makes h4 { margin:0; color:var(--accent); }
+.panel > * { flex:none; }
+.makes .quantity span { font-size:12px; } .makes .quantity input { width:48px; } .makes .quantity { gap:4px; }
+.maketoken { display:flex; gap:8px; align-items:center; text-align:left; min-height:52px; }
+.maketoken img { width:34px; height:47px; border-radius:2px; flex:none; }
+.maketoken span { display:flex; flex-direction:column; min-width:0; } .maketoken small { color:var(--dim); font-size:11px; }
+
+/* Token copy badge sits just under the name strip */
+.tbadge, .big .tbadge { top:13%; }
+.card.tapped:not(.attached) .tbadge { top:2px; }
+.card.attached .tbadge { top:1px; left:auto; right:2px; transform:none; }
+.card.piled .tbadge { display:none; }
+#ghost .tbadge { top:-83px; }
+
+/* Command zone, at the right of the creature row */
+.sec.cmd { container-type:inline-size; flex:0 1 calc(var(--basecw) * 1.5); min-width:84px; max-width:48%; margin-left:auto; border-left:2px solid var(--accent); padding-left:5px; }
+.sec.cmd.none { flex-basis:84px; }
+.sec.cmd.two { flex-basis:calc(var(--basecw) * 1.9 + 14px); min-width:136px; }
+.cmdrow { display:flex; gap:4px; align-items:flex-end; justify-content:center; }
+.cmdslot { display:flex; flex-direction:column; align-items:center; gap:3px; min-width:0; }
+.cmd.one .cmdslot { --cw:min(calc(var(--basecw) * 1.4), 100cqw - 2px); }
+.cmd.two .cmdslot { flex:1 1 0; --cw:min(calc(var(--basecw) * .95), 50cqw - 5px); }
+.cmd.one .cmdslot:has(.hosttapped) { --cw:min(var(--basecw), 71cqw); }
+.cmd.two .cmdslot:has(.hosttapped) { --cw:min(calc(var(--basecw) * .68), 35cqw); }
+.cmdslot.waiting .art { filter:brightness(.55); }
+.cmdtoggle { width:100%; min-height:30px; padding:0 2px; font-size:11px; font-weight:700; white-space:nowrap; }
+.cmdtoggle[aria-pressed="true"] { background:var(--accent); color:#171204; }
+.tax { display:flex; align-items:center; justify-content:space-between; width:100%; gap:1px; }
+.tax button { min-width:20px; min-height:30px; padding:0 3px; font-weight:800; }
+.tax output { font-size:11px; font-weight:800; white-space:nowrap; }
+.cmdadd { font-size:24px; min-width:34px; min-height:44px; align-self:center; padding:0 6px; }
+.cmd.none .cmdadd { width:100%; }
+.cmdaway { font-size:11px; white-space:normal; padding:4px; min-height:56px; width:100%; border-style:dashed; }
+.chip.taxchip { background:var(--accent); color:#171204; font-size:max(12px, calc(var(--cw) * .17)); }
+.cmd .cmdslot.waiting .badges { justify-content:center; align-items:center; }
+/* A lone commander keeps its large size beside a slim partner button */
+.sec.cmd.one { flex-basis:calc(var(--basecw) * 1.4 + 38px); max-width:52%; }
+.cmd.one .cmdslot { --cw:min(calc(var(--basecw) * 1.4), 100cqw - 30px); }
+.cmd.one .cmdslot:has(.hosttapped) { --cw:min(var(--basecw), 71cqw - 22px); }
+.cmd.one .cmdadd { min-width:26px; width:26px; padding:0; }
+/* Narrow fields (6-8 players): keep the zone beside Tokens */
+.sec.cmd h3 { letter-spacing:.02em; }
+.sec.cmd.none { flex-basis:96px; min-width:96px; }
+.sec.cmd.two { flex-basis:calc(var(--basecw) * 1.6 + 12px); min-width:112px; }
+.cmd.two .tax { flex-wrap:wrap; }
+.cmd.two .tax output { order:-1; flex-basis:100%; text-align:center; }
+.cmd.two .tax button { flex:1; }
+.cmd.two .cmdtoggle { font-size:10px; letter-spacing:-.02em; padding:0; }
