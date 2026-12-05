@@ -5,7 +5,9 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 8;
+const VERSION = 9;
+const ZONES = { grave: 'Graveyard', exile: 'Exile' };
+const CARD_TYPES = ['Creature', 'Artifact', 'Enchantment', 'Planeswalker', 'Instant', 'Sorcery', 'Land', 'Battle', 'Kindred'];
 // One fixed colour per field, used to show who owns a card.
 const COLORS = [['Red', '#ff3b30'], ['Orange', '#ff9500'], ['Yellow', '#ffe100'], ['Green', '#2ecc40'],
   ['Blue', '#1e9bff'], ['Indigo', '#5b3df5'], ['Violet', '#ff5bd0'], ['White', '#ffffff']];
@@ -26,7 +28,9 @@ function el(tag, props = {}, ...kids) {
 const btn = (label, onclick, props = {}) => el('button', { type: 'button', onclick, ...props }, label);
 
 /* ---------- state ---------- */
+const emptyPiles = () => ({ grave: Array.from({ length: 8 }, () => []), exile: Array.from({ length: 8 }, () => []) });
 const fresh = () => ({
+  piles: emptyPiles(),
   version: 2, players: 4, size: 1, nextId: 1,
   fields: Array.from({ length: 8 }, (_, i) => ({ name: `Player ${i + 1}` })),
   cards: {} // id -> {id, field, section, host, order, o, n, faces, face, tapped, counters, dp, dt, token}
@@ -120,6 +124,7 @@ function normalize() {
   const groups = new Map();
   const upgrading = (S.version || 1) < 2;
   S.version = 2;
+  S.piles ??= emptyPiles();
   for (const c of Object.values(S.cards)) {
     c.generic ??= 0; c.base ??= null; c.custom ??= {}; c.owner ??= c.field;
     // Token copies made before the badge existed: tokens whose printed type isn't a token.
@@ -227,9 +232,41 @@ function sendHome(c) {
   Object.assign(c, { field: c.owner, section: 'Commander', onField: false, host: null, face: 0, tapped: false,
     counters: 0, generic: 0, dp: 0, dt: 0, base: null, custom: {}, group: newGroup(), order: S.nextId++ });
 }
-/* Remove cards. Auras on a removed card go with it; other attachments stay on the field.
-   With keepCommanders (destroying), commanders return to the command zone instead. */
-function removeCards(ids, keepCommanders = false) {
+/* ---------- graveyard and exile (one of each per player, identical cards counted together) ---------- */
+/* Tokens never go to a pile: they simply disappear. Cards always go to their owner. */
+function addToPile(zone, owner, card, amount = 1) {
+  const pile = S.piles[zone][owner];
+  const found = pile.find(r => r.o === card.o);
+  if (found) found.count += amount;
+  else pile.push({ o: card.o, n: card.n, faces: structuredClone(card.faces), count: amount });
+}
+function takeFromPile(zone, owner, o, amount) {
+  const pile = S.piles[zone][owner];
+  const rec = pile.find(r => r.o === o);
+  rec.count -= amount;
+  if (rec.count <= 0) pile.splice(pile.indexOf(rec), 1);
+}
+/* Card types by the rules: the main side only, except split cards, which have both halves. */
+function pileTypes(rec) {
+  const faces = ART[rec.o] || rec.faces;
+  let halves = (faces[0].t || '').split('//');
+  if (halves.length > 1 && /\b(Adventure|Omen)\b/.test(halves[1])) halves = halves.slice(0, 1);
+  const words = halves.flatMap(h => h.split('—')[0].trim().split(/\s+/)).map(w => w === 'Tribal' ? 'Kindred' : w);
+  return CARD_TYPES.filter(t => words.includes(t));
+}
+const pileGroup = rec => pileTypes(rec).includes('Creature') ? 'Creature' : pileTypes(rec).includes('Land') ? 'Land' : 'Noncreature';
+const pileTotal = (zone, owner) => S.piles[zone][owner].reduce((n, r) => n + r.count, 0);
+
+/* Back to the owner's command zone, as a fresh card. Only the tax is remembered. */
+function sendHome(c) {
+  Object.assign(c, { field: c.owner, section: 'Commander', onField: false, host: null, face: 0, tapped: false,
+    counters: 0, generic: 0, dp: 0, dt: 0, base: null, custom: {}, group: newGroup(), order: S.nextId++ });
+}
+/* Cards leave the field for `dest`: 'grave', 'exile', or null (hand, library or a mistake).
+   Auras attached to a leaving card go to the graveyard; other attachments stay on the field.
+   Commanders return to the command zone, unless simply removed. */
+function removeCards(ids, dest = null) {
+  const picked = new Set(ids);
   const gone = new Set(ids);
   let grew = true;
   while (grew) {
@@ -243,15 +280,17 @@ function removeCards(ids, keepCommanders = false) {
   }
   gone.forEach(id => {
     const c = S.cards[id];
-    if (keepCommanders && c.commander) sendHome(c);
-    else delete S.cards[id];
+    const to = picked.has(id) ? dest : 'grave';
+    if (c.commander && (dest || !picked.has(id))) return sendHome(c);
+    if (to && !c.token) addToPile(to, c.owner, c);
+    delete S.cards[id];
   });
   return gone.size;
 }
 function toggleCommander(id) {
   change(() => {
     const c = S.cards[id];
-    if (c.onField) removeCards([id], true);
+    if (c.onField) { removeCards([...kids(id).filter(isAura).map(k => k.id)], 'grave'); kids(id).forEach(k => { k.host = null; k.section = naturalSection(k); }); sendHome(c); }
     else c.onField = true;
   });
 }
@@ -447,7 +486,11 @@ function fieldNode(i) {
         btn('+ Card', () => openSearch(i, false), { class: 'add' }),
         btn('+ Token', () => openSearch(i, true), { class: 'token' }),
         btn('Counters', () => counterDialog({ field: i }), { class: 'counterbtn' }),
-        btn('Destroy', () => destroyDialog([i], f.name), { class: 'danger' }))),
+        btn('Destroy', () => destroyDialog([i], f.name), { class: 'danger' }),
+        btn('Exile', () => destroyDialog([i], f.name, 'exile'), { class: 'exilebtn' })),
+      el('div', { class: 'zonebtns' },
+        btn(`Graveyard (${pileTotal('grave', i)})`, () => pileView('grave', i), { class: 'gravepile' }),
+        btn(`Exiled (${pileTotal('exile', i)})`, () => pileView('exile', i), { class: 'exilepile' }))),
     body);
 }
 function render() {
@@ -484,7 +527,7 @@ function syncBack() {
 window.addEventListener('popstate', () => {
   if (popping) { popping = false; return syncBack(); }
   guarded = false;
-  if (!$('#overlay').hidden) closeOverlay();
+  if (!$('#overlay').hidden) dismiss();
   else if (attaching) { attaching = null; render(); }
   else if (focus !== null) { focus = null; render(); }
   syncBack();
@@ -523,13 +566,18 @@ function tokenMaker(c) {
 }
 
 /* ---------- overlays ---------- */
-function overlay(cls, content) {
+// What "close" does for the layer on top: go back to the layer under it, or leave.
+let layerBack = null;
+const dismiss = () => layerBack ? layerBack() : closeOverlay();
+function overlay(cls, content, back = null) {
+  layerBack = back;
   const o = $('#overlay');
+  o.style.visibility = '';
   o.className = cls; o.hidden = false;
   o.replaceChildren(content);
   syncBack();
 }
-function closeOverlay() { openId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); }
+function closeOverlay() { layerBack = null; openId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); }
 let toastTimer;
 function toast(msg) {
   const t = $('#toast');
@@ -537,10 +585,11 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
 }
-function dialog(title, ...content) {
+function dialog(title, ...content) { layerDialog(null, title, ...content); }
+function layerDialog(back, title, ...content) {
   openId = null;
   overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': title },
-    el('h2', {}, title), ...content, btn('Cancel', closeOverlay, { class: 'cancel' })));
+    el('h2', {}, title), ...content, btn('Cancel', dismiss, { class: 'cancel' })), back);
 }
 function rename(i) {
   const input = el('input', { value: S.fields[i].name, maxlength: 24, 'aria-label': 'Player name' });
@@ -549,16 +598,164 @@ function rename(i) {
   dialog('Rename field', input, btn('Save', ok, { class: 'add' }));
   input.select();
 }
-function destroyDialog(fieldList, where) {
-  dialog(`Destroy on ${where}`, ...DESTROY.map(([label, type]) => {
+function destroyDialog(fieldList, where, dest = 'grave') {
+  const verb = dest === 'grave' ? 'Destroy' : 'Exile';
+  dialog(`${verb} on ${where}`, ...DESTROY.map(([label, type]) => {
     const n = targets(fieldList, type).length;
     return btn(`${label} (${n})`, () => {
       closeOverlay();
       let total = 0;
-      change(() => { total = removeCards(targets(fieldList, type), true); });
-      toast(`${total} card${total === 1 ? '' : 's'} removed. Undo brings them back.`);
-    }, { class: 'danger', disabled: n ? false : '' });
+      change(() => { total = removeCards(targets(fieldList, type), dest); });
+      toast(`${total} card${total === 1 ? '' : 's'} ${verb === 'Destroy' ? 'destroyed' : 'exiled'}. Undo brings them back.`);
+    }, { class: dest === 'grave' ? 'danger' : 'exilebtn', disabled: n ? false : '' });
   }));
+}
+
+/* ---------- viewing a pile ---------- */
+function pileView(zone, owner) {
+  const pile = S.piles[zone][owner];
+  const total = pileTotal(zone, owner);
+  const types = CARD_TYPES.map(t => [t, pile.reduce((n, r) => n + (pileTypes(r).includes(t) ? r.count : 0), 0)]).filter(([, n]) => n);
+  const groups = ['Creature', 'Noncreature', 'Land'].map(name => {
+    const list = pile.filter(r => pileGroup(r) === name).sort((a, b) => a.n.localeCompare(b.n));
+    if (!list.length) return null;
+    return el('section', { class: 'pilegroup', data: { group: name } },
+      el('h3', {}, `${name} (${list.reduce((n, r) => n + r.count, 0)})`),
+      el('div', { class: 'pilegrid' }, ...list.map(r => el('button', { type: 'button', class: 'pilecard', 'aria-label': `${r.n}, ${r.count}`,
+        onclick: () => pileCard(zone, owner, r.o) },
+        cardImage({ o: r.o, faces: r.faces, face: 0 }), r.count > 1 ? el('span', { class: 'times' }, `×${r.count}`) : null))));
+  });
+  openId = null;
+  overlay('center', el('div', { class: 'pileview', role: 'dialog', 'aria-label': ZONES[zone] },
+    el('div', { class: 'pilehead' }, el('h2', {}, dot(owner), `${S.fields[owner].name} · ${ZONES[zone]}`), btn('Close', closeOverlay)),
+    el('p', { class: 'typecount' }, el('b', {}, `Total ${total}`), types.length ? ` · ${types.map(([t, n]) => `${t} ${n}`).join(' · ')}` : ''),
+    zone === 'grave' && total ? btn('Move all to exile', () => {
+      change(() => {
+        for (const r of S.piles.grave[owner]) addToPile('exile', owner, r, r.count);
+        S.piles.grave[owner] = [];
+      });
+      pileView(zone, owner);
+      toast(`${total} card${total === 1 ? '' : 's'} moved to exile`);
+    }, { class: 'exilebtn' }) : null,
+    el('div', { class: 'pilebody' }, ...groups, total ? null : el('p', { class: 'nocards' }, 'Empty'))));
+}
+/* One card from a pile, enlarged: a second layer over the pile. */
+function pileCard(zone, owner, o) {
+  const rec = S.piles[zone][owner].find(r => r.o === o);
+  if (!rec) return pileView(zone, owner);
+  const other = zone === 'grave' ? 'exile' : 'grave';
+  const here = () => pileCard(zone, owner, o);
+  const pseudo = { o: rec.o, faces: rec.faces, face: 0 };
+  openId = null;
+  overlay('preview', el('div', { class: 'view' },
+    el('div', { class: 'pilebig' }, cardImage(pseudo, true), rec.count > 1 ? el('span', { class: 'times' }, `×${rec.count}`) : null),
+    el('div', { class: 'panel' },
+      el('h2', {}, face(pseudo).n),
+      el('p', { class: 'where' }, S.fields[owner].name),
+      el('p', { class: 'now' }, `In ${ZONES[zone].toLowerCase()}: ${rec.count}`),
+      btn('Return to field', () => returnDialog(zone, owner, o), { class: 'add' }),
+      btn(`Move to ${ZONES[other].toLowerCase()}`, () => movePile(zone, owner, o, other), { class: other === 'exile' ? 'exilebtn' : '' }),
+      btn('Add copy', () => pileCopyDialog(zone, owner, o)),
+      btn('Close', dismiss, { class: 'cancel' }))),
+    () => pileView(zone, owner));
+}
+/* How many, with an All button; starts at 1. */
+function howMany(max) {
+  const q = quantity();
+  const input = q.node.querySelector('input');
+  input.max = max;
+  const clamp = () => Math.min(max, q.value());
+  q.node.addEventListener('click', () => { input.value = clamp(); });
+  q.node.append(btn('All', e => { e.stopPropagation(); input.value = max; }));
+  return { node: q.node, value: () => Math.min(max, Math.max(1, Math.floor(Number(input.value)) || 1)), input };
+}
+function afterMove(zone, owner, o) {
+  if (S.piles[zone][owner].some(r => r.o === o)) pileCard(zone, owner, o);
+  else pileView(zone, owner);
+}
+/* Fields to send a card to, the owner's first. */
+const fieldChoices = (owner, pick) => el('div', { class: 'fieldpick' },
+  ...[...new Set([owner, ...Array(S.players).keys()])].map(i =>
+    el('button', { type: 'button', data: { field: i }, onclick: () => pick(i) }, dot(i), S.fields[i].name, i === owner ? ' (owner)' : null)));
+function returnDialog(zone, owner, o) {
+  const rec = S.piles[zone][owner].find(r => r.o === o);
+  const many = rec.count > 1 ? howMany(rec.count) : null;
+  layerDialog(() => pileCard(zone, owner, o), `Return ${rec.n}`,
+    many?.node, el('p', { class: 'status' }, 'To which field?'),
+    fieldChoices(owner, i => {
+      const amount = many ? many.value() : 1;
+      change(() => {
+        for (let k = 0; k < amount; k++) {
+          const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false }, i);
+          c.owner = owner; c.group = newGroup();
+          if (i === owner) { normalize(); joinPile(c); }
+        }
+        takeFromPile(zone, owner, o, amount);
+      });
+      afterMove(zone, owner, o);
+      toast(`${amount > 1 ? `${amount} × ` : ''}${rec.n} returned to ${S.fields[i].name}`);
+    }));
+}
+function movePile(zone, owner, o, to) {
+  const rec = S.piles[zone][owner].find(r => r.o === o);
+  const go = amount => {
+    change(() => { addToPile(to, owner, rec, amount); takeFromPile(zone, owner, o, amount); });
+    afterMove(zone, owner, o);
+    toast(`${amount > 1 ? `${amount} × ` : ''}${rec.n} moved to ${ZONES[to].toLowerCase()}`);
+  };
+  if (rec.count === 1) return go(1);
+  const many = howMany(rec.count);
+  layerDialog(() => pileCard(zone, owner, o), `Move ${rec.n} to ${ZONES[to].toLowerCase()}`,
+    many.node, btn('Move', () => go(many.value()), { class: 'add' }));
+}
+/* Copies are new cards on the field; the pile keeps its count. */
+function pileCopyDialog(zone, owner, o) {
+  const rec = S.piles[zone][owner].find(r => r.o === o);
+  const printed = (ART[o] || rec.faces)[0];
+  const qty = quantity();
+  const p = el('input', { type: 'text', placeholder: printed.p ?? '–', maxlength: 4, inputmode: 'numeric', 'aria-label': 'Custom power' });
+  const h = el('input', { type: 'text', placeholder: printed.h ?? '–', maxlength: 4, inputmode: 'numeric', 'aria-label': 'Custom toughness' });
+  let target = owner;
+  const choices = fieldChoices(owner, i => { target = i; mark(); });
+  const mark = () => choices.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.field) === target)));
+  mark();
+  const add = asToken => {
+    const amount = qty.value(), power = p.value.trim(), tough = h.value.trim();
+    change(() => {
+      for (let k = 0; k < amount; k++) {
+        const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: asToken }, target);
+        c.tcopy = asToken;
+        if (power !== '' || tough !== '') c.base = { p: power === '' ? null : power, h: tough === '' ? null : tough };
+        c.group = newGroup(); normalize(); joinPile(c);
+      }
+    });
+    pileCard(zone, owner, o);
+    toast(`${amount} ${asToken ? 'token ' : ''}cop${amount > 1 ? 'ies' : 'y'} added to ${S.fields[target].name}`);
+  };
+  layerDialog(() => pileCard(zone, owner, o), `Copy ${rec.n}`, qty.node,
+    el('p', { class: 'status' }, 'Onto which field?'), choices,
+    el('div', { class: 'custom' }, el('span', {}, 'Custom P/T'), p, el('b', {}, '/'), h),
+    btn('Add copy', () => add(false), { class: 'add' }), btn('Add token copy', () => add(true), { class: 'add' }));
+}
+
+/* ---------- reset ---------- */
+function resetDialog() {
+  const keep = el('input', { type: 'checkbox' });
+  openId = null;
+  overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Reset game' },
+    el('h2', {}, 'Reset game?'),
+    el('p', { class: 'status' }, 'Clears every field, graveyard and exile pile. This cannot be undone.'),
+    el('label', { class: 'check' }, keep, 'Keep commanders'),
+    el('div', { class: 'confirmrow' }, btn('Cancel', closeOverlay), btn('Confirm', () => {
+      const kept = keep.checked ? Object.values(S.cards).filter(c => c.commander) : [];
+      S.cards = {};
+      for (const c of kept) { sendHome(c); c.tax = 0; S.cards[c.id] = c; }
+      S.piles = emptyPiles();
+      history_.length = 0;
+      attaching = null; focus = null;
+      closeOverlay(); persist(); render();
+      toast('New game ready');
+    }, { class: 'danger' }))));
 }
 
 function showCard(id) {
@@ -579,7 +776,9 @@ function showCard(id) {
     idle ? null : btn('Counters', () => counterDialog({ id }), { class: 'counterbtn' }),
     el('div', { class: 'actions' },
       btn('Add copy', () => copyDialog(id), { class: 'add' }),
-      btn('Delete', () => { closeOverlay(); change(() => removeCards([id])); }, { class: 'danger' }),
+      idle ? null : btn('Destroy', () => { closeOverlay(); change(() => removeCards([id], 'grave')); }, { class: 'danger' }),
+      idle ? null : btn('Exile', () => { closeOverlay(); change(() => removeCards([id], 'exile')); }, { class: 'exilebtn' }),
+      btn('Remove', () => { closeOverlay(); change(() => removeCards([id])); }),
       c.commander ? null : btn('Attach to…', () => { attaching = id; closeOverlay(); render(); }),
       host ? btn('Detach', redo(() => detach(id))) : null,
       idle ? null : btn(c.tapped ? 'Untap' : 'Tap', redo(() => change(() => { S.cards[id].tapped = !S.cards[id].tapped; }))),
@@ -911,12 +1110,14 @@ $('#bigger').addEventListener('click', () => { S.size = Math.min(SIZES.length - 
 $('#undo').addEventListener('click', undo);
 $('#destroyAll').addEventListener('click', () => destroyDialog([...Array(S.players).keys()], 'the whole battlefield'));
 $('#data').addEventListener('click', dataDialog);
+$('#exileAll').addEventListener('click', () => destroyDialog([...Array(S.players).keys()], 'the whole battlefield', 'exile'));
+$('#reset').addEventListener('click', resetDialog);
 $('#full').addEventListener('click', () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.());
 $('#overlay').addEventListener('click', e => {
   // Tapping the dark area outside a window closes it.
-  if (e.target.id === 'overlay' || e.target.classList.contains('view')) closeOverlay();
+  if (e.target.id === 'overlay' || e.target.classList.contains('view')) dismiss();
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeOverlay(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#overlay').hidden) dismiss(); });
 
 normalize();
 render();
