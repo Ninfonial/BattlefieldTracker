@@ -1,11 +1,11 @@
 /* Battlefield tracker: state, rendering, touch controls. */
 'use strict';
-const SECTIONS = ['Creatures', 'Tokens', 'Planeswalkers', 'Artifacts', 'Equipment', 'Enchantments', 'Lands', 'Other'];
+const SECTIONS = ['Creatures', 'Tokens', 'Emblems', 'Planeswalkers', 'Artifacts', 'Equipment', 'Enchantments', 'Lands', 'Other'];
 const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchantments', 'Enchantment'], ['Lands', 'Land'], ['All', null]];
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 9;
+const VERSION = 10;
 const ZONES = { grave: 'Graveyard', exile: 'Exile' };
 const CARD_TYPES = ['Creature', 'Artifact', 'Enchantment', 'Planeswalker', 'Instant', 'Sorcery', 'Land', 'Battle', 'Kindred'];
 // One fixed colour per field, used to show who owns a card.
@@ -32,6 +32,7 @@ const emptyPiles = () => ({ grave: Array.from({ length: 8 }, () => []), exile: A
 const fresh = () => ({
   piles: emptyPiles(),
   version: 2, players: 4, size: 1, nextId: 1,
+  layout: { mode: 'rows', left: false, right: false, top: null },
   fields: Array.from({ length: 8 }, (_, i) => ({ name: `Player ${i + 1}` })),
   cards: {} // id -> {id, field, section, host, order, o, n, faces, face, tapped, counters, dp, dt, token}
 });
@@ -59,7 +60,7 @@ function change(fn) {
 function undo() {
   if (!history_.length) return;
   const prev = JSON.parse(history_.pop());
-  prev.size = S.size;
+  prev.size = S.size; prev.layout = S.layout;
   S = prev;
   if (openId && !S.cards[openId]) closeOverlay();
   persist(); render();
@@ -73,10 +74,27 @@ let ART = {};
 try { ART = JSON.parse(localStorage.getItem(ART_STORE)) || {}; } catch {}
 const face = c => { const list = ART[c.o] || c.faces; return list[c.face] || list[0]; };
 const frontTypes = c => (face(c).t || '').split('//')[0].split('—')[0];
-const is = (c, type) => new RegExp(`\\b${type}\\b`).test(frontTypes(c));
+const is = (c, type) => new RegExp(`\\b${type}\\b`).test(frontTypes(c)) && !(type === 'Creature' && godOff(c));
+const isCreature = c => is(c, 'Creature');
+const isEmblem = c => /\bEmblem\b/.test(frontTypes(c));
 const isAura = c => /\bAura\b/.test((face(c).t || '').split('//')[0]);
 const isEquipment = c => /\bEquipment\b/.test((face(c).t || '').split('//')[0]);
+/* ---------- devotion gods: "As long as your devotion to green is less than five, ~ isn't a creature." ---------- */
+const godRule = c => CardDB.rulesFor(c.o, c.face).find(r => r.k === 'dev');
+// Mana symbols of the given colours among the mana costs of a field's permanents. Hybrid symbols count once.
+// A token copy has its original's cost; other tokens have none.
+const costOf = x => x.token && !x.tcopy ? '' : (CardDB.info(x.o)?.f?.[x.face]?.mc ?? face(x).mc ?? '');
+function devotion(field, colors) {
+  let n = 0;
+  for (const x of Object.values(S.cards)) {
+    if (x.field !== field || waiting(x)) continue;
+    for (const m of costOf(x).matchAll(/\{([^}]+)\}/g)) if (m[1].split('/').some(part => colors.includes(part))) n++;
+  }
+  return n;
+}
+const godOff = c => { const g = godRule(c); return !!g && !waiting(c) && devotion(c.field, g.c) < g.n; };
 function naturalSection(c) {
+  if (isEmblem(c)) return 'Emblems';
   if (is(c, 'Creature')) return c.token ? 'Tokens' : 'Creatures';
   if (isEquipment(c)) return 'Equipment';
   const hit = [['Planeswalker', 'Planeswalkers'], ['Battle', 'Other'],
@@ -103,7 +121,52 @@ const waiting = c => c.commander && c.section === 'Commander' && !c.onField;
 const MAX_COMMANDERS = 2;
 const customList = c => Object.entries(c.custom || {}).sort();
 const modified = c => ptChanged(c) || !!c.generic || customList(c).length > 0;
-const currentPT = c => `${stat(baseP(c), c.counters + c.dp)}/${stat(baseH(c), c.counters + c.dt)}`;
+/* ---------- effects other cards hand out ----------
+   Read from rules text each time the board is drawn, never stored on the cards, so they vanish with their source. */
+let FX = null;
+const NO_FX = { kw: new Map(), dp: 0, dt: 0, lines: [] };
+const cap = k => k[0].toUpperCase() + k.slice(1);
+const subtypesOf = c => ((face(c).t || '').split('//')[0].split('—')[1] || '').trim().split(/\s+/).filter(Boolean).map(x => x.toLowerCase());
+const forms = w => { w = w.toLowerCase(); return [w, w.replace(/s$/, ''), w.replace(/es$/, ''), w.replace(/ves$/, 'f'), w.replace(/ves$/, 'fe'), w.replace(/ies$/, 'y'), w.replace(/men$/, 'man')]; };
+const hasTribe = (c, word) => !!CardDB.info(c.o)?.cl || subtypesOf(c).some(t => forms(word).includes(t));
+const legendary = c => /\bLegendary\b/.test(frontTypes(c));
+function reaches(w, p, t) {
+  if (w.s === 'h') return p.host === t.id && isCreature(t);
+  if (w.x && p.id === t.id) return false;
+  if (w.s === 'y' && t.field !== p.field) return false;
+  if (w.s === 'o' && t.field === p.field) return false;
+  if (w.t && !w.t.every(x => is(t, x))) return false;
+  if (w.b && !w.b.every(x => hasTribe(t, x))) return false;
+  if (w.c) { const col = CardDB.info(t.o)?.c ?? ''; if (w.c === 'C' ? col !== '' : !col.includes(w.c)) return false; }
+  if (w.n?.some(x => x === 'token' ? t.token : x === 'legendary' ? legendary(t) : is(t, cap(x)))) return false;
+  if (w.l && !legendary(t)) return false;
+  if (w.k && !t.token) return false;
+  if (w.p && (w.p === 'tapped') !== !!t.tapped) return false;
+  return true;
+}
+function effects() {
+  if (FX) return FX;
+  FX = new Map();
+  const live = Object.values(S.cards).filter(c => !waiting(c));
+  for (const p of live) {
+    for (const r of CardDB.rulesFor(p.o, p.face)) {
+      if (r.k !== 'g') continue;
+      for (const t of live) {
+        if (!reaches(r.w, p, t)) continue;
+        let e = FX.get(t.id);
+        if (!e) FX.set(t.id, e = { kw: new Map(), dp: 0, dt: 0, lines: [] });
+        const from = face(p).n;
+        if ('p' in r) { e.dp += r.p; e.dt += r.h; }
+        for (const k of r.kw || []) { if (!e.kw.has(k)) e.kw.set(k, []); e.kw.get(k).push(from); }
+        e.lines.push({ from, text: [('p' in r) ? `${signed(r.p)}/${signed(r.h)}` : null, ...(r.kw || []).map(cap)].filter(Boolean).join(', ') });
+      }
+    }
+  }
+  return FX;
+}
+const fxOf = c => effects().get(c.id) || NO_FX;
+const currentPT = c => { const e = fxOf(c); return `${stat(baseP(c), c.counters + c.dp + e.dp)}/${stat(baseH(c), c.counters + c.dt + e.dt)}`; };
+const ptShown = c => ptChanged(c) || !!(fxOf(c).dp || fxOf(c).dt);
 
 /* ---------- stacks ----------
    Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE. */
@@ -125,6 +188,7 @@ function normalize() {
   const upgrading = (S.version || 1) < 2;
   S.version = 2;
   S.piles ??= emptyPiles();
+  S.layout ??= { mode: 'rows', left: false, right: false, top: null };
   for (const c of Object.values(S.cards)) {
     c.generic ??= 0; c.base ??= null; c.custom ??= {}; c.owner ??= c.field;
     // Token copies made before the badge existed: tokens whose printed type isn't a token.
@@ -136,6 +200,12 @@ function normalize() {
     if (!c.group) continue;
     if (!groups.has(c.group)) groups.set(c.group, []);
     groups.get(c.group).push(c);
+  }
+  // A devotion god moves between Creatures (or Tokens) and Enchantments as its devotion changes.
+  for (const c of Object.values(S.cards)) {
+    if (c.host || waiting(c) || !godRule(c) || !['Creatures', 'Tokens', 'Enchantments'].includes(c.section)) continue;
+    const want = naturalSection(c);
+    if (c.section !== want) { c.section = want; c.order = S.nextId++; }
   }
   for (const list of groups.values()) {
     if (list.length < 2) continue;
@@ -233,16 +303,20 @@ function sendHome(c) {
     counters: 0, generic: 0, dp: 0, dt: 0, base: null, custom: {}, group: newGroup(), order: S.nextId++ });
 }
 /* ---------- graveyard and exile (one of each per player, identical cards counted together) ---------- */
-/* Tokens never go to a pile: they simply disappear. Cards always go to their owner. */
+/* A pile entry is one kind of card with one set of counters: { o, n, faces, count, ct? }. */
+const ctKey = ct => JSON.stringify(Object.entries(ct || {}).filter(([, v]) => v > 0).sort());
+const recKey = r => `${r.o}|${ctKey(r.ct)}`;
+const findRec = (zone, owner, key) => S.piles[zone][owner].find(r => recKey(r) === key);
+/* Tokens never go to a pile: they simply disappear. Cards always go to their owner, without counters. */
 function addToPile(zone, owner, card, amount = 1) {
   const pile = S.piles[zone][owner];
-  const found = pile.find(r => r.o === card.o);
+  const found = pile.find(r => recKey(r) === `${card.o}|[]`);
   if (found) found.count += amount;
   else pile.push({ o: card.o, n: card.n, faces: structuredClone(card.faces), count: amount });
 }
-function takeFromPile(zone, owner, o, amount) {
+function takeFromPile(zone, owner, key, amount) {
   const pile = S.piles[zone][owner];
-  const rec = pile.find(r => r.o === o);
+  const rec = pile.find(r => recKey(r) === key);
   rec.count -= amount;
   if (rec.count <= 0) pile.splice(pile.indexOf(rec), 1);
 }
@@ -296,7 +370,7 @@ function toggleCommander(id) {
 }
 const bumpTax = (id, d) => change(() => { S.cards[id].tax = Math.max(0, S.cards[id].tax + d); });
 const targets = (fieldList, type) => Object.values(S.cards)
-  .filter(c => fieldList.includes(c.field) && !waiting(c) && (!type || is(c, type))).map(c => c.id);
+  .filter(c => fieldList.includes(c.field) && !waiting(c) && !isEmblem(c) && (!type || is(c, type))).map(c => c.id);
 
 function setField(id, field) { subtree(id).forEach(c => { c.field = field; }); }
 /* The stacks of a section, left to right. */
@@ -333,7 +407,7 @@ function moveCards(ids, field, section, before) {
     let dest = sameField && section ? section : (wasAttached || !sameField ? naturalSection(lead) : lead.section);
     // The Tokens area holds token creatures only, and they stay out of Creatures.
     const natural = naturalSection(lead);
-    if (dest === 'Tokens' && natural !== 'Tokens' || dest === 'Creatures' && natural === 'Tokens') dest = natural;
+    if (dest === 'Tokens' && natural !== 'Tokens' || dest === 'Creatures' && natural === 'Tokens' || natural === 'Emblems' || dest === 'Emblems') dest = natural;
     if (lead.commander) {
       lead.onField = true; // dragging a commander means it is in play
       if (field === lead.owner) dest = 'Commander';
@@ -360,7 +434,7 @@ function pileOnto(ids, targetId) {
     }
   });
 }
-const canAttach = (id, hostId) => id !== hostId && S.cards[hostId] && !S.cards[id].commander && !waiting(S.cards[hostId]) && !subtree(id).some(c => c.id === hostId) && S.cards[id].host !== hostId;
+const canAttach = (id, hostId) => id !== hostId && S.cards[id] && !isEmblem(S.cards[id]) && S.cards[hostId] && !isEmblem(S.cards[hostId]) && S.cards[hostId] && !S.cards[id].commander && !waiting(S.cards[hostId]) && !subtree(id).some(c => c.id === hostId) && S.cards[id].host !== hostId;
 function attach(id, hostId) {
   if (!canAttach(id, hostId)) return;
   const name = face(S.cards[id]).n, host = face(S.cards[hostId]).n;
@@ -374,6 +448,60 @@ function attach(id, hostId) {
 function detach(id) {
   change(() => { const c = S.cards[id]; c.host = null; c.section = naturalSection(c); c.order = S.nextId++; });
 }
+/* ---------- seating: how the fields are laid out on a wide screen ----------
+   "Table" puts the players where they sit: along the top, a seat at either end, along the bottom.
+   Fields are numbered clockwise from the top left. */
+const gcd = (a, b) => b ? gcd(b, a % b) : a;
+function seatMap() {
+  const L = S.layout, n = S.players;
+  const ends = (L.left ? 1 : 0) + (L.right ? 1 : 0);
+  const rest = n - ends;
+  const top = L.top == null ? Math.ceil(rest / 2) : Math.min(Math.max(L.top, 0), rest);
+  const bottom = rest - top;
+  const sides = [top, bottom].filter(x => x > 0);
+  const rows = sides.length;
+  const K = sides.reduce((a, b) => a * b / gcd(a, b), 1); // shared columns so both sides line up
+  const m = Math.max(...sides);
+  const off = L.left ? 2 : 1;
+  const seats = [];
+  for (let j = 0; j < top; j++) seats.push({ col: `${off + j * K / top} / span ${K / top}`, row: '1' });
+  if (L.right) seats.push({ col: String(off + K), row: `1 / ${rows + 1}` });
+  for (let j = bottom - 1; j >= 0; j--) seats.push({ col: `${off + j * K / bottom} / span ${K / bottom}`, row: String(rows) });
+  if (L.left) seats.push({ col: '1', row: `1 / ${rows + 1}` });
+  const cols = [L.left ? 'minmax(0, .9fr)' : null, `repeat(${K}, minmax(0, ${m / K}fr))`, L.right ? 'minmax(0, .9fr)' : null].filter(Boolean).join(' ');
+  return { seats, cols, rows };
+}
+function seatingDialog() {
+  const L = S.layout;
+  const set = patch => { Object.assign(S.layout, patch); persist(); render(); seatingDialog(); };
+  const ends = (L.left ? 1 : 0) + (L.right ? 1 : 0);
+  const rest = S.players - ends;
+  const top = L.top == null ? Math.ceil(rest / 2) : Math.min(Math.max(L.top, 0), rest);
+  const table = L.mode === 'table';
+  const pick = (label, value) => btn(label, () => set({ mode: value }), { class: 'toggle', 'aria-pressed': String(L.mode === value) });
+  const end = (label, key) => btn(label, () => set({ [key]: !L[key], top: null }), { class: 'toggle', 'aria-pressed': String(!!L[key]) });
+  let preview = null;
+  if (table) {
+    const map = seatMap();
+    preview = el('div', { class: 'seatprev', style: `grid-template-columns:${map.cols};grid-template-rows:repeat(${map.rows}, 44px)` },
+      ...map.seats.map((s, i) => el('div', { style: `grid-column:${s.col};grid-row:${s.row}` }, dot(i), String(i + 1))));
+  }
+  openId = null;
+  overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Seating' },
+    el('h2', {}, 'Seating'),
+    el('div', { class: 'seatmode' }, pick('Rows', 'rows'), pick('Table', 'table')),
+    table ? el('div', { class: 'seatmode' }, end('Seat at left end', 'left'), end('Seat at right end', 'right')) : null,
+    table ? el('div', { class: 'stepper' }, el('span', {}, 'Top side'),
+      btn('−', () => set({ top: Math.max(0, top - 1) }), { 'aria-label': 'One fewer on the top side', disabled: top <= 0 ? '' : false }),
+      el('output', {}, String(top)),
+      btn('+', () => set({ top: Math.min(rest, top + 1) }), { 'aria-label': 'One more on the top side', disabled: top >= rest ? '' : false })) : null,
+    table ? el('p', { class: 'status' }, `Bottom side: ${rest - top}`) : null,
+    preview,
+    el('small', { class: 'hint' }, table ? 'Seats are numbered clockwise from the top left. On a phone the fields still stack in one column.'
+      : 'Fields in rows, left to right. Choose Table to place them where players sit.'),
+    btn('Done', closeOverlay, { class: 'add' })));
+}
+
 /* ---------- rendering ---------- */
 function cardImage(c, big) {
   const f = face(c);
@@ -384,7 +512,8 @@ function cardImage(c, big) {
 }
 function badges(c) {
   const tax = waiting(c) && c.tax > 0;
-  if (!modified(c) && !tax) return null;
+  const fx = fxOf(c);
+  if (!modified(c) && !tax && !fx.lines.length) return null;
   const b = el('div', { class: 'badges' });
   if (tax) b.append(el('span', { class: 'chip taxchip' }, `Tax +${c.tax}`));
   if (c.generic) b.append(el('span', { class: 'chip generic' }, `◆ ${c.generic}`));
@@ -394,7 +523,8 @@ function badges(c) {
   if (c.counters) b.append(el('span', { class: 'chip counter' + (c.counters < 0 ? ' neg' : '') },
     `● ${Math.abs(c.counters)}× ${c.counters > 0 ? '+1/+1' : '-1/-1'}`));
   if (c.dp || c.dt) b.append(el('span', { class: 'chip mod' }, `mod ${signed(c.dp)}/${signed(c.dt)}`));
-  if (ptChanged(c) && (hasPT(c) || is(c, 'Creature'))) b.append(el('span', { class: 'pt' }, currentPT(c)));
+  if (fx.lines.length) b.append(el('span', { class: 'chip fxchip', title: 'Effects from other cards. Tap the card to see them.' }, '✦'));
+  if (ptShown(c) && (hasPT(c) || isCreature(c))) b.append(el('span', { class: 'pt' + (fx.dp || fx.dt ? ' fx' : '') }, currentPT(c)));
   return b;
 }
 function dot(field, cls = '') {
@@ -404,9 +534,11 @@ function dot(field, cls = '') {
 }
 const ownerDot = c => c.owner !== c.field ? dot(c.owner, 'owner') : null;
 const tokenBadge = c => c.tcopy ? el('i', { class: 'tbadge', title: 'Token copy' }, 'T') : null;
+// A devotion god wears this only while it is a creature.
+const creatureBadge = c => godRule(c) && !waiting(c) && isCreature(c) ? el('i', { class: 'tbadge cbadge', title: 'Devotion met: this is a creature' }, 'C') : null;
 function cardNode(c) {
   return el('div', { class: 'card' + (c.tapped ? ' tapped' : ''), data: { id: c.id }, 'aria-label': face(c).n },
-    el('div', { class: 'turn' }, cardImage(c)), badges(c), ownerDot(c), tokenBadge(c));
+    el('div', { class: 'turn' }, cardImage(c)), badges(c), ownerDot(c), tokenBadge(c), creatureBadge(c));
 }
 /* A host card with everything attached to it fanned out behind, name strips showing. */
 function stackNode(root) {
@@ -433,7 +565,7 @@ function pileNode(list) {
   list.forEach((c, i) => {
     const front = i === list.length - 1;
     const node = el('div', { class: 'card' + (front ? ' front' : ' piled') + (c.tapped ? ' dimmed' : ''), data: { id: c.id }, 'aria-label': face(c).n },
-      el('div', { class: 'turn' }, cardImage(c)), front ? badges(c) : null, ownerDot(c), tokenBadge(c),
+      el('div', { class: 'turn' }, cardImage(c)), front ? badges(c) : null, ownerDot(c), tokenBadge(c), creatureBadge(c),
       front && c.tapped ? el('span', { class: 'tappedtag' }, 'TAPPED') : null);
     node.style.setProperty('--i', i);
     pile.append(node);
@@ -465,7 +597,7 @@ function commandZone(i) {
     el('div', { class: 'cmdrow' }, ...slots,
       mine.length < MAX_COMMANDERS ? btn('+', () => openSearch(i, false, true), { class: 'cmdadd add', 'aria-label': 'Add a commander' }) : null));
 }
-function fieldNode(i) {
+function fieldNode(i, seat) {
   const f = S.fields[i];
   const body = el('div', { class: 'body' });
   for (const name of SECTIONS) {
@@ -477,7 +609,7 @@ function fieldNode(i) {
     if (name === 'Tokens') body.append(commandZone(i), el('div', { class: 'rowbreak' }));
   }
   if (!Object.values(S.cards).some(c => c.field === i)) body.append(el('p', { class: 'nocards' }, 'No cards yet'));
-  return el('article', { class: 'field', data: { field: i } },
+  return el('article', { class: 'field', data: { field: i }, style: seat ? `grid-column:${seat.col};grid-row:${seat.row}` : false },
     el('header', {},
       el('button', { type: 'button', class: 'name', title: 'Rename', onclick: () => rename(i) }, dot(i), f.name),
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
@@ -490,10 +622,12 @@ function fieldNode(i) {
         btn('Exile', () => destroyDialog([i], f.name, 'exile'), { class: 'exilebtn' })),
       el('div', { class: 'zonebtns' },
         btn(`Graveyard (${pileTotal('grave', i)})`, () => pileView('grave', i), { class: 'gravepile' }),
-        btn(`Exiled (${pileTotal('exile', i)})`, () => pileView('exile', i), { class: 'exilepile' }))),
+        btn(`Exiled (${pileTotal('exile', i)})`, () => pileView('exile', i), { class: 'exilepile' }),
+        btn('+ Emblem', () => openSearch(i, 'emblem'), { class: 'emblembtn' }))),
     body);
 }
 function render() {
+  FX = null;
   const board = $('#board');
   const scrolls = [...board.querySelectorAll('.field')].map(n => [n.dataset.field, n.querySelector('.body').scrollTop]);
   const top = board.scrollTop;
@@ -501,8 +635,14 @@ function render() {
   document.documentElement.style.setProperty('--basecw', SIZES[S.size] + 'px');
   if (focus !== null && focus >= S.players) focus = null;
   const list = focus === null ? [...Array(S.players).keys()] : [focus];
-  board.className = focus === null ? `p${S.players}` : 'focused';
-  board.replaceChildren(...list.map(fieldNode));
+  const table = focus === null && S.layout.mode === 'table';
+  const seats = table ? seatMap() : null;
+  board.className = focus === null ? `p${S.players}${table ? ' table' : ''}` : 'focused';
+  if (seats) {
+    board.style.setProperty('--cols', seats.cols);
+    board.style.setProperty('--rows', `repeat(${seats.rows}, minmax(300px, 1fr))`);
+  }
+  board.replaceChildren(...list.map(i => fieldNode(i, seats?.seats[i])));
   syncBack();
   for (const [i, y] of scrolls) { const n = board.querySelector(`.field[data-field="${i}"] .body`); if (n) n.scrollTop = y; }
   board.scrollTop = top;
@@ -542,24 +682,28 @@ function quantity() {
   return { node, value };
 }
 
-/* The tokens a card makes, added straight to the field the card is on. */
+/* The tokens and emblems a card makes, added straight to the field the card is on. */
 function tokenMaker(c) {
   if (!CardDB.ready || c.token && !c.tcopy) return null;
   if (!CardDB.hasLinks) return btn('Update card data to add this card’s tokens', dataDialog);
   if (!CardDB.makesTokens(c.o)) return null;
   const qty = quantity();
-  const box = el('div', { class: 'makes' }, el('h4', {}, 'Makes tokens'), el('p', { class: 'where' }, 'Looking them up…'));
+  const box = el('div', { class: 'makes' }, el('h4', {}, 'Makes'), el('p', { class: 'where' }, 'Looking them up…'));
   CardDB.tokensFor(c.o).then(({ list, approximate }) => {
     if (!box.isConnected) return;
-    box.replaceChildren(el('h4', {}, 'Makes tokens'),
-      ...(list.length ? [qty.node] : [el('p', { class: 'where' }, 'Could not load them. Use + Token on the field.')]),
-      ...list.map(t => {
-        const f = t.f[0];
-        const detail = [t.c ? t.c.split('').join('/') : 'Colorless', f.p != null ? `${f.p}/${f.h}` : null].filter(Boolean).join(' · ');
-        return el('button', { type: 'button', class: 'maketoken', onclick: () => addFromSearch(t, c.field, qty.value()) },
-          f.img ? el('img', { src: f.img, alt: '' }) : null,
-          el('span', {}, el('b', {}, `+ ${t.n}`), el('small', {}, detail), t.x ? el('small', {}, t.x) : null));
-      }),
+    const emblems = list.filter(t => /^Emblem\b/.test(t.f[0].t));
+    const tokens = list.filter(t => !emblems.includes(t));
+    const entry = (t, amount, cls) => {
+      const f = t.f[0];
+      const detail = cls === 'makeemblem' ? null : [t.c ? t.c.split('').join('/') : 'Colorless', f.p != null ? `${f.p}/${f.h}` : null].filter(Boolean).join(' · ');
+      return el('button', { type: 'button', class: `maketoken ${cls}`, onclick: () => addFromSearch(t, c.field, amount()) },
+        f.img ? el('img', { src: f.img, alt: '' }) : null,
+        el('span', {}, el('b', {}, `+ ${t.n}`), detail ? el('small', {}, detail) : null, t.x ? el('small', {}, t.x) : null));
+    };
+    box.replaceChildren(
+      ...(tokens.length ? [el('h4', {}, 'Makes tokens'), qty.node, ...tokens.map(t => entry(t, qty.value, 'maketok'))] : []),
+      ...(emblems.length ? [el('h4', {}, emblems.length > 1 ? 'Makes emblems' : 'Makes an emblem'), ...emblems.map(t => entry(t, () => 1, 'makeemblem'))] : []),
+      ...(!list.length ? [el('h4', {}, 'Makes'), el('p', { class: 'where' }, 'Could not load them. Use + Token or + Emblem on the field.')] : []),
       ...(approximate && list.length ? [el('p', { class: 'where' }, 'Offline, so check you pick the right one.')] : []));
   });
   return box;
@@ -612,75 +756,97 @@ function destroyDialog(fieldList, where, dest = 'grave') {
 }
 
 /* ---------- viewing a pile ---------- */
+const counterChips = r => Object.entries(r.ct || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k} ×${v}`);
 function pileView(zone, owner) {
   const pile = S.piles[zone][owner];
   const total = pileTotal(zone, owner);
   const types = CARD_TYPES.map(t => [t, pile.reduce((n, r) => n + (pileTypes(r).includes(t) ? r.count : 0), 0)]).filter(([, n]) => n);
   const groups = ['Creature', 'Noncreature', 'Land'].map(name => {
-    const list = pile.filter(r => pileGroup(r) === name).sort((a, b) => a.n.localeCompare(b.n));
+    const list = pile.filter(r => pileGroup(r) === name).sort((a, b) => a.n.localeCompare(b.n) || ctKey(a.ct).localeCompare(ctKey(b.ct)));
     if (!list.length) return null;
     return el('section', { class: 'pilegroup', data: { group: name } },
       el('h3', {}, `${name} (${list.reduce((n, r) => n + r.count, 0)})`),
-      el('div', { class: 'pilegrid' }, ...list.map(r => el('button', { type: 'button', class: 'pilecard', 'aria-label': `${r.n}, ${r.count}`,
-        onclick: () => pileCard(zone, owner, r.o) },
-        cardImage({ o: r.o, faces: r.faces, face: 0 }), r.count > 1 ? el('span', { class: 'times' }, `×${r.count}`) : null))));
+      el('div', { class: 'pilegrid' }, ...list.map(r => {
+        const chips = counterChips(r);
+        return el('button', { type: 'button', class: 'pilecard', 'aria-label': `${r.n}, ${r.count}${chips.length ? `, ${chips.join(', ')}` : ''}`,
+          onclick: () => pileCard(zone, owner, recKey(r)) },
+          cardImage({ o: r.o, faces: r.faces, face: 0 }), r.count > 1 ? el('span', { class: 'times' }, `×${r.count}`) : null,
+          chips.length ? el('span', { class: 'pilechips' }, ...chips.map(t => el('b', {}, t))) : null);
+      })));
   });
   openId = null;
   overlay('center', el('div', { class: 'pileview', role: 'dialog', 'aria-label': ZONES[zone] },
     el('div', { class: 'pilehead' }, el('h2', {}, dot(owner), `${S.fields[owner].name} · ${ZONES[zone]}`), btn('Close', closeOverlay)),
     el('p', { class: 'typecount' }, el('b', {}, `Total ${total}`), types.length ? ` · ${types.map(([t, n]) => `${t} ${n}`).join(' · ')}` : ''),
-    zone === 'grave' && total ? btn('Move all to exile', () => {
-      change(() => {
-        for (const r of S.piles.grave[owner]) addToPile('exile', owner, r, r.count);
-        S.piles.grave[owner] = [];
-      });
-      pileView(zone, owner);
-      toast(`${total} card${total === 1 ? '' : 's'} moved to exile`);
-    }, { class: 'exilebtn' }) : null,
+    total ? el('div', { class: 'pileactions' },
+      zone === 'grave' ? btn('Move all to exile', () => {
+        change(() => {
+          for (const r of S.piles.grave[owner]) addToPile('exile', owner, r, r.count);
+          S.piles.grave[owner] = [];
+        });
+        pileView(zone, owner);
+        toast(`${total} card${total === 1 ? '' : 's'} moved to exile`);
+      }, { class: 'exilebtn' }) : null,
+      btn('Remove all', () => removeAllDialog(zone, owner), { class: 'removeall' })) : null,
     el('div', { class: 'pilebody' }, ...groups, total ? null : el('p', { class: 'nocards' }, 'Empty'))));
 }
+/* Everything leaves the pile for hand, library or anywhere else that is not tracked here. */
+function removeAllDialog(zone, owner) {
+  const total = pileTotal(zone, owner);
+  layerDialog(() => pileView(zone, owner), `Remove all from ${ZONES[zone].toLowerCase()}?`,
+    el('p', { class: 'status' }, `All ${total} card${total === 1 ? '' : 's'} leave ${S.fields[owner].name}'s ${ZONES[zone].toLowerCase()} and go to neither pile (hand, library…). Undo brings them back.`),
+    btn(`Remove all ${total}`, () => {
+      change(() => { S.piles[zone][owner] = []; });
+      pileView(zone, owner);
+      toast(`${total} card${total === 1 ? '' : 's'} removed from ${ZONES[zone].toLowerCase()}`);
+    }, { class: 'danger' }));
+}
 /* One card from a pile, enlarged: a second layer over the pile. */
-function pileCard(zone, owner, o) {
-  const rec = S.piles[zone][owner].find(r => r.o === o);
+function pileCard(zone, owner, key) {
+  const rec = findRec(zone, owner, key);
   if (!rec) return pileView(zone, owner);
   const other = zone === 'grave' ? 'exile' : 'grave';
-  const here = () => pileCard(zone, owner, o);
   const pseudo = { o: rec.o, faces: rec.faces, face: 0 };
+  const chips = counterChips(rec);
   openId = null;
   overlay('preview', el('div', { class: 'view' },
-    el('div', { class: 'pilebig' }, cardImage(pseudo, true), rec.count > 1 ? el('span', { class: 'times' }, `×${rec.count}`) : null),
+    el('div', { class: 'pilebig' }, cardImage(pseudo, true), rec.count > 1 ? el('span', { class: 'times' }, `×${rec.count}`) : null,
+      chips.length ? el('span', { class: 'pilechips' }, ...chips.map(t => el('b', {}, t))) : null),
     el('div', { class: 'panel' },
       el('h2', {}, face(pseudo).n),
       el('p', { class: 'where' }, S.fields[owner].name),
       el('p', { class: 'now' }, `In ${ZONES[zone].toLowerCase()}: ${rec.count}`),
-      btn('Return to field', () => returnDialog(zone, owner, o), { class: 'add' }),
-      btn(`Move to ${ZONES[other].toLowerCase()}`, () => movePile(zone, owner, o, other), { class: other === 'exile' ? 'exilebtn' : '' }),
-      btn('Add copy', () => pileCopyDialog(zone, owner, o)),
+      btn('Return to field', () => returnDialog(zone, owner, key), { class: 'add' }),
+      btn(`Move to ${ZONES[other].toLowerCase()}`, () => movePile(zone, owner, key, other), { class: other === 'exile' ? 'exilebtn' : '' }),
+      btn('Counters', () => pileCounters(zone, owner, key), { class: 'counterbtn' }),
+      btn('Add copy', () => pileCopyDialog(zone, owner, key)),
+      btn('Remove', () => removeFromPile(zone, owner, key)),
+      el('small', { class: 'hint' }, 'Remove: it goes to neither pile (hand, library…).'),
       btn('Close', dismiss, { class: 'cancel' }))),
     () => pileView(zone, owner));
 }
-/* How many, with an All button; starts at 1. */
-function howMany(max) {
+/* How many, with an All button; starts at `start`. */
+function howMany(max, start = 1) {
   const q = quantity();
   const input = q.node.querySelector('input');
-  input.max = max;
+  input.max = max; input.value = Math.min(max, Math.max(1, start));
   const clamp = () => Math.min(max, q.value());
   q.node.addEventListener('click', () => { input.value = clamp(); });
   q.node.append(btn('All', e => { e.stopPropagation(); input.value = max; }));
   return { node: q.node, value: () => Math.min(max, Math.max(1, Math.floor(Number(input.value)) || 1)), input };
 }
-function afterMove(zone, owner, o) {
-  if (S.piles[zone][owner].some(r => r.o === o)) pileCard(zone, owner, o);
+function afterMove(zone, owner, key) {
+  if (findRec(zone, owner, key)) pileCard(zone, owner, key);
   else pileView(zone, owner);
 }
 /* Fields to send a card to, the owner's first. */
 const fieldChoices = (owner, pick) => el('div', { class: 'fieldpick' },
   ...[...new Set([owner, ...Array(S.players).keys()])].map(i =>
     el('button', { type: 'button', data: { field: i }, onclick: () => pick(i) }, dot(i), S.fields[i].name, i === owner ? ' (owner)' : null)));
-function returnDialog(zone, owner, o) {
-  const rec = S.piles[zone][owner].find(r => r.o === o);
+function returnDialog(zone, owner, key) {
+  const rec = findRec(zone, owner, key);
   const many = rec.count > 1 ? howMany(rec.count) : null;
-  layerDialog(() => pileCard(zone, owner, o), `Return ${rec.n}`,
+  layerDialog(() => pileCard(zone, owner, key), `Return ${rec.n}`,
     many?.node, el('p', { class: 'status' }, 'To which field?'),
     fieldChoices(owner, i => {
       const amount = many ? many.value() : 1;
@@ -690,27 +856,92 @@ function returnDialog(zone, owner, o) {
           c.owner = owner; c.group = newGroup();
           if (i === owner) { normalize(); joinPile(c); }
         }
-        takeFromPile(zone, owner, o, amount);
+        takeFromPile(zone, owner, key, amount);
       });
-      afterMove(zone, owner, o);
+      afterMove(zone, owner, key);
       toast(`${amount > 1 ? `${amount} × ` : ''}${rec.n} returned to ${S.fields[i].name}`);
     }));
 }
-function movePile(zone, owner, o, to) {
-  const rec = S.piles[zone][owner].find(r => r.o === o);
+function movePile(zone, owner, key, to) {
+  const rec = findRec(zone, owner, key);
   const go = amount => {
-    change(() => { addToPile(to, owner, rec, amount); takeFromPile(zone, owner, o, amount); });
-    afterMove(zone, owner, o);
+    change(() => { addToPile(to, owner, rec, amount); takeFromPile(zone, owner, key, amount); });
+    afterMove(zone, owner, key);
     toast(`${amount > 1 ? `${amount} × ` : ''}${rec.n} moved to ${ZONES[to].toLowerCase()}`);
   };
   if (rec.count === 1) return go(1);
   const many = howMany(rec.count);
-  layerDialog(() => pileCard(zone, owner, o), `Move ${rec.n} to ${ZONES[to].toLowerCase()}`,
+  layerDialog(() => pileCard(zone, owner, key), `Move ${rec.n} to ${ZONES[to].toLowerCase()}`,
     many.node, btn('Move', () => go(many.value()), { class: 'add' }));
 }
+/* Cards that went to hand or library: they leave the pile and are not kept anywhere. */
+function removeFromPile(zone, owner, key) {
+  const rec = findRec(zone, owner, key);
+  const go = amount => {
+    change(() => takeFromPile(zone, owner, key, amount));
+    afterMove(zone, owner, key);
+    toast(`${amount > 1 ? `${amount} × ` : ''}${rec.n} removed from ${ZONES[zone].toLowerCase()}`);
+  };
+  if (rec.count === 1) return go(1);
+  const many = howMany(rec.count);
+  layerDialog(() => pileCard(zone, owner, key), `Remove ${rec.n}`,
+    el('p', { class: 'status' }, 'They leave the pile and go to neither pile (hand, library…).'),
+    many.node, btn('Remove', () => go(many.value()), { class: 'add' }));
+}
+/* Counters on cards in a pile, e.g. a card exiled with a time counter. Cards with different counters
+   are separate entries; changing counters on some of a stack splits those cards off. */
+function pileCounters(zone, owner, key, n = 1) {
+  const rec = findRec(zone, owner, key);
+  if (!rec) return pileView(zone, owner);
+  const many = rec.count > 1 ? howMany(rec.count, n) : null;
+  let known = [];
+  try { known = JSON.parse(localStorage.getItem(NAMES_STORE)) || []; } catch {}
+  const apply = fn => () => {
+    const amount = many ? many.value() : 1;
+    let next = key;
+    change(() => {
+      const r = findRec(zone, owner, key);
+      const ct = { ...(r.ct || {}) };
+      fn(ct);
+      for (const k of Object.keys(ct)) if (!(ct[k] > 0)) delete ct[k];
+      const newKey = `${r.o}|${ctKey(ct)}`;
+      if (newKey === key) return;
+      takeFromPile(zone, owner, key, amount);
+      const dest = findRec(zone, owner, newKey);
+      if (dest) dest.count += amount;
+      else S.piles[zone][owner].push({ o: r.o, n: r.n, faces: r.faces, count: amount, ...(Object.keys(ct).length ? { ct } : {}) });
+      next = newKey;
+    });
+    pileCounters(zone, owner, next, amount);
+  };
+  const bump = (name, d) => apply(ct => { ct[name] = (ct[name] || 0) + d; });
+  const row = (label, name) => el('div', { class: 'stepper' }, el('span', {}, label),
+    btn('−', bump(name, -1), { 'aria-label': `${label} minus one` }), el('output', {}, String(rec.ct?.[name] || 0)),
+    btn('+', bump(name, 1), { 'aria-label': `${label} plus one` }));
+  const fixed = ['+1/+1', '◆'];
+  const names = Object.keys(rec.ct || {}).filter(k => !fixed.includes(k)).sort();
+  const input = el('input', { type: 'text', maxlength: 14, placeholder: 'e.g. Time', 'aria-label': 'Custom counter name' });
+  const addNamed = name => {
+    name = name.trim();
+    if (!name || name === '__proto__') return;
+    try { localStorage.setItem(NAMES_STORE, JSON.stringify([name, ...known.filter(k => k !== name)].slice(0, 12))); } catch {}
+    bump(name, 1)();
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') addNamed(input.value); });
+  const unused = known.filter(k => !names.includes(k) && !fixed.includes(k));
+  layerDialog(() => pileCard(zone, owner, key), `Counters: ${rec.n}`,
+    many ? el('p', { class: 'status' }, 'Apply to how many of these cards?') : null, many?.node,
+    row('+1/+1 counters', '+1/+1'), row('Generic ◆', '◆'),
+    ...names.map(name => row(name, name)),
+    el('div', { class: 'newcounter' }, input, btn('Add custom', () => addNamed(input.value))),
+    unused.length ? el('div', { class: 'chips' }, ...unused.map(k => btn(k, () => addNamed(k)))) : null,
+    el('small', { class: 'hint' }, 'Counters are lost when a card changes zone, as in the rules.'),
+    btn('Done', () => pileCard(zone, owner, key), { class: 'add' }));
+}
 /* Copies are new cards on the field; the pile keeps its count. */
-function pileCopyDialog(zone, owner, o) {
-  const rec = S.piles[zone][owner].find(r => r.o === o);
+function pileCopyDialog(zone, owner, key) {
+  const rec = findRec(zone, owner, key);
+  const o = rec.o;
   const printed = (ART[o] || rec.faces)[0];
   const qty = quantity();
   const p = el('input', { type: 'text', placeholder: printed.p ?? '–', maxlength: 4, inputmode: 'numeric', 'aria-label': 'Custom power' });
@@ -729,10 +960,10 @@ function pileCopyDialog(zone, owner, o) {
         c.group = newGroup(); normalize(); joinPile(c);
       }
     });
-    pileCard(zone, owner, o);
+    pileCard(zone, owner, key);
     toast(`${amount} ${asToken ? 'token ' : ''}cop${amount > 1 ? 'ies' : 'y'} added to ${S.fields[target].name}`);
   };
-  layerDialog(() => pileCard(zone, owner, o), `Copy ${rec.n}`, qty.node,
+  layerDialog(() => pileCard(zone, owner, key), `Copy ${rec.n}`, qty.node,
     el('p', { class: 'status' }, 'Onto which field?'), choices,
     el('div', { class: 'custom' }, el('span', {}, 'Custom P/T'), p, el('b', {}, '/'), h),
     btn('Add copy', () => add(false), { class: 'add' }), btn('Add token copy', () => add(true), { class: 'add' }));
@@ -758,6 +989,22 @@ function resetDialog() {
     }, { class: 'danger' }))));
 }
 
+/* What other cards currently hand to this one. */
+function fxPanel(c) {
+  const e = fxOf(c);
+  if (!e.lines.length) return null;
+  const merged = new Map();
+  for (const l of e.lines) { const k = `${l.from}|${l.text}`; merged.set(k, { ...l, n: (merged.get(k)?.n || 0) + 1 }); }
+  return el('div', { class: 'fxlist' }, el('h4', {}, '✦ From other cards'),
+    ...[...merged.values()].map(l => el('p', {}, el('b', {}, l.from), `: ${l.text}${l.n > 1 ? ` ×${l.n}` : ''}`)));
+}
+function godPanel(c) {
+  const g = godRule(c);
+  if (!g || waiting(c)) return null;
+  const have = devotion(c.field, g.c);
+  const names = g.c.split('').map(k => ({ W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' })[k]).join(' and ');
+  return el('p', { class: 'devotion' }, `Devotion to ${names}: ${have} of ${g.n}. `, el('b', {}, have >= g.n ? 'It is a creature.' : 'Not a creature.'));
+}
 function showCard(id) {
   const c = S.cards[id];
   if (!c) return closeOverlay();
@@ -766,22 +1013,27 @@ function showCard(id) {
   const attached = kids(id);
   const host = c.host && S.cards[c.host];
   const idle = waiting(c);
+  const emblem = isEmblem(c);
+  const solid = !idle && !emblem; // emblems are not permanents: they cannot be tapped, destroyed or attached
   const panel = el('div', { class: 'panel' },
     el('h2', {}, face(c).n),
     el('p', { class: 'where' }, `${S.fields[c.field].name}${host ? ` · attached to ${face(host).n}` : ''}`),
-    ptChanged(c) || hasPT(c) || is(c, 'Creature') ? el('p', { class: 'now' }, `Now ${currentPT(c)}`,
-      c.counters ? el('small', {}, ` includes ${Math.abs(c.counters)} ${c.counters > 0 ? '+1/+1' : '-1/-1'} counter(s)`) : null) : null,
+    ptShown(c) || hasPT(c) || isCreature(c) ? el('p', { class: 'now' }, `Now ${currentPT(c)}`,
+      c.counters ? el('small', {}, ` includes ${Math.abs(c.counters)} ${c.counters > 0 ? '+1/+1' : '-1/-1'} counter(s)`) : null,
+      fxOf(c).dp || fxOf(c).dt ? el('small', {}, ` includes ${signed(fxOf(c).dp)}/${signed(fxOf(c).dt)} from other cards`) : null) : null,
+    godPanel(c),
+    fxPanel(c),
     c.owner !== c.field ? el('p', { class: 'where' }, dot(c.owner), `Owned by ${S.fields[c.owner].name}`) : null,
     c.commander ? el('p', { class: 'where' }, `Commander · ${idle ? 'in command zone' : 'on field'} · tax +${c.tax}`) : null,
-    idle ? null : btn('Counters', () => counterDialog({ id }), { class: 'counterbtn' }),
+    solid ? btn('Counters', () => counterDialog({ id }), { class: 'counterbtn' }) : null,
     el('div', { class: 'actions' },
       btn('Add copy', () => copyDialog(id), { class: 'add' }),
-      idle ? null : btn('Destroy', () => { closeOverlay(); change(() => removeCards([id], 'grave')); }, { class: 'danger' }),
-      idle ? null : btn('Exile', () => { closeOverlay(); change(() => removeCards([id], 'exile')); }, { class: 'exilebtn' }),
+      solid ? btn('Destroy', () => { closeOverlay(); change(() => removeCards([id], 'grave')); }, { class: 'danger' }) : null,
+      solid ? btn('Exile', () => { closeOverlay(); change(() => removeCards([id], 'exile')); }, { class: 'exilebtn' }) : null,
       btn('Remove', () => { closeOverlay(); change(() => removeCards([id])); }),
-      c.commander ? null : btn('Attach to…', () => { attaching = id; closeOverlay(); render(); }),
+      c.commander || emblem ? null : btn('Attach to…', () => { attaching = id; closeOverlay(); render(); }),
       host ? btn('Detach', redo(() => detach(id))) : null,
-      idle ? null : btn(c.tapped ? 'Untap' : 'Tap', redo(() => change(() => { S.cards[id].tapped = !S.cards[id].tapped; }))),
+      solid ? btn(c.tapped ? 'Untap' : 'Tap', redo(() => change(() => { S.cards[id].tapped = !S.cards[id].tapped; }))) : null,
       c.faces.length > 1 ? btn('Flip', redo(() => change(() => {
         const x = S.cards[id]; x.face = (x.face + 1) % x.faces.length; if (!x.host && x.section !== 'Commander') x.section = naturalSection(x);
       }))) : null),
@@ -790,13 +1042,13 @@ function showCard(id) {
       ...attached.map(a => el('div', {}, btn(face(a).n, () => showCard(a.id), { class: 'link' }),
         btn('Detach', redo(() => detach(a.id)))))) : null,
     btn('Close', closeOverlay, { class: 'cancel' }));
-  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big', data: { id } }, cardImage(c, true), badges(c), ownerDot(c), tokenBadge(c)), panel));
+  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big', data: { id } }, cardImage(c, true), badges(c), ownerDot(c), tokenBadge(c), creatureBadge(c)), panel));
 }
 
 /* One popup for counters and P/T, used for a single card ({ id }) or every creature on a field ({ field }). */
 function counterDialog(target) {
   const whole = target.id === undefined;
-  const list = () => whole ? Object.values(S.cards).filter(c => c.field === target.field && !waiting(c) && is(c, 'Creature'))
+  const list = () => whole ? Object.values(S.cards).filter(c => c.field === target.field && !waiting(c) && isCreature(c))
     : [S.cards[target.id]].filter(Boolean);
   const cards = list();
   if (!cards.length) { closeOverlay(); return whole ? toast('No creatures on that field.') : undefined; }
@@ -836,7 +1088,7 @@ function counterDialog(target) {
   const c = cards[0];
   const title = whole ? `Counters: all creatures, ${S.fields[target.field].name}` : `Counters: ${face(c).n}`;
   const note = whole ? `Each tap changes all ${cards.length} creature${cards.length > 1 ? 's' : ''}.`
-    : hasPT(c) || is(c, 'Creature') ? `Now ${currentPT(c)}` : '';
+    : hasPT(c) || isCreature(c) ? `Now ${currentPT(c)}` : '';
   openId = null;
   overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Counters' },
     el('h2', {}, title), el('p', { class: 'status' }, note),
@@ -850,7 +1102,8 @@ function counterDialog(target) {
 function openSearch(field, tokenMode, commander = false) {
   if (!CardDB.ready) return dataDialog();
   const list = el('ul', { class: 'results', role: 'listbox' });
-  const input = el('input', { type: 'search', placeholder: tokenMode ? 'Token name, e.g. soldier' : 'Card name', autocomplete: 'off',
+  const emblemMode = tokenMode === 'emblem';
+  const input = el('input', { type: 'search', placeholder: emblemMode ? 'Emblem, e.g. elspeth' : tokenMode ? 'Token name, e.g. soldier' : 'Card name', autocomplete: 'off',
     autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', 'aria-label': 'Search' });
   let hits = [], timer;
   const filters = { type: '', subtype: '', mv: '', colors: [], multi: false };
@@ -861,7 +1114,7 @@ function openSearch(field, tokenMode, commander = false) {
     hits = CardDB.search(input.value, tokenMode, LIMIT, filters);
     list.replaceChildren(...hits.map(h => {
       const f = h.f[0];
-      const detail = [tokenMode ? (h.c ? h.c.split('').join('/') : 'Colorless') : null,
+      const detail = [tokenMode && !emblemMode ? (h.c ? h.c.split('').join('/') : 'Colorless') : null,
         !tokenMode && h.m !== undefined ? `MV ${h.m}` : null,
         f.p != null ? `${f.p}/${f.h}` : null, f.t].filter(Boolean).join(' · ');
       return el('li', {}, el('button', { type: 'button', role: 'option', onclick: () => pick(h) },
@@ -903,8 +1156,9 @@ function openSearch(field, tokenMode, commander = false) {
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 120); });
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); run(); if (hits[0]) pick(hits[0]); } });
   overlay('top', el('div', { class: 'search' },
-    el('div', { class: 'searchhead' }, el('strong', {}, `${commander ? 'Commander' : tokenMode ? 'Token' : 'Card'} → ${S.fields[field].name}`), showFilters, btn('Close', closeOverlay)),
-    input, commander ? null : qty.node, panel, list));
+    el('div', { class: 'searchhead' }, el('strong', {}, `${commander ? 'Commander' : emblemMode ? 'Emblem' : tokenMode ? 'Token' : 'Card'} → ${S.fields[field].name}`), emblemMode ? null : showFilters, btn('Close', closeOverlay)),
+    input, commander ? null : qty.node, emblemMode ? null : panel, list));
+  if (emblemMode) run(); // every emblem is listed until you type
   input.focus();
 }
 
@@ -921,6 +1175,7 @@ async function runJob(task) {
   try {
     await task(say);
     job.message = `Done. ${savedSummary()} ready.`;
+    normalize(); persist(); render();
   } catch (e) {
     job.failed = true;
     job.message = `${e.message}${CardDB.ready ? ' Your earlier card list is still in use.' : ''}`;
@@ -947,6 +1202,7 @@ function dataDialog() {
   };
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file),
+    CardDB.ready && !CardDB.hasRules ? el('small', { class: 'hint' }, 'Update from Scryfall to turn on automatic effects, devotion and emblem lists.') : null,
     el('small', { class: 'hint' }, `App version ${VERSION}`));
   job.show();
 }
@@ -1001,7 +1257,7 @@ function startDrag() {
   // Hide, don't remove, the enlarged view: removing the touched element makes Chrome drop the next tap.
   if (p.big) $('#overlay').style.visibility = 'hidden';
   navigator.vibrate?.(25);
-  const ghost = el('div', { id: 'ghost' }, cardImage(c), p.handle ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, c.owner !== c.field ? dot(c.owner, 'owner') : null, tokenBadge(c), el('div', { class: 'hint' }));
+  const ghost = el('div', { id: 'ghost' }, cardImage(c), p.handle ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, c.owner !== c.field ? dot(c.owner, 'owner') : null, tokenBadge(c), creatureBadge(c), el('div', { class: 'hint' }));
   const dock = el('div', { id: 'dock' }, ...[...Array(S.players).keys()].map(i =>
     el('div', { class: 'drop' + (i === c.field ? ' own' : ''), data: { field: i } }, dot(i), S.fields[i].name)));
   document.body.append(ghost, dock);
@@ -1105,6 +1361,7 @@ $('#players').addEventListener('change', e => {
   change(() => { S.players = n; });
   if (hidden) toast(`${hidden} card(s) on hidden fields are kept and return if you add players.`);
 });
+$('#seating').addEventListener('click', seatingDialog);
 $('#smaller').addEventListener('click', () => { S.size = Math.max(0, S.size - 1); persist(); render(); });
 $('#bigger').addEventListener('click', () => { S.size = Math.min(SIZES.length - 1, S.size + 1); persist(); render(); });
 $('#undo').addEventListener('click', undo);
@@ -1121,5 +1378,13 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#overl
 
 normalize();
 render();
-CardDB.load().then(ok => { if (!ok) dataDialog(); });
+CardDB.load().then(ok => {
+  if (!ok) return dataDialog();
+  normalize(); persist(); render(); // rules and mana costs are known now
+  if (!CardDB.hasRules) {
+    let seen = false;
+    try { seen = localStorage.getItem('battlefield-rules-hint') === String(VERSION); localStorage.setItem('battlefield-rules-hint', String(VERSION)); } catch {}
+    if (!seen) toast('New in this version: open Card data and update to turn on automatic effects and devotion.');
+  }
+});
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

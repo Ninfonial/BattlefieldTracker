@@ -266,3 +266,33 @@ body.dragging .nocards { display:none; }
   .field header .tools { order:2; flex:1 0 100%; flex-wrap:nowrap; }
   .field header .tools button { flex:1 1 auto; min-width:0; padding:1px 2px; font-size:12px; white-space:nowrap; }
 }
+
+/* ---------- v10 ---------- */
+/* Table seating: ends are tall columns. Phones keep one column. */
+@media (min-width:600px) { #board.table { grid-template-columns:var(--cols); grid-template-rows:var(--rows); } }
+@media (max-width:599px) { #board.table .field { grid-column:auto !important; grid-row:auto !important; } }
+.seatmode { display:flex; gap:6px; } .seatmode button { flex:1; }
+.seatprev { display:grid; gap:4px; margin:2px 0; }
+.seatprev div { display:flex; align-items:center; justify-content:center; gap:2px; background:#252a34; border:1px solid var(--line); border-radius:6px; font-weight:800; min-height:44px; }
+.seatprev .dot { margin:0; }
+
+/* Emblems, effects from other cards, devotion */
+.emblembtn { background:#2d5a78; }
+.chip.fxchip { background:#ffe9a8; color:#3a2a00; }
+.pt.fx { outline:2px solid var(--accent); }
+.fxlist h4 { margin:2px 0; color:var(--accent); } .fxlist p { margin:0 0 2px; font-size:13px; }
+.devotion { font-size:13px; }
+.cbadge, .big .cbadge { left:auto; right:2px; transform:none; background:#e0b54a; }
+.card.attached .cbadge { top:auto; bottom:1px; }
+.card.piled .cbadge { display:none; }
+#ghost .cbadge { left:auto; right:-45px; }
+.card.tapped:not(.attached) .cbadge { top:2px; }
+.makeemblem { border-color:var(--accent); }
+.sec[data-section="Emblems"] { border-left:2px solid var(--accent); padding-left:6px; }
+
+/* Pile actions and counters */
+.pileactions { display:flex; gap:6px; flex-wrap:wrap; } .pileactions button { flex:1 1 140px; }
+.removeall { background:var(--danger); }
+.pilechips { position:absolute; left:3px; top:3px; right:3px; display:flex; flex-direction:column; align-items:flex-start; gap:2px; pointer-events:none; }
+.pilechips b { background:#c79bf2; color:#1b0830; border:1px solid #0009; border-radius:5px; padding:0 5px; font-size:12px; line-height:1.25; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pilebig .pilechips b { font-size:20px; padding:1px 8px; }
