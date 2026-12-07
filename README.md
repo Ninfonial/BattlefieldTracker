@@ -1,10 +1,5 @@
-# BattlefieldTracker
-Tablet/phone based MTG battlefield tracker for large in person games
-
-
 # Battlefield Tracker
-
-**A readable board for large in-person Commander games.**
+Tablet/phone based MTG battlefield tracker for large in person games
 
 It tracks the **battlefield only**. There is no life total, no mana pool and no rules lookup. Your paper cards stay in your hands; this just shows the table state in your hands.
 
