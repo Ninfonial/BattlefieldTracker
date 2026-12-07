@@ -1,2 +1,144 @@
 # BattlefieldTracker
 Tablet/phone based MTG battlefield tracker for large in person games
+
+
+# Battlefield Tracker
+
+**A readable board for large in-person Commander games.**
+
+It tracks the **battlefield only**. There is no life total, no mana pool and no rules lookup. Your paper cards stay in your hands; this just shows the table state in your hands.
+
+> Built primarily for tablets and phones, installed as an app straight from the browser. No account, no store, no ads.
+
+---
+
+## Highlights
+
+- **4 to 8 player fields**, each with sections for Creatures, Tokens, Planeswalkers, Artifacts, Enchantments and more.
+- **Fuzzy card search**: typos are fine. Filter by type, color, subtype or mana value.
+- **Tokens and emblems** with quantity, including the tokens a card actually makes.
+- **Drag and drop** cards between fields and sections, attach auras and equipment, and stack identical tokens.
+- **Automatic effects.** Anthems, keyword grants and tribal bonuses (*"Other Elves you control get +1/+1"*) are applied for you and removed when the source leaves.
+- **Color-coded effect badge.** One color per effect: solid for one, half and half for two, color-wheel slices for more.
+- **Graveyard and exile piles** per player, with counters, quantities and "return to any field".
+- **Commander zone** for up to two commanders, with commander tax.
+- **Rules helpers**: zero-toughness deaths, the legend rule (LEG badge), planeswalker loyalty, devotion gods, phasing, monarch.
+- **Face-down cards** for morphs and manifests you can't see yet.
+- **Select, box-select and right-click** for acting on many cards at once.
+- **Undo** for almost everything.
+
+---
+
+## Install
+
+1. Open the app's web address in **Chrome** on your Android device.
+2. Open the Chrome menu and choose **Add to Home screen**.
+3. Launch it from your home screen like any other app.
+
+### First launch: download the card list
+
+The first time you open it, the **Card data** window appears.
+
+1. Tap **Download card list** and stay on Wi-Fi until it says *Done*.
+2. After that, card search works **offline**.
+
+To refresh later, open **Card data → Update from Scryfall**. Do this once whenever a new version adds a feature that needs fresh card data (the app tells you).
+
+---
+
+## How to play with it
+
+### Set up
+- Choose **Players** (4 to 8) in the top bar.
+- Tap a player's name to rename the field.
+- **Seating → Table** matches the screen to your real table: pick seats on the left and right ends and how many sit along the top.
+- **A− / A+** make cards smaller or larger so everyone can read them across the table.
+
+### Add things
+Every field has its own buttons:
+
+| Button | What it does |
+|---|---|
+| **+ Card** | Search any card. **Face down** (next to Filters) adds a face-down 2/2. |
+| **+ Token** | Search tokens, with a quantity box. |
+| **+ Emblem** | Add an emblem. |
+| **Counters** | Add counters to every creature on that field. |
+| **Phase** | Phase everything on that field out, or back in. |
+| **Destroy / Exile** | Send the whole field to graveyards or exile. |
+| **Graveyard / Exiled** | Open that player's piles. |
+
+### Work with a card
+- **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Remove.
+- **Press, hold, then drag** to move a card to another field or section.
+- **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind.
+- Identical tokens **stack**. Drag the **⠿ ×N** handle to move the whole stack.
+- Small colored dots show **who owns** a card on someone else's field.
+
+### Commanders
+Each field has a **Commander** area. Switch a commander between the command zone and the battlefield, and use **− / +** for commander tax.
+
+### When things die
+- **Destroy** sends cards to the owner's graveyard; **Exile** to their exile pile. Both work per card, per field and for the whole table. Emblems are never affected.
+- **Remove** deletes a card without a pile (bounced cards, mistakes).
+- Tokens vanish when they leave the battlefield, and commanders return to the command zone.
+- Open a pile to return cards to any field, move cards between graveyard and exile, or add counters.
+
+### Oops?
+Tap **↶ Undo**. Almost everything can be undone, including mass destroy.
+
+---
+
+## Selecting many cards
+
+**Touch**
+1. Tap **Select** in the top bar. Tap cards to pick them, or tap a section heading to pick the whole section.
+2. Use the bar at the bottom: Tap/Untap, Phase, Counters, Destroy, Exile, Move to…, Remove.
+3. Turn on **Box** to draw a selection box with one finger. Turn it off to scroll.
+4. Tap **Done** when finished.
+
+**Mouse**
+- **Drag on empty space** to draw a box.
+- **Ctrl/Shift-click** adds or removes single cards.
+- **Right-click** a card for a menu with the same actions.
+- **Esc** clears the selection.
+- **Press and drag a selected card** to move the whole selection.
+
+---
+
+## Smart helpers
+
+| Feature | What you see |
+|---|---|
+| **Effect badge** (bottom left of a card) | Effects from other cards. Tap the card to see each effect, its color and its source. |
+| **Zero toughness** | A creature that reaches 0 toughness goes to the graveyard, with a message and Undo. Cards with printed 0 toughness (they enter with counters) are left for you to handle. |
+| **Legend rule** | A red **LEG** badge appears on duplicate legendary permanents. Tick **Not a legendary** for copies that aren't legendary, or tap **Keep this one**. Cards like Mirror Gallery switch it off. |
+| **Loyalty and defense** | Planeswalkers and battles start at their printed number, with a +/- stepper. Red at 0. |
+| **Devotion gods** | Thassa, Purphoros and friends switch between creature and enchantment on their own. |
+| **Phasing** | Phased cards are dimmed, give no effects, and are skipped by mass destroy and exile. Attachments phase with their host. |
+| **Monarch** | A crown checkbox beside each player name. Only one at a time. |
+| **Face-down cards** | A 2/2 with no name. **Turn face up** when revealed; if it dies unseen, you are asked what it was (or Skip). |
+| **Token copies** | Helm of the Host and Splinter Twin copy the creature they are attached to; Kiki-Jiki style cards let you pick which creature to copy. |
+
+---
+
+## Good to know
+
+- Your game is **saved automatically** on the device.
+- Lowering the **Players** count keeps the hidden players' cards; raise it again to bring them back.
+- Automatic effects cover common wording ("Other/All … you control get +N/+M", keyword grants, equipment and aura bonuses). Targeted, conditional ("until", "as long as", "for each") and activated abilities are deliberately ignored. For those, adjust power/toughness or counters by hand.
+- Counters on cards in a pile are lost if the card changes zone, as in the real rules.
+- **Reset game** clears the board, with a **Keep commanders** option.
+
+
+---
+
+## Under the hood
+
+- Vanilla JavaScript, no frameworks, no dependencies.
+- Card data comes from the [Scryfall](https://scryfall.com) bulk data and is stored on your device in IndexedDB. Card images are loaded from Scryfall as needed.
+- Rules text is parsed once at import into compact rules; effects are recomputed every time the board is drawn, so they can never go stale.
+
+## Credits and legal
+
+Battlefield Tracker is an unofficial fan tool. It is not produced, endorsed or supported by Wizards of the Coast. Magic: The Gathering and its card names and images are property of Wizards of the Coast LLC. Card data and images are provided by [Scryfall](https://scryfall.com).
+
