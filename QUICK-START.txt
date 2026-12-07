@@ -1,0 +1,98 @@
+BATTLEFIELD TRACKER - QUICK START
+=================================
+
+A big, readable board for in-person Commander games. Put a tablet or phone
+in the middle of the table so everyone can see every permanent, token,
+counter and graveyard. It tracks the battlefield only (no life or mana).
+
+
+1. INSTALL (one time)
+---------------------
+ - Open the app's web address in Chrome on your Android device.
+ - Chrome menu > "Add to Home screen".
+ - Launch it from your home screen like any other app.
+
+
+2. DOWNLOAD THE CARD LIST (one time, on Wi-Fi)
+----------------------------------------------
+ - The "Card data" window opens on first launch.
+ - Tap "Download card list" and wait for "Done".
+ - After this, card search works offline.
+ - When a new version needs fresh data, open Card data > "Update from
+   Scryfall" (the app tells you).
+
+
+3. SET UP THE TABLE
+-------------------
+ - Players menu (top bar): choose 4 to 8 players.
+ - Tap a player's name to rename the field.
+ - Seating > Table: match the screen to your real seats.
+ - A- / A+: make cards smaller or larger so everyone can read them.
+
+
+4. ADD CARDS
+------------
+ - On a player's field tap "+ Card", type a name (typos are fine), tap it.
+ - "+ Token" for tokens (use the Quantity box for several).
+ - "+ Emblem" for emblems.
+ - "Face down" (next to Filters) adds a face-down 2/2 for a morph or
+   manifest you can't see yet.
+
+
+5. MOVE AND CHANGE CARDS
+------------------------
+ - TAP a card to enlarge it. Buttons there: Tap/Untap, Counters, Add copy,
+   Attach to..., Phase, Destroy, Exile, Remove.
+ - PRESS, HOLD, then DRAG to move a card to another field or section.
+ - Drop a card on a creature to attach an aura or equipment.
+ - Identical tokens stack. Drag the handle (x N) to move the whole stack.
+
+
+6. WHEN THINGS DIE
+------------------
+ - Destroy = graveyard. Exile = exile pile. Remove = gone, no pile.
+ - Open "Graveyard" or "Exiled" on a field to return cards to play.
+ - Made a mistake? Tap "Undo" at the top.
+
+
+7. SELECT MANY CARDS
+--------------------
+ TOUCH:
+ - Tap "Select" in the top bar, then tap cards (or a section heading to
+   pick the whole section).
+ - Use the bar at the bottom: Tap, Phase, Counters, Destroy, Exile,
+   Move to..., Remove.
+ - "Box" lets you draw a selection box with one finger (turn off to scroll).
+ - Tap "Done" when finished.
+
+ MOUSE (PC):
+ - Drag on empty space to draw a box.
+ - Ctrl/Shift-click to add or remove cards.
+ - Right-click a card for a menu. Esc clears the selection.
+
+
+8. THINGS THE APP DOES FOR YOU
+------------------------------
+ - Effects from other cards (e.g. "Other Elves get +1/+1") are applied.
+   A small coloured badge at the bottom left of the card shows them. Tap
+   the card to see what each colour means.
+ - A creature that reaches 0 toughness goes to the graveyard (Undo brings
+   it back). Cards with printed 0 toughness are left alone.
+ - Duplicate legendary permanents get a red "LEG" badge. Tick "Not a
+   legendary" for copies, or tap "Keep this one".
+ - Planeswalkers and battles start at their printed loyalty/defense.
+ - Phase button (card or field): dims cards and removes their effects.
+ - Monarch: tick the crown next to a player's name (one at a time).
+ - Helm of the Host and similar cards have a "Token copy of..." button.
+
+
+9. GOOD TO KNOW
+---------------
+ - Your game saves automatically on the device.
+ - "Reset game" clears the board (option to keep commanders).
+ - Effects that say "until", "as long as" or "for each", and activated
+   abilities, are not automatic. Adjust P/T or counters by hand.
+ - Unofficial fan tool. Card data and images from Scryfall.
+   Magic: The Gathering is property of Wizards of the Coast.
+
+Have a great game!

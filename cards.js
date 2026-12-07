@@ -1,0 +1,538 @@
+/* Card database: download, store on device, fuzzy search, preferred printing. */
+'use strict';
+const CardDB = (() => {
+  const API = 'https://api.scryfall.com';
+  const TOKEN_LAYOUTS = ['token', 'double_faced_token', 'emblem'];
+  const SKIP_LAYOUTS = ['art_series', 'vanguard', 'scheme', 'planar'];
+  // 3 = mana costs and automatic effects are stored. 4 adds loyalty, defense and legend-rule exemptions.
+  // 5 adds "create a token that's a copy of ..." cards. Older saved lists still work, without the newer parts.
+  const SCHEMA = 5;
+  const MIN_RULES = 3;
+  let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
+
+  /* ---------- storage ---------- */
+  function idb() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('battlefield', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  }
+  /* Runs one transaction. It never waits forever: after `limit` ms it is cancelled. */
+  async function kv(mode, fn, limit = timing.storage) {
+    const db = await idb();
+    return new Promise((res, rej) => {
+      let timer;
+      const end = (ok, value) => { clearTimeout(timer); db.close(); ok ? res(value) : rej(value); };
+      try {
+        const t = db.transaction('kv', mode);
+        const req = fn(t.objectStore('kv'));
+        let late = false;
+        timer = setTimeout(() => { late = true; try { t.abort(); } catch {} }, limit);
+        t.oncomplete = () => end(true, req?.result);
+        t.onabort = () => end(false, late ? new Error('The tablet took too long to store the list.')
+          : t.error || new Error('The tablet refused to store the list.'));
+      } catch (e) { end(false, e); }
+    });
+  }
+  // How long to wait before giving up, in milliseconds.
+  const timing = { network: 30000, storage: 120000 };
+  const CHUNK = 4000;
+  const pause = () => new Promise(r => setTimeout(r, 30)); // lets the screen show the latest message
+
+  /* ---------- slimming a Scryfall card ---------- */
+  const isSpecial = c => !!(c.full_art || c.textless || c.promo || c.flavor_name ||
+    c.border_color === 'borderless' || c.border_color === 'gold' ||
+    (c.frame_effects || []).some(e => ['showcase', 'extendedart', 'inverted'].includes(e)) ||
+    (c.lang && c.lang !== 'en'));
+
+  // Starting loyalty (ly) of a planeswalker and defense (df) of a battle, only when the face has them.
+  const extras = (...from) => {
+    const ly = from.find(x => x?.loyalty != null)?.loyalty, df = from.find(x => x?.defense != null)?.defense;
+    return { ...(ly != null ? { ly: String(ly) } : {}), ...(df != null ? { df: String(df) } : {}) };
+  };
+  function faces(c) {
+    const src = c.card_faces || [];
+    if (c.image_uris || !src.length || !src[0].image_uris) {
+      const f = src[0] || {};
+      const img = c.image_uris || {};
+      return [{ n: c.name, t: c.type_line || f.type_line || '', img: img.normal || '', big: img.large || img.normal || '',
+        p: c.power ?? f.power ?? null, h: c.toughness ?? f.toughness ?? null, mc: c.mana_cost ?? f.mana_cost ?? '', ...extras(c, f) }];
+    }
+    return src.map(f => ({ n: f.name, t: f.type_line || '', img: f.image_uris?.normal || '', big: f.image_uris?.large || f.image_uris?.normal || '',
+      p: f.power ?? null, h: f.toughness ?? null, mc: f.mana_cost ?? '', ...extras(f) }));
+  }
+
+
+  /* ---------- reading rules text: effects that give other cards abilities or power and toughness ----------
+     Only plain, predictable wording is understood. Anything else (targets, "until end of turn",
+     conditions, quoted abilities, "for each …") is ignored on purpose, so nothing is ever applied by guesswork. */
+  const KEYWORDS = ['flying', 'first strike', 'double strike', 'deathtouch', 'haste', 'hexproof', 'indestructible', 'lifelink', 'menace',
+    'reach', 'trample', 'vigilance', 'defender', 'flash', 'shroud', 'fear', 'intimidate', 'skulk', 'shadow', 'horsemanship', 'infect',
+    'wither', 'persist', 'undying', 'prowess', 'changeling'];
+  const COLOR_WORDS = { white: 'W', blue: 'U', black: 'B', red: 'R', green: 'G' };
+  const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+  const TYPE_NOUNS = { creature: 'Creature', artifact: 'Artifact', enchantment: 'Enchantment', land: 'Land', planeswalker: 'Planeswalker' };
+  const REJECT = /\b(until|as long as|if|unless|whenever|when|at the beginning|may|can't|cannot|for each|for every|where|during|target|choose|chosen|named|with|that|which|attacking|blocking|your turn|instead|rather|additional|number of|equal to)\b/i;
+
+  function keywordList(text) {
+    const names = text.toLowerCase().split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/).map(x => x.trim()).filter(Boolean);
+    if (!names.length) return null;
+    for (const n of names) {
+      if (KEYWORDS.includes(n) || /^protection from (white|blue|black|red|green|artifacts|creatures|everything)$/.test(n) ||
+        /^[a-z]+walk$/.test(n) || /^ward \{\d+\}$/.test(n)) continue;
+      return null;
+    }
+    return names;
+  }
+
+  /* "other white Elf creatures you control" → who it reaches. Null when any word is not understood. */
+  function subjectOf(text) {
+    let t = text.trim();
+    const w = { s: 'a' };
+    let m = t.match(/\s+(you control|your opponents control|an opponent controls|you don't control)$/i);
+    if (m) { w.s = /^you control$/i.test(m[1]) ? 'y' : 'o'; t = t.slice(0, m.index); }
+    t = t.replace(/^(all|each|every)\s+/i, '');
+    if (/^other\s+/i.test(t)) { w.x = 1; t = t.replace(/^other\s+/i, ''); }
+    const types = [], tribes = [], colors = [], not = [];
+    for (const word of t.split(/\s+/)) {
+      const lw = word.toLowerCase();
+      if (!lw) continue;
+      const noun = lw.replace(/s$/, '');
+      if (TYPE_NOUNS[noun]) types.push(TYPE_NOUNS[noun]);
+      else if (noun === 'permanent') continue;
+      else if (COLOR_WORDS[lw]) colors.push(COLOR_WORDS[lw]);
+      else if (lw === 'colorless') colors.push('C');
+      else if (noun === 'token') w.k = 1;
+      else if (lw === 'legendary') w.l = 1;
+      else if (lw === 'tapped' || lw === 'untapped') w.p = lw;
+      else if (/^non(token|land|creature|artifact|legendary|enchantment)$/.test(lw)) not.push(lw.slice(3));
+      else if (/^[A-Z][A-Za-z'-]+$/.test(word)) tribes.push(word);
+      else return null;
+    }
+    if (colors.length > 1) return null;
+    if (!types.length && !tribes.length && !/permanent/i.test(t)) return null;
+    if (types.length) w.t = [...new Set(types)];
+    if (tribes.length) w.b = tribes;
+    if (colors.length) w.c = colors[0];
+    if (not.length) w.n = not;
+    return w;
+  }
+
+  /* What the sentence hands out: { kw, p, h } or null. */
+  function effectOf(verb, rest) {
+    rest = rest.replace(/\.$/, '').trim();
+    const out = {};
+    if (/^gets?$/.test(verb)) {
+      const m = rest.match(/^([+-]\d+)\/([+-]\d+)(?:\s+and\s+(?:have|has)\s+(.+))?$/);
+      if (!m) return null;
+      out.p = Number(m[1]); out.h = Number(m[2]);
+      if (m[3]) { const kw = keywordList(m[3]); if (!kw) return null; out.kw = kw; }
+    } else {
+      const kw = keywordList(rest);
+      if (!kw) return null;
+      out.kw = kw;
+    }
+    return out;
+  }
+
+  function parseStatics(text, name, fi) {
+    if (!text) return [];
+    const rules = [];
+    const short = name.includes(',') ? name.split(',')[0] : null;
+    text = text.replace(/’/g, "'").replace(/[“”]/g, '"').split(name).join('~');
+    if (short) text = text.replace(new RegExp(`\\b${short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), '~');
+    for (let line of text.split('\n')) {
+      line = line.replace(/\([^)]*\)/g, '').trim();
+      if (!line) continue;
+      // "Create a token that's a copy of equipped creature" (Helm of the Host), of "this creature" granted by an Aura (Splinter Twin),
+      // or of a chosen creature (Kiki-Jiki). t: 'host' copies the attached creature; 'pick' lets the player choose.
+      const cp = line.match(/\bcreate (?:a|one) (?:\w+ )?token that's a copy of ([^,.;"]+)/i);
+      if (cp && !/^(~|this creature\b)/i.test(cp[1].trim()) || cp && /^(Equipped|Enchanted) creature has/i.test(line)) {
+        const what = cp[1].trim();
+        const t = /^(equipped|enchanted) creature/i.test(what) || /^this creature/i.test(what) ? 'host' : 'pick';
+        rules.push({ fi, k: 'cp', t, ...(/isn't legendary/i.test(line) ? { nl: 1 } : {}), ...(/haste/i.test(line) ? { hs: 1 } : {}) });
+        continue;
+      }
+      // The legend rule switched off: 'a' = for everyone, 'y' = permanents you control, 'o' = your opponents'; nm = only that name.
+      // "The "legend rule" doesn't apply." / "…doesn't apply to permanents you control." / "…to permanents named X."
+      const lr = line.match(/(?:^|\.\s+)The ["']?legend rule["']? (?:doesn't|does not) apply(?: to ([^."]+))?\.?/i);
+      if (lr) {
+        line = line.replace(lr[0], lr[0].startsWith('.') ? '.' : '').trim();
+        let scope = (lr[1] || '').trim().toLowerCase().replace(/\bpermanents?\b/, 'permanents');
+        const rule = { fi, k: 'nl', s: 'a' };
+        let known = true;
+        if (scope) {
+          const you = scope.match(/^(?:permanents )?(?:you control|that you control)(?: named (.+))?$/) || scope.match(/^permanents you control named (.+)$/);
+          const opp = scope.match(/^permanents (?:your opponents control|an opponent controls)$/);
+          const named = scope.match(/^permanents named (.+)$/);
+          const self = scope.match(/^(~|this permanent|it)$/);
+          if (you) { rule.s = 'y'; if (you[1]) rule.nm = you[1]; }
+          else if (opp) rule.s = 'o';
+          else if (named) rule.nm = named[1];
+          else if (self) { rule.s = 'y'; rule.nm = '~'; }
+          else known = false;
+        }
+        if (known) {
+          if (rule.nm) rule.nm = rule.nm === '~' ? name.toLowerCase() : rule.nm.replace(/^~$/, name).toLowerCase();
+          rules.push(rule);
+        }
+        if (!line || line === '.') continue;
+      }
+      // "As long as your devotion to green is less than five, ~ isn't a creature."
+      let d = line.match(/^As long as your devotion to ([a-z ,]+?) is less than (\w+), ~ isn't a creature\.?$/i)
+        || line.match(/^~ isn't a creature unless your devotion to ([a-z ,]+?) is (\w+) or more\.?$/i);
+      if (d) {
+        const cols = d[1].toLowerCase().split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/).map(x => COLOR_WORDS[x.trim()]);
+        const n = NUMBER_WORDS[d[2].toLowerCase()] ?? Number(d[2]);
+        if (cols.length && cols.every(Boolean) && n > 0) rules.push({ fi, k: 'dev', c: cols.join(''), n });
+        continue;
+      }
+      if (/["“”:]/.test(line.replace(/\{[^}]*\}/g, ''))) continue; // quoted or activated abilities are not understood
+      for (let sentence of line.split(/\.\s+/)) {
+        sentence = sentence.replace(/\.$/, '').trim();
+        if (!sentence) continue;
+        const att = sentence.match(/^(Equipped|Enchanted) creature (gets?|has|have) (.+)$/);
+        if (att) {
+          if (REJECT.test(att[3])) continue;
+          const e = effectOf(att[2], att[3]);
+          if (e) rules.push({ fi, k: 'g', w: { s: 'h' }, ...e });
+          continue;
+        }
+        const m = sentence.match(/^(.+?) (gets?|has|have) (.+)$/);
+        if (!m || REJECT.test(m[1]) || REJECT.test(m[3]) || /^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(m[1])) continue;
+        const e = effectOf(m[2], m[3]);
+        const w = e && subjectOf(m[1]);
+        if (e && w) rules.push({ fi, k: 'g', w, ...e });
+      }
+    }
+    return rules;
+  }
+
+  function slim(c) {
+    if (SKIP_LAYOUTS.includes(c.layout)) return null;
+    const token = TOKEN_LAYOUTS.includes(c.layout);
+    if (!token && c.set_type === 'memorabilia') return null;
+    if (!token && (c.set_type === 'alchemy' || (c.digital && c.name.startsWith('A-')))) return null;
+    const fs = faces(c);
+    // Texts to read, one per printed face that has its own picture.
+    const sources = (c.image_uris || !c.card_faces?.[0]?.image_uris)
+      ? [[c.oracle_text ?? c.card_faces?.[0]?.oracle_text, c.card_faces?.[0]?.name ?? c.name]]
+      : c.card_faces.map(f => [f.oracle_text, f.name]);
+    const r = sources.flatMap(([text, name], i) => parseStatics(text, name, i));
+    const alltext = (c.oracle_text || '') + (c.card_faces || []).map(f => f.oracle_text || '').join(' ');
+    return {
+      id: c.id, o: c.oracle_id || c.card_faces?.[0]?.oracle_id || c.id, n: c.name, k: token ? 1 : 0,
+      f: fs,
+      // Tokens and emblems this card can make, as [id, name].
+      tk: token ? [] : (c.all_parts || []).filter(p => p.id !== c.id && (p.component === 'token' || /^(Token|Emblem)\b/.test(p.type_line || '')))
+        .map(p => [p.id, p.name]),
+      x: token ? (c.oracle_text || c.card_faces?.[0]?.oracle_text || '').slice(0, c.layout === 'emblem' ? 200 : 90) : '',
+      ...(r.length ? { r } : {}),
+      ...((c.keywords || []).includes('Changeling') || /is every creature type/i.test(alltext) ? { cl: 1 } : {}),
+      s: isSpecial(c) ? 1 : 0,
+      m: c.cmc ?? c.card_faces?.[0]?.cmc ?? 0,
+      c: [...new Set(c.colors || (c.card_faces || []).flatMap(f => f.colors || []))].join('')
+    };
+  }
+
+  /* ---------- import (works with .jsonl, .jsonl.gz and the older JSON array) ---------- */
+  async function parseStream(stream, onProgress) {
+    const reader0 = stream.getReader();
+    const first = await reader0.read();
+    if (first.done) throw new Error('The card file was empty.');
+    let head = first.value;
+    let raw = new ReadableStream({
+      start(ctl) { ctl.enqueue(head); },
+      async pull(ctl) { const r = await reader0.read(); r.done ? ctl.close() : ctl.enqueue(r.value); }
+    });
+    if (head[0] === 0x1f && (head.length < 2 || head[1] === 0x8b)) raw = raw.pipeThrough(new DecompressionStream('gzip'));
+    const reader = raw.pipeThrough(new TextDecoderStream()).getReader();
+    const out = [];
+    let buf = '', count = 0;
+    const take = line => {
+      line = line.trim().replace(/,$/, '');
+      if (!line || line === '[' || line === ']') return;
+      const s = slim(JSON.parse(line));
+      if (s) out.push(s);
+      if (++count % 2000 === 0) onProgress(`Reading cards… ${count.toLocaleString()}`);
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      lines.forEach(take);
+    }
+    take(buf);
+    if (!out.length) throw new Error('No cards were found in that file.');
+    return out;
+  }
+
+  /* The list is stored in pieces, all in one transaction, so a failure keeps the old list intact. */
+  async function save(list, onProgress) {
+    const stamp = new Date().toISOString();
+    const parts = Math.ceil(list.length / CHUNK);
+    onProgress(`Saving to this tablet… 0 of ${parts}`);
+    await pause();
+    await kv('readwrite', s => {
+      for (let i = 0; i < parts; i++) {
+        s.put(list.slice(i * CHUNK, (i + 1) * CHUNK), `part${i}`).onsuccess = () => onProgress(`Saving to this tablet… ${i + 1} of ${parts}`);
+      }
+      s.delete('cards'); // the single-record format used by earlier versions
+      return s.put({ stamp, parts, schema: SCHEMA }, 'meta');
+    });
+    onProgress('Preparing search…');
+    await pause();
+    use(list, stamp, SCHEMA);
+    navigator.storage?.persist?.()?.catch?.(() => {});
+  }
+
+  /* Fetch that gives up if nothing arrives for a while. */
+  async function fetchWhole(url, options, onBytes) {
+    const stop = new AbortController();
+    let timer;
+    const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), timing.network); };
+    try {
+      alive();
+      const res = await fetch(url, { ...options, signal: stop.signal });
+      if (!res.ok) throw new Error(`Scryfall answered ${res.status}.`);
+      const reader = res.body.getReader();
+      const chunks = [];
+      let bytes = 0;
+      for (;;) {
+        alive();
+        const { value, done } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        bytes += value.length;
+        onBytes?.(bytes);
+      }
+      return new Blob(chunks);
+    } catch (e) {
+      if (stop.signal.aborted) throw new Error(`No data arrived for ${Math.round(timing.network / 1000)} seconds.`);
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+
+  /* Each step is named so a failure says where it happened. */
+  async function step(name, job) {
+    try { return await job(); }
+    catch (e) { throw new Error(`Stopped while ${name}. ${e?.message || 'No reason was given.'}`); }
+  }
+
+  async function download(onProgress) {
+    const url = await step('contacting Scryfall', async () => {
+      onProgress('Contacting Scryfall…');
+      const meta = JSON.parse(await (await fetchWhole(`${API}/bulk-data`, { headers: { Accept: 'application/json' } })).text());
+      const entry = meta.data.find(d => d.type === 'oracle_cards');
+      const found = entry && (entry.jsonl_download_uri || entry.download_uri);
+      if (!found) throw new Error('Scryfall did not list the Oracle Cards file.');
+      return found;
+    });
+    // The whole file is received before it is read, so a slow tablet never holds the connection open.
+    const file = await step('downloading', () => {
+      onProgress('Downloading…');
+      return fetchWhole(url, {}, n => onProgress(`Downloading… ${(n / 1048576).toFixed(1)} MB received`));
+    });
+    const list = await step('reading the cards', () => parseStream(file.stream(), onProgress));
+    await step('saving to this tablet', () => save(list, onProgress));
+  }
+
+  async function importFile(file, onProgress) {
+    const list = await step('reading the cards', () => parseStream(file.stream(), onProgress));
+    await step('saving to this tablet', () => save(list, onProgress));
+  }
+
+  async function load() {
+    try {
+      const meta = await kv('readonly', s => s.get('meta'));
+      if (meta) {
+        const list = [];
+        for (let i = 0; i < meta.parts; i++) for (const c of await kv('readonly', s => s.get(`part${i}`))) list.push(c);
+        use(list, meta.stamp, meta.schema || 1);
+        return true;
+      }
+      const old = await kv('readonly', s => s.get('cards'));
+      if (old) use(old.list, old.stamp, 1);
+      return !!old;
+    } catch { return false; }
+  }
+
+  /* ---------- fuzzy search ---------- */
+  const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+  function index(list) {
+    return list.map(card => {
+      const key = norm(card.n);
+      return { card, key, squash: key.replace(/ /g, ''), words: key.split(' ') };
+    });
+  }
+  let cardIdx = [], tokenIdx = [], emblemIdx = [], cardVocab = [], tokenVocab = [], emblemVocab = [];
+  const isEmblem = c => /^Emblem\b/.test(c.f?.[0]?.t || '');
+  function use(list, stamp, version = 1) {
+    updated = stamp; schema = version;
+    cards = list.filter(c => !c.k);
+    tokens = list.filter(c => c.k);
+    byOracle = new Map(cards.map(c => [c.o, c]));
+    tokenById = new Map(tokens.map(c => [c.id, c]));
+    infoBy = new Map([...tokens, ...cards].map(c => [c.o, c]));
+    ruleBy = new Map(list.filter(c => c.r).map(c => [c.o, c.r]));
+    const emblems = tokens.filter(isEmblem);
+    cardIdx = index(cards); tokenIdx = index(tokens.filter(c => !isEmblem(c))); emblemIdx = index(emblems);
+    cardVocab = [...new Set(cardIdx.flatMap(e => e.words))];
+    tokenVocab = [...new Set(tokenIdx.flatMap(e => e.words))];
+    emblemVocab = [...new Set(emblemIdx.flatMap(e => e.words))];
+  }
+
+  /* Edit distance between q and the closest prefix of w (swapped letters count once). */
+  function prefixDistance(q, w, max) {
+    if (w.length < q.length - max) return max + 1;
+    const n = Math.min(w.length, q.length + max);
+    let prev2 = [], prev = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= q.length; i++) {
+      const cur = [i];
+      let low = i;
+      for (let j = 1; j <= n; j++) {
+        let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (q[i - 1] === w[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && q[i - 1] === w[j - 2] && q[i - 2] === w[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
+        cur[j] = v; if (v < low) low = v;
+      }
+      if (low > max) return max + 1;
+      prev2 = prev; prev = cur;
+    }
+    return Math.min(...prev);
+  }
+
+  /* filters: { type, subtype, mv: '' | '0'..'6' | '7+', colors: ['W','C',…], multi } */
+  const filtering = f => !!(f && (f.type || norm(f.subtype || '') || f.mv || f.colors?.length || f.multi));
+  function passes(card, f) {
+    const lines = card.f.map(x => x.t.split('—'));
+    if (f.type) {
+      const re = new RegExp(`\\b${f.type}\\b`);
+      // "Equipment" is a subtype; the others are card types.
+      if (!lines.some(l => re.test(f.type === 'Equipment' ? l[1] || '' : l[0]))) return false;
+    }
+    const sub = norm(f.subtype || '');
+    if (sub) {
+      const have = lines.flatMap(l => norm(l[1] || '').split(' '));
+      if (!sub.split(' ').every(t => have.some(w => w.startsWith(t)))) return false;
+    }
+    if (f.mv && card.m !== undefined && (f.mv === '7+' ? card.m < 7 : card.m !== Number(f.mv))) return false;
+    if (f.multi && card.c.length < 2) return false;
+    if (f.colors?.length && !f.colors.some(k => k === 'C' ? !card.c : card.c.includes(k))) return false;
+    return true;
+  }
+
+  function search(query, wantTokens, limit = 25, filters = null) {
+    const q = norm(query);
+    const emblem = wantTokens === 'emblem';
+    let idx = emblem ? emblemIdx : wantTokens ? tokenIdx : cardIdx;
+    const on = filtering(filters);
+    if (!q && !on) return emblem ? [...idx].sort((a, b) => a.key.localeCompare(b.key)).slice(0, limit).map(e => e.card) : [];
+    if (on) idx = idx.filter(e => passes(e.card, filters));
+    if (!q) return [...idx].sort((a, b) => a.key.localeCompare(b.key)).slice(0, limit).map(e => e.card);
+    const squash = q.replace(/ /g, ''), qw = q.split(' ');
+    const found = new Map();
+    for (const e of idx) {
+      let score = null;
+      if (e.key === q) score = 0;
+      else if (e.key.startsWith(q)) score = 1;
+      else if (qw.every(t => e.words.some(w => w.startsWith(t)))) score = 2;
+      else if (squash.length >= 3 && e.squash.includes(squash)) score = 3;
+      if (score !== null) found.set(e, score);
+    }
+    if (found.size < limit && squash.length >= 3) {
+      const vocab = emblem ? emblemVocab : wantTokens ? tokenVocab : cardVocab;
+      const maps = qw.map(t => {
+        const max = t.length < 3 ? 0 : t.length < 6 ? 1 : 2;
+        const m = new Map();
+        for (const w of vocab) {
+          const d = max ? prefixDistance(t, w, max) : (w.startsWith(t) ? 0 : 1);
+          if (d <= max) m.set(w, d + Math.min(Math.abs(w.length - t.length), 20) / 100);
+        }
+        return m;
+      });
+      for (const e of idx) {
+        if (found.has(e)) continue;
+        let total = 0;
+        for (const m of maps) {
+          let best = Infinity;
+          for (const w of e.words) { const d = m.get(w); if (d !== undefined && d < best) best = d; }
+          total += best;
+          if (total === Infinity) break;
+        }
+        if (total !== Infinity) found.set(e, 4 + total);
+      }
+    }
+    return [...found].sort((a, b) => a[1] - b[1] || a[0].key.length - b[0].key.length || a[0].key.localeCompare(b[0].key))
+      .slice(0, limit).map(([e]) => e.card);
+  }
+
+  /* ---------- plain printing lookup, only for cards whose listed printing is special art ---------- */
+  const printCache = new Map();
+  let queue = Promise.resolve();
+  function plainPrinting(card) {
+    if (!card.s) return Promise.resolve(null);
+    if (printCache.has(card.o)) return printCache.get(card.o);
+    const job = queue.then(async () => {
+      const url = `${API}/cards/search?order=released&dir=desc&unique=prints&include_extras=true&q=` +
+        encodeURIComponent(`oracleid:${card.o} lang:en`);
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      await new Promise(r => setTimeout(r, 550)); // Scryfall allows 2 searches a second
+      if (!res.ok) throw new Error(res.status);
+      const list = (await res.json()).data || [];
+      const good = list.filter(c => !isSpecial(c) && c.set_type !== 'memorabilia' && (c.image_uris || c.card_faces?.[0]?.image_uris));
+      const best = good.find(c => !c.digital && c.highres_image !== false) || good.find(c => !c.digital) || good[0];
+      return best ? faces(best) : null;
+    });
+    const safe = job.catch(() => { printCache.delete(card.o); return null; });
+    queue = safe;
+    printCache.set(card.o, safe);
+    return safe;
+  }
+
+  /* ---------- tokens made by a card ---------- */
+  const makesTokens = oracle => !!byOracle.get(oracle)?.tk?.length;
+  async function tokensFor(oracle) {
+    const links = byOracle.get(oracle)?.tk || [];
+    const missing = links.filter(([id]) => !tokenById.has(id));
+    let approximate = false;
+    // The saved list holds one printing of each token, so others are looked up once on Scryfall.
+    if (missing.length) {
+      try {
+        const res = await fetch(`${API}/cards/collection`, { method: 'POST', signal: AbortSignal.timeout(8000),
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifiers: missing.slice(0, 75).map(([id]) => ({ id })) }) });
+        if (!res.ok) throw new Error(res.status);
+        for (const raw of (await res.json()).data) {
+          const found = slim(raw);
+          if (found) tokenById.set(raw.id, { ...found, k: 1 });
+        }
+      } catch { approximate = true; }
+    }
+    const result = new Map();
+    for (const [id, name] of links) {
+      const exact = tokenById.get(id);
+      // Offline: offer every saved token of that name and let the person choose.
+      for (const t of exact ? [exact] : tokens.filter(x => x.n === name)) result.set(t.o, t);
+    }
+    return { list: [...result.values()], approximate };
+  }
+
+  /* What the saved list knows about a card by its oracle id, for rules and mana costs. */
+  const info = oracle => infoBy.get(oracle);
+  const rulesFor = (oracle, faceIndex = 0) => schema < MIN_RULES ? [] : (ruleBy.get(oracle) || []).filter(r => r.fi === faceIndex);
+
+  return { load, download, importFile, search, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics,
+    get hasRules() { return cards.length > 0 && schema >= MIN_RULES; },
+    get hasLoyalty() { return cards.length > 0 && schema >= 4; },
+    get current() { return cards.length > 0 && schema >= SCHEMA; },
+    get hasLinks() { return cards.length > 0 && cards[0].tk !== undefined; },
+    get hasValues() { return cards.length > 0 && cards[0].m !== undefined; },
+    get ready() { return cards.length > 0; }, get updated() { return updated; },
+    get counts() { return { cards: cards.length, tokens: tokens.length }; } };
+})();
