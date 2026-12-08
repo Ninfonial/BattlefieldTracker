@@ -5,8 +5,9 @@ const CardDB = (() => {
   const TOKEN_LAYOUTS = ['token', 'double_faced_token', 'emblem'];
   const SKIP_LAYOUTS = ['art_series', 'vanguard', 'scheme', 'planar'];
   // 3 = mana costs and automatic effects are stored. 4 adds loyalty, defense and legend-rule exemptions.
-  // 5 adds "create a token that's a copy of ..." cards. Older saved lists still work, without the newer parts.
-  const SCHEMA = 5;
+  // 5 adds "create a token that's a copy of ..." cards. 6 adds upkeep and end step triggers.
+  // Older saved lists still work, without the newer parts.
+  const SCHEMA = 6;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
 
@@ -146,6 +147,11 @@ const CardDB = (() => {
     for (let line of text.split('\n')) {
       line = line.replace(/\([^)]*\)/g, '').trim();
       if (!line) continue;
+      // Upkeep and end step triggers, for reminders. "The next end step" is a one-off delayed trigger, so it is skipped.
+      const when = new Set([...line.matchAll(/\bat the beginning of (?!the next\b)[^,.]*?\b(upkeep|end step)s?\b/gi)]
+        .map(m => m[1].toLowerCase() === 'upkeep' ? 'upkeep' : 'end'));
+      if (/^(cumulative upkeep|echo|vanishing|fading)\b/i.test(line)) when.add('upkeep');
+      if (when.size) rules.push({ fi, k: 'tr', t: [...when] });
       // "Create a token that's a copy of equipped creature" (Helm of the Host), of "this creature" granted by an Aura (Splinter Twin),
       // or of a chosen creature (Kiki-Jiki). t: 'host' copies the attached creature; 'pick' lets the player choose.
       const cp = line.match(/\bcreate (?:a|one) (?:\w+ )?token that's a copy of ([^,.;"]+)/i);

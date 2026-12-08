@@ -367,3 +367,40 @@ body.boxing .field .body { touch-action:none; }
 .copylist { display:flex; flex-direction:column; gap:4px; max-height:46dvh; overflow:auto; }
 .copyrow { text-align:left; }
 .tokencopy { background:#2d5a78; }
+
+
+/* ---------- v13 ---------- */
+.boostbtn { background:#7a5a1e; font-weight:700; }
+.chips .toggle[aria-pressed="true"] { background:var(--accent); color:#171204; }
+.chip.trig { background:#ff9d5c; color:#2a1000; }
+.chip.holds { background:#8f7ad1; color:#fff; }
+.totals { font-size:12px; color:var(--dim); white-space:nowrap; } .totals b { color:var(--ink); font-size:14px; }
+.field header .name { max-width:calc(100% - 190px); }
+.renamebtn { min-height:32px; padding:1px 7px; font-size:13px; }
+.stack.compact .count { position:absolute; left:50%; top:40%; transform:translate(-50%,-50%); z-index:3; background:#000e; color:var(--accent); border:2px solid var(--accent); border-radius:8px;
+  padding:0 max(4px, calc(var(--cw) * .07)); font-weight:900; font-size:max(15px, calc(var(--cw) * .3)); line-height:1.25; white-space:nowrap; pointer-events:none; }
+.stack.compact .tappedtag { top:62%; }
+.stack.compact .legbadge { top:76%; }
+.pickedtag { position:absolute; left:50%; top:17%; transform:translateX(-50%); z-index:4; background:#4da3ff; color:#04111f; border-radius:5px; padding:0 4px; font-size:11px; font-weight:800; white-space:nowrap; pointer-events:none; }
+.track { display:flex; flex-direction:column; gap:6px; }
+.remind { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; } .remind h4 { margin:0; color:var(--accent); flex-basis:100%; }
+.copylist > * { flex:none; }
+.copylist.tall { max-height:62dvh; }
+.copylist h3 { margin:6px 0 2px; font-size:15px; } .copylist h4 { margin:4px 0 2px; color:var(--accent); }
+.trigpart { display:flex; flex-direction:column; gap:4px; }
+.check small { color:var(--dim); display:block; }
+.dialog.wide { width:min(640px, 100%); }
+.log { list-style:none; margin:0; padding:0; max-height:62dvh; overflow:auto; font-size:13px; }
+.log li { display:flex; gap:8px; padding:5px 0; border-bottom:1px solid var(--line); } .log time { color:var(--dim); flex:none; min-width:62px; }
+.log li span { min-width:0; overflow-wrap:anywhere; }
+.log li.turnline { border-bottom:3px solid var(--accent); font-weight:800; }
+@container (max-width:420px) {
+  .field header .name { max-width:calc(100% - 140px); }
+  .field header .totals { font-size:10px; } .field header .totals b { font-size:12px; }
+  .field header .renamebtn { order:1; }
+}
+/* Seven buttons still fit one row in the narrowest fields (7-8 players) */
+@container (max-width:360px) {
+  .field header .tools { gap:2px; }
+  .field header .tools button { padding:1px 0; font-size:11px; letter-spacing:-.02em; }
+}
