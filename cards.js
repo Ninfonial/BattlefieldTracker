@@ -413,7 +413,9 @@ const CardDB = (() => {
     return Math.min(...prev);
   }
 
-  /* filters: { type, subtype, mv: '' | '0'..'6' | '7+', colors: ['W','C',…], multi } */
+  /* filters: { type, subtype, mv: '' | '0'..'6' | '7+', colors: ['W','C',…], multi, exact }
+     Colors: any of those picked. Multi: all of those picked, others allowed. Exact: no color that was not picked.
+     Multi with Exact is therefore exactly the picked colors. */
   const filtering = f => !!(f && (f.type || norm(f.subtype || '') || f.mv || f.colors?.length || f.multi));
   function passes(card, f) {
     const lines = card.f.map(x => x.t.split('—'));
@@ -429,7 +431,12 @@ const CardDB = (() => {
     }
     if (f.mv && card.m !== undefined && (f.mv === '7+' ? card.m < 7 : card.m !== Number(f.mv))) return false;
     if (f.multi && card.c.length < 2) return false;
-    if (f.colors?.length && !f.colors.some(k => k === 'C' ? !card.c : card.c.includes(k))) return false;
+    if (f.colors?.length) {
+      const picked = f.colors.filter(k => k !== 'C');
+      if (!f.colors.some(k => k === 'C' ? !card.c : card.c.includes(k))) return false;
+      if (f.multi && !picked.every(k => card.c.includes(k))) return false;
+      if (f.exact && ![...card.c].every(k => picked.includes(k))) return false;
+    }
     return true;
   }
 

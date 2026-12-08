@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 13;
+const VERSION = 14;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12;
 const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
@@ -1917,7 +1917,7 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
   const input = el('input', { type: 'search', placeholder: emblemMode ? 'Emblem, e.g. elspeth' : tokenMode ? 'Token name, e.g. soldier' : 'Card name', autocomplete: 'off',
     autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', 'aria-label': 'Search' });
   let hits = [], timer;
-  const filters = { type: '', subtype: '', mv: '', colors: [], multi: false };
+  const filters = { type: '', subtype: '', mv: '', colors: [], multi: false, exact: false };
   const qty = quantity();
   const pick = h => {
     if (opts.onPick) { closeOverlay(); return opts.onPick(h); }
@@ -1928,7 +1928,8 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
     hits = CardDB.search(input.value, tokenMode, LIMIT, filters);
     const row = h => {
       const f = h.f[0];
-      const detail = [tokenMode && !emblemMode ? (h.c ? h.c.split('').join('/') : 'Colorless') : null,
+      const colors = [...'WUBRG'].filter(k => h.c?.includes(k)).join('/') || 'Colorless';
+      const detail = [emblemMode ? null : colors,
         !tokenMode && h.m !== undefined ? `MV ${h.m}` : null,
         f.p != null ? `${f.p}/${f.h}` : null, f.t].filter(Boolean).join(' · ');
       return el('li', {}, el('button', { type: 'button', role: 'option', onclick: () => pick(h) },
@@ -1969,7 +1970,8 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
   const panel = el('div', { class: 'filters', hidden: '' },
     select('Type', 'type', types), subtype, mv,
     el('div', { class: 'colors' }, ...[['W', 'White'], ['U', 'Blue'], ['B', 'Black'], ['R', 'Red'], ['G', 'Green'], ['C', 'Colorless']].map(color),
-      toggle('Multi', 'Multicolor', () => (filters.multi = !filters.multi))),
+      toggle('Multi', 'Multicolor', () => (filters.multi = !filters.multi)),
+      toggle('Exact', 'Only the selected colors', () => (filters.exact = !filters.exact))),
     !tokenMode && !CardDB.hasValues ? btn('Update card data to filter by mana value', dataDialog) : null);
   const showFilters = btn('Filters', () => { panel.hidden = !panel.hidden; if (!panel.hidden) input.blur(); }, { class: 'filterbtn' });
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 120); });
