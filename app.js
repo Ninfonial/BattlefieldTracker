@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 16;
+const VERSION = 16.1;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12;
 const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
@@ -324,7 +324,8 @@ function badgePT(c) {
   if (star(baseP(c)) && star(baseH(c)) && (dp || dt)) return `${signed(dp)}/${signed(dt)}`;
   return currentPT(c);
 }
-const ptShown = c => ptChanged(c) || !!(fxOf(c).dp || fxOf(c).dt);
+// A Spacecraft that has become a creature always shows its P/T (its printed box is only for the creature side).
+const ptShown = c => ptChanged(c) || !!(fxOf(c).dp || fxOf(c).dt) || stationOn(c);
 
 /* ---------- zero toughness ----------
    A creature with toughness 0 or less dies. Creatures whose printed toughness is not above 0 (0/0, or * ) are left alone:
