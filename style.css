@@ -59,7 +59,7 @@ button:disabled { opacity:.35; }
 .chip { font-size:max(10px, calc(var(--cw) * .13)); padding:0 3px; }
 .counter { background:#3fa46a; color:#04150a; } .counter.neg { background:#e0626c; color:#1d0406; }
 .mod { background:#5aa2e8; color:#04111f; }
-.pt { font-size:max(14px, calc(var(--cw) * .24)); padding:1px 5px; background:#fff; color:#000; }
+.pt { font-size:max(13px, calc(var(--cw) * .216)); padding:1px 4px; background:#fff; color:#000; }
 .card.attached.hasmod .badges { justify-content:flex-start; flex-direction:row; flex-wrap:wrap; align-items:flex-start; justify-content:flex-end; }
 .card.attached .badges .chip, .card.attached .badges .pt { font-size:10px; }
 
@@ -404,3 +404,23 @@ body.boxing .field .body { touch-action:none; }
   .field header .tools { gap:2px; }
   .field header .tools button { padding:1px 0; font-size:11px; letter-spacing:-.02em; }
 }
+
+/* v15 */
+#insline { position:fixed; width:5px; margin-left:-1px; border-radius:3px; background:var(--accent); box-shadow:0 0 0 1px #000a, 0 0 8px var(--accent); z-index:60; pointer-events:none; }
+.chip.charge { background:#ffe14d; color:#2a2100; }
+.chip.ctype { background:#9ad0ff; color:#06192b; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+.ctrrow { display:flex; align-items:center; gap:4px; }
+.ctrrow > span { flex:1 1 auto; text-align:left; font-weight:600; }
+.ctrrow output { min-width:34px; text-align:center; font-weight:800; font-size:18px; }
+.ctrrow button { min-height:44px; min-width:44px; font-size:20px; }
+.ctrrow button.small { font-size:13px; min-width:0; padding:0 8px; }
+.stationbox, .typerow { display:flex; flex-direction:column; gap:6px; }
+.typerow { flex-direction:row; align-items:center; gap:6px; } .typerow span { flex:1; display:flex; flex-direction:column; font-size:12px; color:var(--dim); } .typerow b { color:var(--ink); font-size:15px; }
+.typerow button { min-height:44px; font-size:13px; }
+.actions.row3 { grid-template-columns:repeat(auto-fit, minmax(0, 1fr)); } .actions.row3 button { padding:0 4px; font-size:14px; }
+details.more { border:1px solid var(--line); border-radius:10px; padding:4px 8px 8px; display:flex; flex-direction:column; gap:8px; }
+details.more > summary { cursor:pointer; min-height:36px; display:flex; align-items:center; font-weight:700; color:var(--accent); }
+details.more[open] > summary { margin-bottom:2px; }
+.typepick { max-height:100%; overflow:auto; } .typepick h4 { margin:6px 0 0; color:var(--accent); }
+.typechip { min-height:40px; } .typechip.now { outline:2px solid var(--accent); }
+.typeres { max-height:34vh; overflow:auto; }

@@ -6,8 +6,9 @@ const CardDB = (() => {
   const SKIP_LAYOUTS = ['art_series', 'vanguard', 'scheme', 'planar'];
   // 3 = mana costs and automatic effects are stored. 4 adds loyalty, defense and legend-rule exemptions.
   // 5 adds "create a token that's a copy of ..." cards. 6 adds upkeep and end step triggers.
+  // 7 adds granted ward, Station (Spacecraft) and "choose a creature type" cards.
   // Older saved lists still work, without the newer parts.
-  const SCHEMA = 6;
+  const SCHEMA = 7;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
 
@@ -138,12 +139,31 @@ const CardDB = (() => {
     return out;
   }
 
+  /* Station (Spacecraft): the "STATION N+" level that lists a power/toughness is where the card becomes a creature.
+     Returns the threshold, 0 when the card has Station but the level could not be read, or null when it has no Station. */
+  function stationOf(text) {
+    const lines = (text || '').split('\n').map(l => l.replace(/\([^)]*\)/g, '').trim()).filter(Boolean);
+    if (!lines.some(l => /^station\s*$/i.test(l))) return null;
+    let level = null, found = 0;
+    for (const raw of lines) {
+      const m = raw.match(/^(?:station\s+)?(\d+)\s*\+\s*(?:[|—-]\s*)?(.*)$/i);
+      let rest = raw;
+      if (m) { level = Number(m[1]); rest = m[2]; }
+      if (level && /(?:^|[\s|])\d+\/\d+\s*$/.test(rest) && !found) found = level;
+    }
+    return found;
+  }
+  const up = w => w ? w[0].toUpperCase() + w.slice(1) : w;
+
   function parseStatics(text, name, fi) {
     if (!text) return [];
     const rules = [];
     const short = name.includes(',') ? name.split(',')[0] : null;
     text = text.replace(/’/g, "'").replace(/[“”]/g, '"').split(name).join('~');
     if (short) text = text.replace(new RegExp(`\\b${short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), '~');
+    const st = stationOf(text);
+    if (st !== null) rules.push({ fi, k: 'st', n: st });
+    let pickedType = false;
     for (let line of text.split('\n')) {
       line = line.replace(/\([^)]*\)/g, '').trim();
       if (!line) continue;
@@ -193,6 +213,45 @@ const CardDB = (() => {
         const cols = d[1].toLowerCase().split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/).map(x => COLOR_WORDS[x.trim()]);
         const n = NUMBER_WORDS[d[2].toLowerCase()] ?? Number(d[2]);
         if (cols.length && cols.every(Boolean) && n > 0) rules.push({ fi, k: 'dev', c: cols.join(''), n });
+        continue;
+      }
+      // "As ~ enters, choose a creature type." plus what follows: a +N/+N bonus for the chosen type (possibly per counter on the card),
+      // and a counter snapshot ("enters with a fellowship counter on it for each creature you control of the chosen type").
+      if (/\bchoose an? (creature|card|basic land|land) type\b/i.test(line) || /\bof the chosen type\b/i.test(line)) {
+        const ch = line.match(/(?:^|\.\s+)(?:As|When|Whenever) ~ enters[^.,]*,\s*choose an? (creature|card|basic land|land) type/i);
+        if (ch && !pickedType) {
+          pickedType = true;
+          const rule = { fi, k: 'ct', ty: /^creature/i.test(ch[1]) ? 'cr' : 'cd' };
+          const sn = line.match(/~ enters (?:the battlefield )?with (?:a|an|one) ([a-z]+) counter on it for each creature you control of the chosen type/i);
+          if (sn && rule.ty === 'cr') rule.sn = up(sn[1].toLowerCase());
+          rules.push(rule);
+        }
+        for (let s of line.split(/\.\s+/)) {
+          s = s.replace(/\.$/, '').trim();
+          const fl = s.match(/^(?:(?:Each|All) )?(other )?creatures?(?: (you control|your opponents control|an opponent controls|you don't control))? of the chosen type(?: (you control|your opponents control|an opponent controls|you don't control))? (get|gets|have|has) (.+)$/i);
+          if (!fl) continue;
+          const sc = (fl[2] || fl[3] || '').toLowerCase();
+          const w = { s: !sc ? 'a' : sc === 'you control' ? 'y' : 'o' };
+          if (fl[1]) w.x = 1;
+          const per = fl[5].match(/^([+-]\d+)\/([+-]\d+) for each ([a-z]+) counter on ~$/i);
+          if (per) { rules.push({ fi, k: 'cg', w, p: Number(per[1]), h: Number(per[2]), cn: up(per[3].toLowerCase()) }); continue; }
+          if (REJECT.test(fl[5])) continue;
+          const e = effectOf(/^gets?$/i.test(fl[4]) ? 'gets' : 'has', fl[5]);
+          if (e) rules.push({ fi, k: 'cg', w, ...e });
+        }
+        continue;
+      }
+      // Ward handed to other permanents, quoted or not: Other creatures you control have "Ward—Pay 2 life."
+      // Any ward cost; may come with +N/+N in the same sentence. Other quoted abilities are still ignored.
+      const wd = line.match(/^(.+?)\s+(?:gets?\s+([+-]\d+)\/([+-]\d+)\s+and\s+)?(?:has|have)\s+["']?(Ward(?:\s*\{[^}]+\}(?:\s*\{[^}]+\})*|\s*[—-]\s*[^."']+?))\.?["']?\.?$/i);
+      if (wd) {
+        const who = wd[1].trim();
+        if (!REJECT.test(who) && !/^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(who)) {
+          const w = /^(Equipped|Enchanted) creature$/i.test(who) ? { s: 'h' } : subjectOf(who);
+          const cost = wd[4].replace(/^ward\s*[—-]?\s*/i, '').trim();
+          if (w && cost) rules.push({ fi, k: 'g', w, ...(wd[2] ? { p: Number(wd[2]), h: Number(wd[3]) } : {}),
+            kw: [cost.startsWith('{') ? `Ward ${cost}` : `Ward—${up(cost)}`] });
+        }
         continue;
       }
       if (/["“”:]/.test(line.replace(/\{[^}]*\}/g, ''))) continue; // quoted or activated abilities are not understood
@@ -377,10 +436,11 @@ const CardDB = (() => {
       return { card, key, squash: key.replace(/ /g, ''), words: key.split(' ') };
     });
   }
+  let typeCache = null;
   let cardIdx = [], tokenIdx = [], emblemIdx = [], cardVocab = [], tokenVocab = [], emblemVocab = [];
   const isEmblem = c => /^Emblem\b/.test(c.f?.[0]?.t || '');
   function use(list, stamp, version = 1) {
-    updated = stamp; schema = version;
+    updated = stamp; schema = version; typeCache = null;
     cards = list.filter(c => !c.k);
     tokens = list.filter(c => c.k);
     byOracle = new Map(cards.map(c => [c.o, c]));
@@ -536,13 +596,26 @@ const CardDB = (() => {
     return { list: [...result.values()], approximate };
   }
 
+  /* Every creature type found on the saved cards and tokens, for the chosen-type picker. */
+  function creatureTypes() {
+    if (typeCache) return typeCache;
+    const set = new Set();
+    for (const c of [...cards, ...tokens]) for (const f of c.f) for (const half of (f.t || '').split('//')) {
+      const [main, sub] = half.split('—');
+      if (!sub || !/\b(Creature|Kindred|Tribal)\b/.test(main)) continue;
+      sub.replace(/\bTime Lord\b/g, 'Time_Lord').trim().split(/\s+/).forEach(w => w && set.add(w.replace('_', ' ')));
+    }
+    return (typeCache = [...set].sort((a, b) => a.localeCompare(b)));
+  }
+
   /* What the saved list knows about a card by its oracle id, for rules and mana costs. */
   const info = oracle => infoBy.get(oracle);
   const rulesFor = (oracle, faceIndex = 0) => schema < MIN_RULES ? [] : (ruleBy.get(oracle) || []).filter(r => r.fi === faceIndex);
 
-  return { load, download, importFile, search, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics,
+  return { load, download, importFile, search, creatureTypes, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics,
     get hasRules() { return cards.length > 0 && schema >= MIN_RULES; },
     get hasLoyalty() { return cards.length > 0 && schema >= 4; },
+    get schemaNow() { return schema; },
     get current() { return cards.length > 0 && schema >= SCHEMA; },
     get hasLinks() { return cards.length > 0 && cards[0].tk !== undefined; },
     get hasValues() { return cards.length > 0 && cards[0].m !== undefined; },
