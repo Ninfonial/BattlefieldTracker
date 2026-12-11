@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 15;
+const VERSION = 16;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12;
 const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
@@ -173,7 +173,9 @@ const isEmblem = c => /\bEmblem\b/.test(frontTypes(c));
 const isAura = c => /\bAura\b/.test((face(c).t || '').split('//')[0]);
 const isEquipment = c => /\bEquipment\b/.test((face(c).t || '').split('//')[0]);
 /* ---------- devotion gods: "As long as your devotion to green is less than five, ~ isn't a creature." ---------- */
-const godRule = c => CardDB.rulesFor(c.o, c.face).find(r => r.k === 'dev');
+// A card's parsed rules. Abilities listed under a Station level ("STATION 8+") only count once the card has that many charge counters.
+const rulesOf = c => CardDB.rulesFor(c.o, c.face).filter(r => !r.th || chargeOf(c) >= r.th);
+const godRule = c => rulesOf(c).find(r => r.k === 'dev');
 // Mana symbols of the given colours among the mana costs of a field's permanents. Hybrid symbols count once.
 // A token copy has its original's cost; other tokens have none.
 const costOf = x => x.fd || x.token && !x.tcopy ? '' : (CardDB.info(x.o)?.f?.[x.face]?.mc ?? face(x).mc ?? '');
@@ -225,7 +227,7 @@ const modified = c => ptChanged(c) || !!c.generic || customList(c).length > 0;
 const boostText = b => [b.p || b.h ? `${signed(b.p)}/${signed(b.h)}` : null, ...(b.kw || [])].filter(Boolean).join(', ');
 /* Reminders: read from the rules text, unless ticked or unticked by hand (c.flag). */
 const autoFlags = c => {
-  const t = c.fd ? [] : CardDB.rulesFor(c.o, c.face).filter(r => r.k === 'tr').flatMap(r => r.t);
+  const t = c.fd ? [] : rulesOf(c).filter(r => r.k === 'tr').flatMap(r => r.t);
   return { u: t.includes('upkeep'), e: t.includes('end') };
 };
 const flagsOf = c => c.flag ?? autoFlags(c);
@@ -280,7 +282,7 @@ function effects() {
   const live = Object.values(S.cards).filter(inPlay);
   for (const p of live) {
     if (p.fd) continue; // a face-down permanent has no abilities
-    for (const r of CardDB.rulesFor(p.o, p.face)) {
+    for (const r of rulesOf(p)) {
       if (r.k !== 'g' && r.k !== 'cg') continue;
       let mult = 1;
       if (r.k === 'cg') {
@@ -360,7 +362,7 @@ function legendExempt(c) {
   const from = [];
   for (const p of Object.values(S.cards)) {
     if (!inPlay(p) || p.fd) continue;
-    for (const r of CardDB.rulesFor(p.o, p.face)) {
+    for (const r of rulesOf(p)) {
       if (r.k !== 'nl') continue;
       if (r.s === 'y' && p.field !== c.field) continue;
       if (r.s === 'o' && p.field === c.field) continue;
@@ -551,7 +553,7 @@ function copyDialog(id) {
   }
 }
 /* ---------- chosen-type cards ("As ~ enters, choose a creature type.") ---------- */
-const chooserRule = c => !c || c.fd || c.token && !c.tcopy ? null : CardDB.rulesFor(c.o, c.face).find(r => r.k === 'ct') || null;
+const chooserRule = c => !c || c.fd || c.token && !c.tcopy ? null : rulesOf(c).find(r => r.k === 'ct') || null;
 // Creatures of that type this card's controller has, phased-out ones excluded, changelings included.
 const sameType = (c, type) => Object.values(S.cards).filter(t => t.field === c.field && t.id !== c.id && inPlay(t) && !isEmblem(t) && isCreature(t) && hasTribe(t, type)).length;
 // Used inside change(). The first time a type is chosen, a card that counts creatures when it enters gets its counters once.
@@ -1823,7 +1825,7 @@ function fxPanel(c) {
     showExempt ? el('p', {}, el('b', {}, 'Legend rule off'), `: ${tally(exempt).join(', ')}`) : null);
 }
 /* Cards that make a token copy of a creature (Helm of the Host, Kiki-Jiki, Splinter Twin): the button copies the right creature. */
-const copyRule = c => c.fd || waiting(c) ? null : CardDB.rulesFor(c.o, c.face).find(r => r.k === 'cp') || null;
+const copyRule = c => c.fd || waiting(c) ? null : rulesOf(c).find(r => r.k === 'cp') || null;
 const copyOpts = (r, qty, nonleg) => ({ amount: qty.value(), keepCounters: false, p: '', h: '', asToken: true, nonleg: nonleg ?? !!r.nl, note: r.hs ? ' (it gains haste)' : '' });
 function copyPanel(c) {
   const r = copyRule(c);
@@ -2212,7 +2214,7 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? 'Update from Scryfall to read granted ward, Station (Spacecraft) and chosen-type cards (new in version 15)' + (CardDB.schemaNow < 6 ? ', and to flag upkeep and end step cards.' : '.')
+      ? 'Update from Scryfall to read Station (Spacecraft) levels, granted ward and chosen-type cards (Station levels new in version 16)' + (CardDB.schemaNow < 6 ? ', and to flag upkeep and end step cards.' : '.')
       : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station and chosen-type cards, and emblem lists.') : null,
     el('small', { class: 'hint' }, `App version ${VERSION}`));
   job.show();

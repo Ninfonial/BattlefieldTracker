@@ -7,8 +7,9 @@ const CardDB = (() => {
   // 3 = mana costs and automatic effects are stored. 4 adds loyalty, defense and legend-rule exemptions.
   // 5 adds "create a token that's a copy of ..." cards. 6 adds upkeep and end step triggers.
   // 7 adds granted ward, Station (Spacecraft) and "choose a creature type" cards.
+  // 8 reads Station levels ("STATION N+") so each ability only counts at its own charge threshold.
   // Older saved lists still work, without the newer parts.
-  const SCHEMA = 7;
+  const SCHEMA = 8;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
 
@@ -139,19 +140,32 @@ const CardDB = (() => {
     return out;
   }
 
-  /* Station (Spacecraft): the "STATION N+" level that lists a power/toughness is where the card becomes a creature.
-     Returns the threshold, 0 when the card has Station but the level could not be read, or null when it has no Station. */
+  /* Station (Spacecraft). Scryfall prints the card as
+       Station (Tap another creature you control: ... It's an artifact creature at 8+.)
+       STATION 1+            <- the circled threshold on the card
+       <abilities of that level>
+       STATION 8+
+       Flying ...
+     and keeps the power/toughness in separate fields, not in the text.
+     LEVEL matches a threshold line, with the ability on the same line or on the following lines.
+     stationOf returns the threshold at which the card is a creature (from the reminder text, else the level whose text ends in a P/T,
+     else the highest level), 0 when the card has Station but no threshold could be read, or null when it has no Station. */
+  const LEVEL = /^(?:station\s+)?(\d+)\s*\+\s*(?:[|\u2014\u2013:-]\s*)?(.*)$/i;
+  const hasStation = text => (text || '').split('\n').some(l => /^station\b/i.test(l.trim()) && !LEVEL.test(l.trim()));
   function stationOf(text) {
-    const lines = (text || '').split('\n').map(l => l.replace(/\([^)]*\)/g, '').trim()).filter(Boolean);
-    if (!lines.some(l => /^station\s*$/i.test(l))) return null;
-    let level = null, found = 0;
+    text = (text || '').replace(/\u2019/g, "'");
+    if (!hasStation(text)) return null;
+    const rem = text.match(/\bit'?s an? (?:\w+ )?creature at (\d+)\s*\+/i);
+    if (rem) return Number(rem[1]);
+    const lines = text.split('\n').map(l => l.replace(/\([^)]*\)/g, '').trim()).filter(Boolean);
+    let level = null, found = 0, top = 0;
     for (const raw of lines) {
-      const m = raw.match(/^(?:station\s+)?(\d+)\s*\+\s*(?:[|—-]\s*)?(.*)$/i);
+      const m = raw.match(LEVEL);
       let rest = raw;
-      if (m) { level = Number(m[1]); rest = m[2]; }
+      if (m) { level = Number(m[1]); rest = m[2]; top = Math.max(top, level); }
       if (level && /(?:^|[\s|])\d+\/\d+\s*$/.test(rest) && !found) found = level;
     }
-    return found;
+    return found || top;
   }
   const up = w => w ? w[0].toUpperCase() + w.slice(1) : w;
 
@@ -163,22 +177,30 @@ const CardDB = (() => {
     if (short) text = text.replace(new RegExp(`\\b${short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), '~');
     const st = stationOf(text);
     if (st !== null) rules.push({ fi, k: 'st', n: st });
-    let pickedType = false;
+    let pickedType = false, level = 0;
+    const add = r => rules.push(level ? { ...r, th: level } : r);
     for (let line of text.split('\n')) {
       line = line.replace(/\([^)]*\)/g, '').trim();
       if (!line) continue;
+      // Station: a "STATION N+" line starts a level; everything under it only counts once the card has N charge counters.
+      if (st !== null) {
+        const lv = line.match(LEVEL);
+        if (lv) { level = Number(lv[1]); line = lv[2].trim(); if (!line) continue; }
+        else if (/^station\b/i.test(line)) continue;
+        else if (/^\d+\/\d+$/.test(line)) continue;
+      }
       // Upkeep and end step triggers, for reminders. "The next end step" is a one-off delayed trigger, so it is skipped.
       const when = new Set([...line.matchAll(/\bat the beginning of (?!the next\b)[^,.]*?\b(upkeep|end step)s?\b/gi)]
         .map(m => m[1].toLowerCase() === 'upkeep' ? 'upkeep' : 'end'));
       if (/^(cumulative upkeep|echo|vanishing|fading)\b/i.test(line)) when.add('upkeep');
-      if (when.size) rules.push({ fi, k: 'tr', t: [...when] });
+      if (when.size) add({ fi, k: 'tr', t: [...when] });
       // "Create a token that's a copy of equipped creature" (Helm of the Host), of "this creature" granted by an Aura (Splinter Twin),
       // or of a chosen creature (Kiki-Jiki). t: 'host' copies the attached creature; 'pick' lets the player choose.
       const cp = line.match(/\bcreate (?:a|one) (?:\w+ )?token that's a copy of ([^,.;"]+)/i);
       if (cp && !/^(~|this creature\b)/i.test(cp[1].trim()) || cp && /^(Equipped|Enchanted) creature has/i.test(line)) {
         const what = cp[1].trim();
         const t = /^(equipped|enchanted) creature/i.test(what) || /^this creature/i.test(what) ? 'host' : 'pick';
-        rules.push({ fi, k: 'cp', t, ...(/isn't legendary/i.test(line) ? { nl: 1 } : {}), ...(/haste/i.test(line) ? { hs: 1 } : {}) });
+        add({ fi, k: 'cp', t, ...(/isn't legendary/i.test(line) ? { nl: 1 } : {}), ...(/haste/i.test(line) ? { hs: 1 } : {}) });
         continue;
       }
       // The legend rule switched off: 'a' = for everyone, 'y' = permanents you control, 'o' = your opponents'; nm = only that name.
@@ -202,7 +224,7 @@ const CardDB = (() => {
         }
         if (known) {
           if (rule.nm) rule.nm = rule.nm === '~' ? name.toLowerCase() : rule.nm.replace(/^~$/, name).toLowerCase();
-          rules.push(rule);
+          add(rule);
         }
         if (!line || line === '.') continue;
       }
@@ -212,7 +234,7 @@ const CardDB = (() => {
       if (d) {
         const cols = d[1].toLowerCase().split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/).map(x => COLOR_WORDS[x.trim()]);
         const n = NUMBER_WORDS[d[2].toLowerCase()] ?? Number(d[2]);
-        if (cols.length && cols.every(Boolean) && n > 0) rules.push({ fi, k: 'dev', c: cols.join(''), n });
+        if (cols.length && cols.every(Boolean) && n > 0) add({ fi, k: 'dev', c: cols.join(''), n });
         continue;
       }
       // "As ~ enters, choose a creature type." plus what follows: a +N/+N bonus for the chosen type (possibly per counter on the card),
@@ -224,7 +246,7 @@ const CardDB = (() => {
           const rule = { fi, k: 'ct', ty: /^creature/i.test(ch[1]) ? 'cr' : 'cd' };
           const sn = line.match(/~ enters (?:the battlefield )?with (?:a|an|one) ([a-z]+) counter on it for each creature you control of the chosen type/i);
           if (sn && rule.ty === 'cr') rule.sn = up(sn[1].toLowerCase());
-          rules.push(rule);
+          add(rule);
         }
         for (let s of line.split(/\.\s+/)) {
           s = s.replace(/\.$/, '').trim();
@@ -234,10 +256,10 @@ const CardDB = (() => {
           const w = { s: !sc ? 'a' : sc === 'you control' ? 'y' : 'o' };
           if (fl[1]) w.x = 1;
           const per = fl[5].match(/^([+-]\d+)\/([+-]\d+) for each ([a-z]+) counter on ~$/i);
-          if (per) { rules.push({ fi, k: 'cg', w, p: Number(per[1]), h: Number(per[2]), cn: up(per[3].toLowerCase()) }); continue; }
+          if (per) { add({ fi, k: 'cg', w, p: Number(per[1]), h: Number(per[2]), cn: up(per[3].toLowerCase()) }); continue; }
           if (REJECT.test(fl[5])) continue;
           const e = effectOf(/^gets?$/i.test(fl[4]) ? 'gets' : 'has', fl[5]);
-          if (e) rules.push({ fi, k: 'cg', w, ...e });
+          if (e) add({ fi, k: 'cg', w, ...e });
         }
         continue;
       }
@@ -249,7 +271,7 @@ const CardDB = (() => {
         if (!REJECT.test(who) && !/^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(who)) {
           const w = /^(Equipped|Enchanted) creature$/i.test(who) ? { s: 'h' } : subjectOf(who);
           const cost = wd[4].replace(/^ward\s*[—-]?\s*/i, '').trim();
-          if (w && cost) rules.push({ fi, k: 'g', w, ...(wd[2] ? { p: Number(wd[2]), h: Number(wd[3]) } : {}),
+          if (w && cost) add({ fi, k: 'g', w, ...(wd[2] ? { p: Number(wd[2]), h: Number(wd[3]) } : {}),
             kw: [cost.startsWith('{') ? `Ward ${cost}` : `Ward—${up(cost)}`] });
         }
         continue;
@@ -262,14 +284,14 @@ const CardDB = (() => {
         if (att) {
           if (REJECT.test(att[3])) continue;
           const e = effectOf(att[2], att[3]);
-          if (e) rules.push({ fi, k: 'g', w: { s: 'h' }, ...e });
+          if (e) add({ fi, k: 'g', w: { s: 'h' }, ...e });
           continue;
         }
         const m = sentence.match(/^(.+?) (gets?|has|have) (.+)$/);
         if (!m || REJECT.test(m[1]) || REJECT.test(m[3]) || /^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(m[1])) continue;
         const e = effectOf(m[2], m[3]);
         const w = e && subjectOf(m[1]);
-        if (e && w) rules.push({ fi, k: 'g', w, ...e });
+        if (e && w) add({ fi, k: 'g', w, ...e });
       }
     }
     return rules;
