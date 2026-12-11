@@ -8,8 +8,9 @@ const CardDB = (() => {
   // 5 adds "create a token that's a copy of ..." cards. 6 adds upkeep and end step triggers.
   // 7 adds granted ward, Station (Spacecraft) and "choose a creature type" cards.
   // 8 reads Station levels ("STATION N+") so each ability only counts at its own charge threshold.
+  // 9 reads "this artifact" / "this creature" (current Oracle wording) as the card itself.
   // Older saved lists still work, without the newer parts.
-  const SCHEMA = 8;
+  const SCHEMA = 9;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
 
@@ -169,11 +170,14 @@ const CardDB = (() => {
   }
   const up = w => w ? w[0].toUpperCase() + w.slice(1) : w;
 
+  const SELF_WORDS = /\b(?:this) (?:artifact|creature|permanent|enchantment|equipment|land|planeswalker|battle|aura|saga|vehicle|spacecraft|siege|class|case|room|background|attraction|fortification|contraption|mount)\b/gi;
   function parseStatics(text, name, fi) {
     if (!text) return [];
     const rules = [];
     const short = name.includes(',') ? name.split(',')[0] : null;
     text = text.replace(/’/g, "'").replace(/[“”]/g, '"').split(name).join('~');
+    // Current Oracle wording says "this artifact" / "this creature" instead of the card's name. Quoted text keeps it (it may mean another permanent).
+    text = text.split('"').map((seg, i) => i % 2 ? seg : seg.replace(SELF_WORDS, '~')).join('"');
     if (short) text = text.replace(new RegExp(`\\b${short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), '~');
     const st = stationOf(text);
     if (st !== null) rules.push({ fi, k: 'st', n: st });
@@ -248,6 +252,10 @@ const CardDB = (() => {
           if (sn && rule.ty === 'cr') rule.sn = up(sn[1].toLowerCase());
           add(rule);
         }
+        // The counter snapshot may sit on its own line after the "choose a type" line.
+        const sn2 = line.match(/^~ enters (?:the battlefield )?with (?:a|an|one) ([a-z]+) counter on it for each creature you control of the chosen type/i);
+        const ctr = rules.find(r => r.k === 'ct' && r.fi === fi);
+        if (sn2 && ctr && ctr.ty === 'cr' && !ctr.sn) ctr.sn = up(sn2[1].toLowerCase());
         for (let s of line.split(/\.\s+/)) {
           s = s.replace(/\.$/, '').trim();
           const fl = s.match(/^(?:(?:Each|All) )?(other )?creatures?(?: (you control|your opponents control|an opponent controls|you don't control))? of the chosen type(?: (you control|your opponents control|an opponent controls|you don't control))? (get|gets|have|has) (.+)$/i);

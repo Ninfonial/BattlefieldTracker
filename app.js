@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 16.1;
+const VERSION = 16.2;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12;
 const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
@@ -2215,7 +2215,7 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? 'Update from Scryfall to read Station (Spacecraft) levels, granted ward and chosen-type cards (Station levels new in version 16)' + (CardDB.schemaNow < 6 ? ', and to flag upkeep and end step cards.' : '.')
+      ? 'Update from Scryfall to read Station (Spacecraft) levels, granted ward and chosen-type cards (Station levels, "this artifact" wording: new in version 16.2)' + (CardDB.schemaNow < 6 ? ', and to flag upkeep and end step cards.' : '.')
       : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station and chosen-type cards, and emblem lists.') : null,
     el('small', { class: 'hint' }, `App version ${VERSION}`));
   job.show();
