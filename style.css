@@ -72,7 +72,7 @@ button:disabled { opacity:.35; }
 .file { display:flex; flex-direction:column; gap:4px; color:var(--dim); }
 .status { margin:0; }
 .view { display:flex; gap:14px; width:100%; height:100%; align-items:center; justify-content:center; }
-.big { position:relative; flex:none; width:min(52vw, calc((100dvh - 32px) / 1.396), 520px); aspect-ratio:5 / 6.98; touch-action:none; }
+.big { position:relative; flex:none; width:min(52vw, calc((100dvh - 80px) / 1.396), 520px); aspect-ratio:5 / 6.98; touch-action:none; }
 .big .badges { padding:8px; gap:5px; } .big .chip { font-size:18px; padding:2px 8px; } .big .pt { font-size:34px; padding:2px 12px; }
 .big .fallback { font-size:18px; padding:14px; }
 .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; width:260px; max-height:100%; overflow:auto; display:flex; flex-direction:column; gap:8px; }
@@ -251,7 +251,7 @@ body.dragging .nocards { display:none; }
 .pilegrid { display:flex; flex-wrap:wrap; gap:8px; }
 .pilecard { position:relative; width:104px; height:145px; padding:0; border:0; background:none; flex:none; }
 .times { position:absolute; right:3px; bottom:3px; background:#000e; color:var(--accent); border:1px solid var(--accent); border-radius:6px; padding:0 6px; font-weight:900; font-size:18px; }
-.pilebig { position:relative; flex:none; width:min(52vw, calc((100dvh - 32px) / 1.396), 520px); aspect-ratio:5 / 6.98; }
+.pilebig { position:relative; flex:none; width:min(52vw, calc((100dvh - 80px) / 1.396), 520px); aspect-ratio:5 / 6.98; }
 .pilebig .times { font-size:34px; right:10px; bottom:10px; } .pilebig .fallback { font-size:18px; padding:14px; }
 .panel button { min-height:44px; }
 @media (orientation:portrait) { .pilebig { width:min(70vw, calc(50dvh / 1.396), 520px); } }
@@ -432,3 +432,20 @@ body.dragging .sec.cmd.away.dropcmd .cmdrow { display:none; }
 .cmdmark { position:absolute; top:36%; left:2px; z-index:2; color:var(--accent); font-style:normal; font-size:max(12px, calc(var(--cw) * .2)); line-height:1; text-shadow:0 0 3px #000, 0 0 3px #000; pointer-events:none; }
 .big .cmdmark { left:8px; font-size:32px; }
 #ctx { max-height:calc(100dvh - 8px); overflow-y:auto; } #ctx button { flex:none; }
+
+/* Drop circles, shown only while dragging */
+#bins { position:fixed; right:6px; z-index:25; display:flex; gap:8px; }
+.bin { width:62px; height:62px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:800; color:#fff; border:2px solid #fff; box-shadow:0 3px 12px #000c; transition:transform .1s; }
+.bin.danger { background:#8c2f39; } .bin.exilebtn { background:#5a4a8c; } .bin.plain { background:#4a505e; }
+.bin.over { transform:scale(1.3); border-color:var(--accent); }
+/* Enlarged card: badges hidden to read it */
+.bigwrap { display:flex; flex-direction:column; align-items:center; gap:8px; flex:none; }
+.barebtn { min-height:40px; padding:4px 18px; }
+.big.bare > .badges, .big.bare > i, .big.bare > .phasetag { display:none; }
+.big.bare.phased .art { opacity:1; filter:none; outline:none; }
+.big.bare.loy0 .art { outline:none; }
+/* Check by hand, in the Triggers window */
+.handhead { border-top:1px solid var(--line); padding-top:8px; color:var(--accent); }
+.handsec { display:flex; flex-direction:column; gap:6px; }
+.handentry { display:grid; grid-template-columns:1fr auto; gap:4px; }
+.handentry p { grid-column:1 / -1; margin:0; font-size:13px; color:var(--dim); }

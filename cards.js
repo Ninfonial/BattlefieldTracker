@@ -10,7 +10,7 @@ const CardDB = (() => {
   // 8 reads Station levels ("STATION N+") so each ability only counts at its own charge threshold.
   // 9 reads "this artifact" / "this creature" (current Oracle wording) as the card itself.
   // Older saved lists still work, without the newer parts.
-  const SCHEMA = 10;
+  const SCHEMA = 11;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
 
@@ -171,6 +171,14 @@ const CardDB = (() => {
   const up = w => w ? w[0].toUpperCase() + w.slice(1) : w;
 
   const SELF_WORDS = /\b(?:this) (?:artifact|creature|permanent|enchantment|equipment|land|planeswalker|battle|aura|saga|vehicle|spacecraft|siege|class|case|room|background|attraction|fortification|contraption|mount)\b/gi;
+  /* An ongoing ability that produced no rule is kept (k:'x') for the "Check by hand" list. Only full sentences count
+     (keyword lines have no full stop), and not one-off "When …" / "As ~ enters" abilities or activated abilities. */
+  function byHand(line) {
+    const bare = line.replace(/\{[^}]*\}/g, '').replace(/"[^"]*"/g, '"q"');
+    if (!/[."]$/.test(line) || bare.includes(':') || /^[•+−-]/.test(line) || /^[IVX]+(, [IVX]+)* —/.test(line)) return false;
+    const s = line.replace(/^[A-Z][^—."]{0,30} — /, '');   // ability words: "Landfall — Whenever …"
+    return !/^(When |As ~ enters|As an additional|~ enters|A deck can have|You may choose not to untap|Choose )/.test(s);
+  }
   function parseStatics(text, name, fi) {
     if (!text) return [];
     const rules = [];
@@ -183,7 +191,15 @@ const CardDB = (() => {
     if (st !== null) rules.push({ fi, k: 'st', n: st });
     let pickedType = false, level = 0;
     const add = r => rules.push(level ? { ...r, th: level } : r);
+    let open = null;   // the line being read, until we know whether it was understood
+    const settle = () => {
+      // A line with a reminder is already covered by Triggers.
+      const got = open ? rules.slice(open.had) : [];
+      if (open && (!got.length || open.missed && !got.some(r => r.k === 'tr')) && byHand(open.line)) add({ fi, k: 'x', t: open.line.split('~').join(name) });
+      open = null;
+    };
     for (let line of text.split('\n')) {
+      settle();
       line = line.replace(/\([^)]*\)/g, '').trim();
       if (!line) continue;
       // Station: a "STATION N+" line starts a level; everything under it only counts once the card has N charge counters.
@@ -193,9 +209,14 @@ const CardDB = (() => {
         else if (/^station\b/i.test(line)) continue;
         else if (/^\d+\/\d+$/.test(line)) continue;
       }
+      open = { line, had: rules.length, missed: false };
+      if (/^([^."]*,\s*)?indestructible(\s*,[^."]*)?$/i.test(line) || /^~ (has|is) indestructible\.$/i.test(line)) {
+        add({ fi, k: 'ind' });
+        continue;
+      }
       // Upkeep and end step triggers, for reminders. "The next end step" is a one-off delayed trigger, so it is skipped.
-      const when = new Set([...line.matchAll(/\bat the beginning of (?!the next\b)[^,.]*?\b(upkeep|end step)s?\b/gi)]
-        .map(m => m[1].toLowerCase() === 'upkeep' ? 'upkeep' : 'end'));
+      const when = new Set([...line.matchAll(/\bat the beginning of (?!the next\b)[^,.]*?\b(upkeep|end step|combat)s?\b/gi)]
+        .map(m => ({ upkeep: 'upkeep', combat: 'combat' })[m[1].toLowerCase()] || 'end'));
       if (/^(cumulative upkeep|echo|vanishing|fading)\b/i.test(line)) when.add('upkeep');
       if (when.size) add({ fi, k: 'tr', t: [...when] });
       // "Create a token that's a copy of equipped creature" (Helm of the Host), of "this creature" granted by an Aura (Splinter Twin),
@@ -288,31 +309,37 @@ const CardDB = (() => {
       for (let sentence of line.split(/\.\s+/)) {
         sentence = sentence.replace(/\.$/, '').trim();
         if (!sentence) continue;
+        // A sentence that leaves no rule behind, on a line where others did.
+        const before = rules.length;
+        read: {
         const att = sentence.match(/^(Equipped|Enchanted) creature (gets?|has|have) (.+)$/);
         if (att) {
-          if (REJECT.test(att[3])) continue;
+          if (REJECT.test(att[3])) break read;
           const e = effectOf(att[2], att[3]);
           if (e) add({ fi, k: 'g', w: { s: 'h' }, ...e });
-          continue;
+          break read;
         }
         // A card's own bonus sized by a count: Rat Colony, Relentless Rats, Pack Rat.
         const each = sentence.match(/^~ gets ([+-]\d+)\/([+-]\d+) for each (other )?([a-z][a-z-]*) (you control|on the battlefield)$/i);
         if (each) {
           add({ fi, k: 'n', p: Number(each[1]), h: Number(each[2]), t: each[4].toLowerCase(),
             s: each[5].toLowerCase() === 'you control' ? 'y' : 'a', ...(each[3] ? { x: 1 } : {}) });
-          continue;
+          break read;
         }
         const named = sentence.match(/^~ gets ([+-]\d+)\/([+-]\d+) for each other creature (on the battlefield|you control) named ~$/i);
-        if (named) { add({ fi, k: 'n', p: Number(named[1]), h: Number(named[2]), nm: 1, x: 1, s: /you control/i.test(named[3]) ? 'y' : 'a' }); continue; }
+        if (named) { add({ fi, k: 'n', p: Number(named[1]), h: Number(named[2]), nm: 1, x: 1, s: /you control/i.test(named[3]) ? 'y' : 'a' }); break read; }
         const equal = sentence.match(/^~'s power and toughness are each equal to the number of ([a-z][a-z-]*) you control$/i);
-        if (equal) { add({ fi, k: 'n', set: 1, t: equal[1].toLowerCase(), s: 'y' }); continue; }
+        if (equal) { add({ fi, k: 'n', set: 1, t: equal[1].toLowerCase(), s: 'y' }); break read; }
         const m = sentence.match(/^(.+?) (gets?|has|have) (.+)$/);
-        if (!m || REJECT.test(m[1]) || REJECT.test(m[3]) || /^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(m[1])) continue;
+        if (!m || REJECT.test(m[1]) || REJECT.test(m[3]) || /^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(m[1])) break read;
         const e = effectOf(m[2], m[3]);
         const w = e && subjectOf(m[1]);
         if (e && w) add({ fi, k: 'g', w, ...e });
+        }
+        if (rules.length === before) open.missed = true;
       }
     }
+    settle();
     return rules;
   }
 

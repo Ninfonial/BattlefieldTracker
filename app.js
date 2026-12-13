@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 16.3;
+const VERSION = 17;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12;
 const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
@@ -43,7 +43,7 @@ const fresh = () => ({
 });
 let S = fresh();
 try { const saved = JSON.parse(localStorage.getItem(STORE)); if (saved?.cards) S = saved; } catch {}
-const history_ = [];
+const history_ = [], redo_ = [];
 let focus = null;        // field index shown full screen
 let openId = null;       // card shown enlarged
 let attaching = null;    // card waiting for an "attach to" target
@@ -74,6 +74,7 @@ function change(fn, label) {
   if (S.log.length > MAX_LOG) S.log.splice(0, S.log.length - MAX_LOG);
   history_.push(before);
   if (history_.length > 200) history_.shift();
+  redo_.length = 0;   // a new change ends the chance to redo
   persist(); render();
   const msg = [];
   if (died.length) msg.push(`${died.length > 3 ? `${died.length} creatures` : died.join(', ')} died: 0 toughness. Undo brings back.`);
@@ -81,17 +82,31 @@ function change(fn, label) {
   // After the caller's own message, so it is not lost.
   if (msg.length) setTimeout(() => toast(msg.join(' '), ev.back.length ? 6000 : undefined), 0);
 }
-function undo() {
-  if (!history_.length) return;
-  const undone = S.log.at(-1)?.m;
-  const prev = JSON.parse(history_.pop());
-  prev.size = S.size; prev.layout = S.layout;
-  S = prev;
+/* Swap the board for a saved one. Card size, seating and "Got it" marks are not part of history. */
+function restore(json) {
+  const next = JSON.parse(json);
+  next.size = S.size; next.layout = S.layout; next.ack = S.ack;
+  S = next;
   attaching = null; exiling = null;
   if (openId && !S.cards[openId]) closeOverlay();
   persist(); render();
   if (openId) showCard(openId);
-  if (undone) toast(`Undid: ${undone.length > 90 ? `${undone.slice(0, 90)}…` : undone}`);
+}
+const short_ = m => m.length > 90 ? `${m.slice(0, 90)}…` : m;
+function undo() {
+  if (!history_.length) return;
+  const undone = S.log.at(-1)?.m;
+  redo_.push(JSON.stringify(S));
+  restore(history_.pop());
+  $('#redo').disabled = false;
+  if (undone) toast(`Undid: ${short_(undone)}`);
+}
+function redo() {
+  if (!redo_.length) return;
+  history_.push(JSON.stringify(S));
+  restore(redo_.pop());
+  const done = S.log.at(-1)?.m;
+  if (done) toast(`Redid: ${short_(done)}`);
 }
 
 /* ---------- game log: say what changed between two boards ---------- */
@@ -228,9 +243,10 @@ const boostText = b => [b.p || b.h ? `${signed(b.p)}/${signed(b.h)}` : null, ...
 /* Reminders: read from the rules text, unless ticked or unticked by hand (c.flag). */
 const autoFlags = c => {
   const t = c.fd ? [] : rulesOf(c).filter(r => r.k === 'tr').flatMap(r => r.t);
-  return { u: t.includes('upkeep'), e: t.includes('end') };
+  return { u: t.includes('upkeep'), c: t.includes('combat'), e: t.includes('end') };
 };
-const flagsOf = c => c.flag ?? autoFlags(c);
+const flagsOf = c => c.flag ? { ...autoFlags(c), ...c.flag } : autoFlags(c);
+const NO_FLAGS = { u: false, c: false, e: false };
 /* ---------- effects other cards hand out ----------
    Read from rules text each time the board is drawn, never stored on the cards, so they vanish with their source. */
 let FX = null;
@@ -438,7 +454,7 @@ function normalize() {
   S.piles ??= emptyPiles();
   S.layout ??= { mode: 'rows', left: false, right: false, top: null };
   S.monarch ??= null;
-  S.log ??= []; S.recent ??= [];
+  S.log ??= []; S.recent ??= []; S.ack ??= {};
   for (const c of Object.values(S.cards)) {
     c.eot ??= []; c.holds ??= []; c.flag ??= null;
     c.generic ??= 0; c.base ??= null; c.custom ??= {}; c.owner ??= c.field;
@@ -688,6 +704,20 @@ function sendHome(c) {
 /* Cards leave the field for `dest`: 'grave', 'exile', or null (hand, library or a mistake).
    Auras attached to a leaving card go to the graveyard; other attachments stay on the field.
    Commanders return to the command zone, unless simply removed. */
+/* Printed on the card, or handed to it by another card or a boost. */
+const indestructible = c => !c.fd && (rulesOf(c).some(r => r.k === 'ind') || fxOf(c).kw.has('indestructible'));
+/* Destroy, Exile or Remove the given cards as one Undo step. Destroy leaves indestructible cards where they are. */
+function sendOff(ids, dest) {
+  ids = ids.filter(id => S.cards[id]);
+  FX = null;
+  const stay = dest === 'grave' ? ids.filter(id => indestructible(S.cards[id])) : [];
+  const go = ids.filter(id => !stay.includes(id));
+  let n = 0;
+  if (go.length) change(() => { n = removeCards(go, dest); });
+  const kept = stay.length ? `${stay.length === 1 ? `${face(S.cards[stay[0]] || { faces: [{ n: '1 card' }], o: '', face: 0 }).n} is` : `${stay.length} cards are`} indestructible and stayed.` : '';
+  const done = n ? `${n} card${n === 1 ? '' : 's'} ${dest === 'grave' ? 'destroyed' : dest === 'exile' ? 'exiled' : 'removed'}. Undo brings them back.` : '';
+  if (done || kept) toast([done, kept].filter(Boolean).join(' '), stay.length ? 4000 : undefined);
+}
 function removeCards(ids, dest = null, why = null) {
   const picked = new Set(ids);
   const gone = new Set(ids);
@@ -991,11 +1021,31 @@ function ownersDialog() {
 }
 
 /* ---------- reminders and log ---------- */
+/* Cards on the field with ongoing text the app does not apply. "Got it" hides one card's entry for the rest of the game. */
+function handList(live) {
+  const out = [];
+  for (let i = 0; i < S.players; i++) {
+    const seen = new Map();
+    for (const c of live.filter(c => c.field === i && !c.fd)) {
+      const key = `${i}|${c.o}|${c.face}`;
+      if (S.ack[key]) continue;
+      const lines = rulesOf(c).filter(r => r.k === 'x').map(r => r.t);
+      if (lines.length) seen.set(key, { c, lines });
+    }
+    if (!seen.size) continue;
+    out.push(el('section', { class: 'handsec' }, el('h3', {}, dot(i), S.fields[i].name), ...[...seen].map(([key, { c, lines }]) =>
+      el('div', { class: 'handentry' },
+        btn(face(c).n, () => showCard(c.id), { class: 'copyrow' }),
+        btn('Got it', () => { S.ack[key] = 1; persist(); triggersDialog(); }, { class: 'gotit', 'aria-label': `Got it: ${face(c).n}` }),
+        ...lines.map(t => el('p', {}, t))))));
+  }
+  return out;
+}
 function triggersDialog() {
   const live = Object.values(S.cards).filter(c => c.field < S.players && inPlay(c));
   const blocks = [];
   for (let i = 0; i < S.players; i++) {
-    const parts = [['u', 'Upkeep'], ['e', 'End step']].map(([key, label]) => {
+    const parts = [['u', 'Upkeep'], ['c', 'Combat'], ['e', 'End step']].map(([key, label]) => {
       const seen = new Map();
       for (const c of live.filter(c => c.field === i && flagsOf(c)[key])) {
         const name = face(c).n;
@@ -1008,7 +1058,9 @@ function triggersDialog() {
     }).filter(Boolean);
     if (parts.length) blocks.push(el('section', {}, el('h3', {}, dot(i), S.fields[i].name), ...parts));
   }
-  dialog('Triggers', el('div', { class: 'copylist tall' }, ...(blocks.length ? blocks : [el('p', { class: 'where' }, 'Nothing is flagged.')])),
+  const hand = handList(live);
+  dialog('Triggers', el('div', { class: 'copylist tall' }, ...(blocks.length ? blocks : [el('p', { class: 'where' }, 'Nothing is flagged.')]),
+      hand.length ? el('h3', { class: 'handhead' }, 'Check by hand') : null, ...hand),
     CardDB.ready && !CardDB.current ? btn('Update card data to flag cards automatically', dataDialog) : null);
 }
 function logDialog() {
@@ -1052,7 +1104,7 @@ function compactDialog(ids) {
   const chosen = () => list.slice(-many.value()).map(x => x.id);
   const live = () => chosen().map(id => S.cards[id]).filter(Boolean);
   const act = fn => () => { const these = chosen(); closeOverlay(); fn(these); };
-  const gone = (dest, verb) => act(these => { change(() => removeCards(these, dest)); toast(`${these.length} ${verb}`); });
+  const gone = dest => act(these => sendOff(these, dest));
   dialog(`${face(c).n} ×${list.length}`,
     el('p', { class: 'status' }, 'How many?'), many.node,
     el('div', { class: 'actions' },
@@ -1060,10 +1112,10 @@ function compactDialog(ids) {
       btn('Counters', () => counterDialog({ ids: chosen() }), { class: 'counterbtn' }),
       isCreature(c) && inPlay(c) ? btn('Boost…', () => boostDialog(chosen(), face(c).n), { class: 'boostbtn' }) : null,
       btn(c.phased ? 'Phase in' : 'Phase out', () => { const l = live(), to = !c.phased; closeOverlay(); change(() => l.forEach(x => { x.phased = to; })); }, { class: 'phasebtn' }),
-      btn('Destroy', gone('grave', 'destroyed'), { class: 'danger' }),
-      btn('Exile', gone('exile', 'exiled'), { class: 'exilebtn' }),
+      btn('Destroy', gone('grave'), { class: 'danger' }),
+      btn('Exile', gone('exile'), { class: 'exilebtn' }),
       btn('Move to…', () => { const these = chosen(); moveSomeDialog(these, c.field); }),
-      btn('Remove', gone(null, 'removed')),
+      btn('Remove', gone(null)),
       btn('Add copy', () => copyDialog(c.id), { class: 'add' }),
       btn('Open one', () => showCard(chosen()[0]))));
 }
@@ -1105,13 +1157,11 @@ function selPhase() {
   const out = l.some(c => !c.phased);
   change(() => l.forEach(c => subtree(c.id).forEach(x => { x.phased = out; })));
 }
-function selRemove(dest, verb) {
+function selRemove(dest) {
   const ids = (dest === null ? selectedList() : selPerm()).map(c => c.id);
   if (!ids.length) return;
-  let n = 0;
-  change(() => { n = removeCards(ids, dest); });
+  sendOff(ids, dest);
   sel = new Set(); render();
-  toast(`${n} card${n === 1 ? '' : 's'} ${verb}. Undo brings them back.`);
 }
 function selMoveDialog() {
   const ids = selectedList().map(c => c.id);
@@ -1131,12 +1181,12 @@ function selActions(done, after) {
     b.push(btn(perm.some(c => !c.phased) ? 'Phase out' : 'Phase in', go(selPhase), { class: 'phasebtn' }));
     b.push(btn('Counters', go(() => counterDialog({ ids: perm.map(c => c.id) })), { class: 'counterbtn' }));
     if (boostable(perm.map(c => c.id)).length) b.push(btn('Boost…', go(() => boostDialog(perm.map(c => c.id), 'selected')), { class: 'boostbtn' }));
-    b.push(btn('Destroy', go(() => selRemove('grave', 'destroyed')), { class: 'danger' }));
-    b.push(btn('Exile', go(() => selRemove('exile', 'exiled')), { class: 'exilebtn' }));
+    b.push(btn('Destroy', go(() => selRemove('grave')), { class: 'danger' }));
+    b.push(btn('Exile', go(() => selRemove('exile')), { class: 'exilebtn' }));
   }
   if (l.length) {
     b.push(btn('Move to…', go(selMoveDialog)));
-    b.push(btn('Remove', go(() => selRemove(null, 'removed'))));
+    b.push(btn('Remove', go(() => selRemove(null))));
   }
   if (one && !one.commander && !isEmblem(one)) b.push(btn('Attach to…', go(() => { attaching = one.id; exiling = null; render(); })));
   if (one?.host) b.push(btn('Detach', go(() => detach(one.id))));
@@ -1320,11 +1370,11 @@ function badges(c, big = false) {
   const charge = chargeOf(c);
   const fx = fxOf(c);
   const loy = loyaltyOf(c);
-  const flags = waiting(c) ? { u: false, e: false } : flagsOf(c);
+  const flags = waiting(c) ? NO_FLAGS : flagsOf(c);
   const holds = c.holds?.length || 0;
-  if (!modified(c) && !tax && !c.fd && loy === null && !ptShown(c) && !flags.u && !flags.e && !holds && !c.ctype) return null;
+  if (!modified(c) && !tax && !c.fd && loy === null && !ptShown(c) && !flags.u && !flags.c && !flags.e && !holds && !c.ctype) return null;
   const b = el('div', { class: 'badges' });
-  if (flags.u || flags.e) b.append(el('span', { class: 'chip trig' }, `⏰ ${[flags.u ? 'UP' : null, flags.e ? 'END' : null].filter(Boolean).join(' ')}`));
+  if (flags.u || flags.c || flags.e) b.append(el('span', { class: 'chip trig' }, `⏰ ${[flags.u ? 'UP' : null, flags.c ? 'COM' : null, flags.e ? 'END' : null].filter(Boolean).join(' ')}`));
   if (holds) b.append(el('span', { class: 'chip holds' }, `Holds ${holds}`));
   if (c.ctype) b.append(el('span', { class: 'chip ctype', title: `Chosen type: ${c.ctype}` }, `⚑ ${c.ctype}`));
   if (charge) b.append(el('span', { class: 'chip charge', title: 'Charge counters' }, `⚡ ${charge}`));
@@ -1507,6 +1557,7 @@ function render() {
   board.scrollTop = top;
   $('#players').value = S.players;
   $('#undo').disabled = !history_.length;
+  $('#redo').disabled = !redo_.length;
   drawSelbar();
   const bar = $('#banner');
   if (attaching && !S.cards[attaching]) attaching = null;
@@ -1585,7 +1636,8 @@ function overlay(cls, content, back = null) {
   o.replaceChildren(content);
   syncBack();
 }
-function closeOverlay() { layerBack = null; openId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); }
+let bareId = null;   // the enlarged card whose badges are hidden
+function closeOverlay() { layerBack = null; openId = null; bareId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); }
 let toastTimer;
 function toast(msg, ms = 2200) {
   const t = $('#toast');
@@ -1612,9 +1664,7 @@ function destroyDialog(fieldList, where, dest = 'grave') {
     const n = targets(fieldList, type).length;
     return btn(`${label} (${n})`, () => {
       closeOverlay();
-      let total = 0;
-      change(() => { total = removeCards(targets(fieldList, type), dest); });
-      toast(`${total} card${total === 1 ? '' : 's'} ${verb === 'Destroy' ? 'destroyed' : 'exiled'}. Undo brings them back.`);
+      sendOff(targets(fieldList, type), dest);
     }, { class: dest === 'grave' ? 'danger' : 'exilebtn', disabled: n ? false : '' });
   }));
 }
@@ -1858,7 +1908,8 @@ function resetDialog() {
       S.cards = {};
       for (const c of kept) { sendHome(c); c.tax = 0; S.cards[c.id] = c; }
       S.piles = emptyPiles(); S.monarch = null; S.log = []; S.recent = [];
-      history_.length = 0;
+      history_.length = 0; redo_.length = 0;
+      S.ack = {};
       attaching = null; exiling = null; focus = null;
       closeOverlay(); persist(); render();
       toast('New game ready');
@@ -1939,14 +1990,14 @@ function trackPanel(c, solid) {
     box.addEventListener('change', () => {
       change(() => {
         const next = { ...flagsOf(S.cards[c.id]), [key]: box.checked };
-        S.cards[c.id].flag = next.u === auto.u && next.e === auto.e ? null : next;
+        S.cards[c.id].flag = next.u === auto.u && next.c === auto.c && next.e === auto.e ? null : next;
       });
       showCard(c.id);
     });
     return el('label', { class: 'check' }, box, label);
   };
   return el('div', { class: 'track' },
-    el('div', { class: 'remind' }, el('h4', {}, 'Remind me'), tick('u', 'Upkeep'), tick('e', 'End step')),
+    el('div', { class: 'remind' }, el('h4', {}, 'Remind me'), tick('u', 'Upkeep'), tick('c', 'Combat'), tick('e', 'End step')),
     c.holds.length ? el('p', { class: 'where' }, `Exiled until this leaves: ${c.holds.map(h => `${h.n} (${S.fields[h.owner].name})`).join(', ')}`) : null,
     solid && !c.phased ? btn('Exile with this…', () => { exiling = c.id; attaching = null; closeOverlay(); render(); }, { class: 'exilebtn' }) : null);
 }
@@ -2043,11 +2094,11 @@ function showCard(id) {
   const typeRow = cr ? el('div', { class: 'typerow' },
     el('span', {}, cr.ty === 'cr' ? 'Chosen creature type' : 'Chosen card type', el('b', {}, c.ctype || 'not set')),
     btn('Choose type…', () => askType([id], { then: () => showCard(id) }))) : null;
-  const flagsNow = idle ? { u: false, e: false } : flagsOf(c);
+  const flagsNow = idle ? NO_FLAGS : flagsOf(c);
   const moreKids = [trackPanel(c, solid),
     c.commander || emblem ? null : btn('Attach to…', () => { attaching = id; exiling = null; closeOverlay(); render(); }),
     host ? btn('Detach', redo(() => detach(id))) : null].filter(Boolean);
-  const more = moreKids.length ? el('details', { class: 'more', ...(moreFor === id || flagsNow.u || flagsNow.e || c.holds.length ? { open: '' } : {}) },
+  const more = moreKids.length ? el('details', { class: 'more', ...(moreFor === id || flagsNow.u || flagsNow.c || flagsNow.e || c.holds.length ? { open: '' } : {}) },
     el('summary', {}, 'More'), ...moreKids) : null;
   more?.addEventListener('toggle', () => { moreFor = more.open ? id : (moreFor === id ? null : moreFor); });
   const panel = el('div', { class: 'panel' },
@@ -2080,7 +2131,10 @@ function showCard(id) {
         const x = S.cards[id]; x.face = (x.face + 1) % x.faces.length; if (!x.host && x.section !== 'Commander') x.section = naturalSection(x);
       }))) : null) : null,
     el('div', { class: 'actions row3' },
-      solid ? btn('Destroy', () => { closeOverlay(); identifyThen(id, () => change(() => removeCards([id], 'grave'))); }, { class: 'danger' }) : null,
+      solid ? btn('Destroy', () => {
+        if (indestructible(S.cards[id])) return toast(`${face(c).n} is indestructible.`);
+        closeOverlay(); identifyThen(id, () => sendOff([id], 'grave'));
+      }, { class: 'danger' }) : null,
       solid ? btn('Exile', () => { closeOverlay(); identifyThen(id, () => change(() => removeCards([id], 'exile'))); }, { class: 'exilebtn' }) : null,
       btn('Remove', () => { closeOverlay(); change(() => removeCards([id])); })),
     c.fd ? null : btn('Add copy', () => copyDialog(id), { class: 'add' }),
@@ -2091,7 +2145,15 @@ function showCard(id) {
       ...attached.map(a => el('div', {}, btn(face(a).n, () => showCard(a.id), { class: 'link' }),
         btn('Detach', redo(() => detach(a.id)))))) : null,
     btn('Close', closeOverlay, { class: 'cancel' }));
-  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big' + cardClass(c), data: { id } }, cardImage(c, true), badges(c, true), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), commanderBadge(c), legBadge(c), phaseTag(c)), panel));
+  if (bareId !== id) bareId = null;
+  const big = el('div', { class: 'big' + cardClass(c) + (bareId ? ' bare' : ''), data: { id } }, cardImage(c, true), badges(c, true), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), commanderBadge(c), legBadge(c), phaseTag(c));
+  const bare = btn(bareId ? 'Show badges' : 'Hide badges', () => {
+    bareId = bareId ? null : id;
+    big.classList.toggle('bare', !!bareId);
+    bare.textContent = bareId ? 'Show badges' : 'Hide badges';
+    bare.setAttribute('aria-pressed', String(!!bareId));
+  }, { class: 'barebtn', 'aria-pressed': String(!!bareId) });
+  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'bigwrap' }, big, bare), panel));
 }
 
 /* One popup for counters and P/T, used for a single card ({ id }) or every creature on a field ({ field }). */
@@ -2271,7 +2333,7 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? 'Update from Scryfall to read counting bonuses, Station (Spacecraft) levels, granted ward and chosen-type cards (Rat counting bonuses: new in version 16.3)' + (CardDB.schemaNow < 6 ? ', and to flag upkeep and end step cards.' : '.')
+      ? 'Update from Scryfall to read counting bonuses, Station (Spacecraft) levels, granted ward and chosen-type cards (indestructible, combat reminders and Check by hand: new in version 17)' + (CardDB.schemaNow < 6 ? ', and to flag upkeep and end step cards.' : '.')
       : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station, counting bonuses and chosen-type cards, and emblem lists.') : null,
     el('small', { class: 'hint' }, `App version ${VERSION}`));
   job.show();
@@ -2358,11 +2420,16 @@ function startDrag() {
   const ghost = el('div', { id: 'ghost' }, cardImage(c), p.ids.length > 1 ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, c.owner !== c.field ? dot(c.owner, 'owner') : null, tokenBadge(c), creatureBadge(c), el('div', { class: 'hint' }));
   const dock = el('div', { id: 'dock' }, ...[...Array(S.players).keys()].map(i =>
     el('div', { class: 'drop' + (i === c.field ? ' own' : ''), data: { field: i } }, dot(i), S.fields[i].name)));
-  document.body.append(ghost, dock);
+  // Three circles over the Reset game corner of the top bar.
+  const bins = el('div', { id: 'bins' }, ...[['Destroy', 'grave', 'danger'], ['Exile', 'exile', 'exilebtn'], ['Remove', '', 'plain']].map(([label, dest, cls]) =>
+    el('div', { class: `bin ${cls}`, data: { dest, label } }, label)));
+  document.body.append(ghost, dock, bins);
+  const at = $('#reset').getBoundingClientRect();
+  bins.style.top = Math.max(4, at.top + at.height / 2 - bins.offsetHeight / 2) + 'px';
   document.body.classList.add('dragging');
   if (c.commander && !waiting(c)) document.querySelector(`#board .field[data-field="${c.owner}"] .sec.cmd`)?.classList.add('dropcmd');
   p.ids.forEach(id => document.querySelector(`#board .card[data-id="${id}"]`)?.classList.add('lifted'));
-  drag = { big: p.big, tile: p.wholeTile, handle: p.handle, multi: p.ids.length > 1 && !p.handle, ids: p.ids, id: p.id, x: p.x, y: p.y, pointer: p.pointer, ghost, dock, target: null, moved: false, sx: p.x, sy: p.y };
+  drag = { big: p.big, tile: p.wholeTile, handle: p.handle, multi: p.ids.length > 1 && !p.handle, ids: p.ids, id: p.id, x: p.x, y: p.y, pointer: p.pointer, ghost, dock, bins, target: null, moved: false, sx: p.x, sy: p.y };
   moveDrag();
   drag.raf = requestAnimationFrame(autoScroll);
 }
@@ -2416,6 +2483,8 @@ function findTarget() {
       }
       continue;
     }
+    const bin = n.closest('.bin');
+    if (bin) return { kind: 'bin', node: bin, dest: bin.dataset.dest || null, label: drag.ids.every(id => waiting(S.cards[id])) ? '' : bin.dataset.label };
     const drop = n.closest('.drop');
     if (drop) {
       const i = Number(drop.dataset.field);
@@ -2470,7 +2539,7 @@ function autoScroll() {
 function endDrag(drop) {
   const d = drag; drag = null;
   cancelAnimationFrame(d.raf);
-  d.ghost.remove(); d.dock.remove(); $('#insline')?.remove();
+  d.ghost.remove(); d.dock.remove(); d.bins.remove(); $('#insline')?.remove();
   document.body.classList.remove('dragging');
   document.querySelectorAll('.over, .lifted, .dropcmd').forEach(n => n.classList.remove('over', 'lifted', 'dropcmd'));
   swallowClick = true;
@@ -2483,11 +2552,39 @@ function endDrag(drop) {
     return;
   }
   if (!drop || !d.moved || !t || !S.cards[d.id]) return;
+  // After the enlarged view has closed, so a face-down card can still be asked about.
+  if (t.kind === 'bin') { setTimeout(() => d.tile ? tileBin(d.ids, t) : binDrop(d.ids, t.dest), 0); return; }
   if (d.tile && t.kind === 'move' && (t.field !== S.cards[d.id].field || t.section && t.section !== S.cards[d.id].section)) tileDropDialog(d.ids, t);
   else if (t.kind === 'attach') attach(d.id, t.host);
   else if (t.kind === 'pile') pileOnto(d.ids, t.onto);
   else if (d.multi) moveMany(d.ids, t.field, t.section, t.before);
   else moveCards(d.ids, t.field, t.section, t.before);
+}
+
+/* Dropped on a circle. Commanders in the command zone stay; on the Remove circle a commander goes home instead of being deleted. */
+function binDrop(ids, dest) {
+  ids = ids.filter(id => S.cards[id] && !waiting(S.cards[id]) && (dest === null || !isEmblem(S.cards[id])));
+  if (!ids.length) return;
+  const picked = ids.some(id => sel.has(id));
+  const run = () => {
+    const home = dest === null ? ids.filter(id => S.cards[id]?.commander) : [];
+    const rest = ids.filter(id => !home.includes(id));
+    if (home.length) {
+      change(() => { removeCards(rest, null); home.forEach(commandInner); });
+      toast(`${ids.length} off the field; commander${home.length > 1 ? 's' : ''} back in the command zone.`);
+    } else sendOff(ids, dest);
+    if (picked) { sel = new Set(); render(); }
+  };
+  // A face-down card is named before it goes to the graveyard or exile.
+  const ask = dest === null ? [] : ids.filter(id => S.cards[id].fd);
+  const next = () => ask.length ? identifyThen(ask.shift(), next) : run();
+  next();
+}
+/* A compact tile dropped on a circle: ask how many. */
+function tileBin(ids, t) {
+  const many = howMany(ids.length, ids.length);
+  dialog(`${t.label}: how many?`, many.node,
+    btn(t.label, () => { const n = many.value(); closeOverlay(); binDrop(ids.slice(-n), t.dest); }, { class: t.dest === 'grave' ? 'danger' : t.dest === 'exile' ? 'exilebtn' : 'add' }));
 }
 
 /* ---------- top bar ---------- */
@@ -2501,6 +2598,7 @@ $('#seating').addEventListener('click', seatingDialog);
 $('#smaller').addEventListener('click', () => { S.size = Math.max(0, S.size - 1); persist(); render(); });
 $('#bigger').addEventListener('click', () => { S.size = Math.min(SIZES.length - 1, S.size + 1); persist(); render(); });
 $('#undo').addEventListener('click', undo);
+$('#redo').addEventListener('click', redo);
 $('#endturn').addEventListener('click', endTurn);
 $('#triggers').addEventListener('click', triggersDialog);
 $('#owners').addEventListener('click', ownersDialog);
@@ -2512,7 +2610,7 @@ $('#reset').addEventListener('click', resetDialog);
 $('#full').addEventListener('click', () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.());
 $('#overlay').addEventListener('click', e => {
   // Tapping the dark area outside a window closes it.
-  if (e.target.id === 'overlay' || e.target.classList.contains('view')) dismiss();
+  if (e.target.id === 'overlay' || e.target.classList.contains('view') || e.target.classList.contains('bigwrap')) dismiss();
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
@@ -2531,7 +2629,7 @@ CardDB.load().then(ok => {
   if (!CardDB.current) {
     let seen = false;
     try { seen = localStorage.getItem('battlefield-rules-hint') === String(VERSION); localStorage.setItem('battlefield-rules-hint', String(VERSION)); } catch {}
-    if (!seen) toast('New in this version: open Card data and update to read Rat Colony-style counting bonuses.', 6000);
+    if (!seen) toast('New in this version: open Card data and update to read indestructible, combat reminders and the Check by hand list.', 6000);
   }
 });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
