@@ -134,10 +134,9 @@ body.dragging #toast { opacity:0; }
 .check { display:flex; gap:10px; align-items:center; min-height:36px; } .check input { width:22px; height:22px; min-height:0; flex:none; }
 .hint { color:var(--dim); }
 
-/* Creatures and Tokens share the first row */
-.sec[data-section="Creatures"], .sec[data-section="Tokens"] { flex:3 1 0; min-width:calc(var(--cw) + 4px); }
-.sec.empty[data-section="Creatures"], .sec.empty[data-section="Tokens"] { flex:1 1 0; min-width:min-content; }
-.sec[data-section="Tokens"] { border-left:2px solid var(--line); padding-left:6px; }
+/* Creatures share the first row with the command zone */
+.sec[data-section="Creatures"] { flex:3 1 0; min-width:calc(var(--cw) + 4px); }
+.sec.empty[data-section="Creatures"] { flex:1 1 0; min-width:min-content; }
 .rowbreak { flex-basis:100%; height:0; margin-top:-4px; }
 
 /* Player colours */
@@ -424,3 +423,12 @@ details.more[open] > summary { margin-bottom:2px; }
 .typepick { max-height:100%; overflow:auto; } .typepick h4 { margin:6px 0 0; color:var(--accent); }
 .typechip { min-height:40px; } .typechip.now { outline:2px solid var(--accent); }
 .typeres { max-height:34vh; overflow:auto; }
+
+/* A command zone whose commanders are all out is hidden, and comes back as a drop target while one is dragged */
+.sec.cmd.away { display:none; }
+body.dragging .sec.cmd.away.dropcmd { display:block; order:10; flex:1 0 auto; max-width:100%; margin:0; border:1px dashed var(--accent); padding:0 6px; }
+body.dragging .sec.cmd.away.dropcmd .cmdrow { display:none; }
+/* Commander on the field */
+.cmdmark { position:absolute; top:36%; left:2px; z-index:2; color:var(--accent); font-style:normal; font-size:max(12px, calc(var(--cw) * .2)); line-height:1; text-shadow:0 0 3px #000, 0 0 3px #000; pointer-events:none; }
+.big .cmdmark { left:8px; font-size:32px; }
+#ctx { max-height:calc(100dvh - 8px); overflow-y:auto; } #ctx button { flex:none; }

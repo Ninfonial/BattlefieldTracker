@@ -1,11 +1,11 @@
 /* Battlefield tracker: state, rendering, touch controls. */
 'use strict';
-const SECTIONS = ['Creatures', 'Tokens', 'Emblems', 'Planeswalkers', 'Artifacts', 'Equipment', 'Enchantments', 'Lands', 'Other'];
+const SECTIONS = ['Creatures', 'Emblems', 'Planeswalkers', 'Artifacts', 'Equipment', 'Enchantments', 'Lands', 'Other'];
 const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchantments', 'Enchantment'], ['Lands', 'Land'], ['All', null]];
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 16.2;
+const VERSION = 16.3;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12;
 const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
@@ -196,7 +196,7 @@ const stationOff = c => { const r = stationRule(c); return !!r && face(c).p != n
 const godOff = c => { const g = godRule(c); return !!g && !waiting(c) && devotion(c.field, g.c) < g.n; };
 function naturalSection(c) {
   if (isEmblem(c)) return 'Emblems';
-  if (is(c, 'Creature')) return c.token ? 'Tokens' : 'Creatures';
+  if (is(c, 'Creature')) return 'Creatures';
   if (isEquipment(c)) return 'Equipment';
   const hit = [['Planeswalker', 'Planeswalkers'], ['Battle', 'Other'],
     ['Land', 'Lands'], ['Artifact', 'Artifacts'], ['Enchantment', 'Enchantments']].find(([t]) => is(c, t));
@@ -276,6 +276,21 @@ function reaches(w, p, t) {
   if (w.p && (w.p === 'tapped') !== !!t.tapped) return false;
   return true;
 }
+/* A card's bonus sized by counting (Rat Colony, Relentless Rats, Pack Rat). Every card in a stack counts. */
+const LAND_OR_OBJECT = ['forest', 'island', 'swamp', 'mountain', 'plains', 'equipment', 'aura', 'vehicle', 'treasure', 'food', 'clue', 'gate', 'desert', 'shrine'];
+function isA(c, word) {
+  if (c.fd) return forms(word).includes('creature') || forms(word).includes('permanent');
+  const w = forms(word);
+  if (w.includes('permanent')) return true;
+  if (w.includes('token')) return !!c.token;
+  const type = CARD_TYPES.find(t => w.includes(t.toLowerCase()));
+  if (type) return is(c, type);
+  return w.some(x => LAND_OR_OBJECT.includes(x)) ? subtypesOf(c).some(t => w.includes(t)) : hasTribe(c, word);
+}
+function counted(r, p, live) {
+  return live.filter(t => !isEmblem(t) && !(r.x && t.id === p.id) && (r.s === 'a' || t.field === p.field)
+    && (r.nm ? isCreature(t) && !t.fd && sameName(t, p) : isA(t, r.t))).length;
+}
 function effects() {
   if (FX) return FX;
   FX = new Map();
@@ -283,6 +298,16 @@ function effects() {
   for (const p of live) {
     if (p.fd) continue; // a face-down permanent has no abilities
     for (const r of rulesOf(p)) {
+      if (r.k === 'n') {
+        const n = counted(r, p, live);
+        let e = FX.get(p.id);
+        if (!e) FX.set(p.id, e = { kw: new Map(), dp: 0, dt: 0, lines: [], pt: [] });
+        const what = r.nm ? `other creature${n === 1 ? '' : 's'} named ${face(p).n}` : `${r.x ? 'other ' : ''}${cap(r.t)}${n === 1 ? '' : 's'}`;
+        const where = r.s === 'y' ? ' you control' : ' on the battlefield';
+        if (r.set) { e.set = n; (e.own ??= []).push(`P/T = ${n}: ${what}${where}`); }
+        else { e.dp += r.p * n; e.dt += r.h * n; (e.own ??= []).push(`${signed(r.p * n)}/${signed(r.h * n)}: ${n} ${what}${where}`); }
+        continue;
+      }
       if (r.k !== 'g' && r.k !== 'cg') continue;
       let mult = 1;
       if (r.k === 'cg') {
@@ -315,27 +340,29 @@ function effects() {
   return FX;
 }
 const fxOf = c => effects().get(c.id) || NO_FX;
-const currentPT = c => { const e = fxOf(c); return `${stat(baseP(c), c.counters + c.dp + e.dp)}/${stat(baseH(c), c.counters + c.dt + e.dt)}`; };
+const liveP = c => c.base?.p ?? (fxOf(c).set != null ? String(fxOf(c).set) : face(c).p);
+const liveH = c => c.base?.h ?? (fxOf(c).set != null ? String(fxOf(c).set) : face(c).h);
+const currentPT = c => { const e = fxOf(c); return `${stat(liveP(c), c.counters + c.dp + e.dp)}/${stat(liveH(c), c.counters + c.dt + e.dt)}`; };
 /* On the card face only: a * / * creature with bonuses reads +N/+N instead of *+N/*+N. */
 function badgePT(c) {
   const e = fxOf(c);
   const dp = c.counters + c.dp + e.dp, dt = c.counters + c.dt + e.dt;
   const star = v => v === '*';
-  if (star(baseP(c)) && star(baseH(c)) && (dp || dt)) return `${signed(dp)}/${signed(dt)}`;
+  if (star(liveP(c)) && star(liveH(c)) && (dp || dt)) return `${signed(dp)}/${signed(dt)}`;
   return currentPT(c);
 }
 // A Spacecraft that has become a creature always shows its P/T (its printed box is only for the creature side).
-const ptShown = c => ptChanged(c) || !!(fxOf(c).dp || fxOf(c).dt) || stationOn(c);
+const ptShown = c => ptChanged(c) || !!(fxOf(c).dp || fxOf(c).dt) || fxOf(c).set != null || stationOn(c);
 
 /* ---------- zero toughness ----------
    A creature with toughness 0 or less dies. Creatures whose printed toughness is not above 0 (0/0, or * ) are left alone:
    they enter with counters, which are handled by hand. */
-const toughness = c => num(baseH(c)) ? Number(baseH(c)) + c.counters + c.dt + fxOf(c).dt : null;
+const toughness = c => num(liveH(c)) ? Number(liveH(c)) + c.counters + c.dt + fxOf(c).dt : null;
 function stateBased() {
   const names = [];
   for (let pass = 0; pass < 12; pass++) {
     FX = null; LG = null;
-    const dead = Object.values(S.cards).filter(c => inPlay(c) && !isEmblem(c) && isCreature(c) && num(baseH(c)) && Number(baseH(c)) > 0 && toughness(c) <= 0);
+    const dead = Object.values(S.cards).filter(c => inPlay(c) && !isEmblem(c) && isCreature(c) && num(liveH(c)) && Number(liveH(c)) > 0 && toughness(c) <= 0);
     if (!dead.length) break;
     names.push(...dead.map(c => face(c).n));
     removeCards(dead.map(c => c.id), 'grave', 'Died, 0 toughness');
@@ -420,7 +447,9 @@ function normalize() {
     c.commander ??= false; c.onField ??= false; c.tax ??= 0;
     c.tcopy ??= c.token && !/\b(Token|Emblem)\b/.test(face(c).t || '');
     if (c.section === 'Battles') c.section = 'Other';
-    if (upgrading && c.section === 'Creatures' && c.token && is(c, 'Creature')) c.section = 'Tokens';
+    if (c.section === 'Tokens') c.section = naturalSection(c);   // the Tokens area is gone: tokens sort by card type
+    // A commander on the field sits with the other cards of its type, not in the command zone.
+    if (c.commander && c.onField && c.section === 'Commander') c.section = naturalSection(c);
     if (upgrading && c.section === 'Artifacts' && isEquipment(c)) c.section = 'Equipment';
     if (!c.group) continue;
     if (!groups.has(c.group)) groups.set(c.group, []);
@@ -436,12 +465,14 @@ function normalize() {
       return true;
     });
   }
-  // A devotion god moves between Creatures (or Tokens) and Enchantments as its devotion changes.
+  // A devotion god or Spacecraft moves when it starts or stops being a creature. Otherwise it stays where it was put (c.nat).
   for (const c of Object.values(S.cards)) {
-    const homes = godRule(c) ? ['Creatures', 'Tokens', 'Enchantments'] : stationRule(c) && face(c).p != null ? ['Creatures', 'Artifacts'] : null;
-    if (c.host || waiting(c) || !homes || !homes.includes(c.section)) continue;
+    const homes = godRule(c) ? ['Creatures', 'Enchantments'] : stationRule(c) && face(c).p != null ? ['Creatures', 'Artifacts'] : null;
+    if (c.host || waiting(c) || !homes) continue;
     const want = naturalSection(c);
-    if (c.section !== want) { c.section = want; c.order = S.nextId++; }
+    if (c.nat === want) continue;
+    c.nat = want;
+    if (homes.includes(c.section) && c.section !== want) { c.section = want; c.order = S.nextId++; }
   }
   for (const list of groups.values()) {
     if (list.length < 2) continue;
@@ -510,7 +541,7 @@ function copyCards(id, { amount, keepCounters, keepMods = false, p, h, asToken, 
       n.face = c.face; n.fd = !!c.fd; n.nonleg = !!nonleg;
       // A plain copy stays what the original is; a token copy is always a token and wears the T badge.
       n.token = asToken || c.token; n.tcopy = asToken || c.tcopy;
-      n.section = c.host || n.token !== c.token || c.section === 'Commander' ? naturalSection(n) : c.section;
+      n.section = c.host || c.section === 'Commander' ? naturalSection(n) : c.section;
       if (keepCounters) { n.counters = c.counters; n.generic = c.generic; n.custom = { ...c.custom }; }
       if (keepMods) { n.dp = c.dp; n.dt = c.dt; }   // not the until-end-of-turn boosts
       // A copy keeps the chosen type; a counter snapshot is taken again unless the counters were copied.
@@ -717,16 +748,20 @@ function exileWith(srcId, id) {
     if (why || S.cards[srcId]) toast(why ? `${name} exiled. ${why}` : `${name} exiled until ${from} leaves.`, 4000);
   });
 }
+/* Back to the command zone by hand. Used inside change(). */
+function commandInner(id) {
+  const c = S.cards[id];
+  removeCards([...kids(id).filter(isAura).map(k => k.id)], 'grave');
+  kids(id).forEach(k => { k.host = null; k.section = naturalSection(k); });
+  const held = c.holds;
+  sendHome(c);
+  returnHeld(held);
+}
 function toggleCommander(id) {
   change(() => {
     const c = S.cards[id];
-    if (c.onField) {
-      removeCards([...kids(id).filter(isAura).map(k => k.id)], 'grave');
-      kids(id).forEach(k => { k.host = null; k.section = naturalSection(k); });
-      const held = c.holds;
-      sendHome(c);
-      returnHeld(held);
-    } else c.onField = true;
+    if (!waiting(c)) commandInner(id);
+    else { c.onField = true; c.section = naturalSection(c); c.order = S.nextId++; }
   });
 }
 const bumpTax = (id, d) => change(() => { S.cards[id].tax = Math.max(0, S.cards[id].tax + d); });
@@ -758,25 +793,25 @@ function moveInner(ids, field, section, before) {
   const lead = S.cards[ids[0]];
   const sameField = lead.field === field;
   const wasAttached = !!lead.host;
-  // A commander that is already home stays in its zone.
-  if (lead.commander && sameField && lead.owner === field) return;
-  if (section === 'Commander') section = null;
+  const home = waiting(lead);
+  // Dropped on its owner's command zone: the commander goes back.
+  if (section === 'Commander') {
+    if (lead.commander && lead.owner === field) { if (!home) commandInner(lead.id); return; }
+    section = null;
+  }
   const leavesStack = members(lead.group).length > ids.length;
   if (sameField && !section && !wasAttached && !leavesStack) return;
-  // Same player: the section you drop on wins. Another player: sorted by card type.
-  let dest = sameField && section ? section : (wasAttached || !sameField ? naturalSection(lead) : lead.section);
-  // The Tokens area holds token creatures only, and they stay out of Creatures.
+  if (lead.commander) lead.onField = true; // dragging a commander out means it is in play
+  // The area you drop on wins. Without one (a player's name in the dock), the card is sorted by type.
   const natural = naturalSection(lead);
-  if (dest === 'Tokens' && natural !== 'Tokens' || dest === 'Creatures' && natural === 'Tokens' || natural === 'Emblems' || dest === 'Emblems') dest = natural;
-  if (lead.commander) {
-    lead.onField = true; // dragging a commander means it is in play
-    if (field === lead.owner) dest = 'Commander';
-  }
+  let dest = section || (wasAttached || !sameField || home ? natural : lead.section);
+  if (natural === 'Emblems' || dest === 'Emblems') dest = natural;
   const group = leavesStack ? newGroup() : lead.group;
   for (const id of ids) {
     const c = S.cards[id];
     c.host = null; c.section = dest; c.group = group;
     setField(id, field);
+    c.nat = naturalSection(c);
   }
   place(group, field, dest, section === dest ? before : null);
 }
@@ -1085,10 +1120,10 @@ function selMoveDialog() {
     fieldChoices(S.cards[ids[0]].field, i => { closeOverlay(); moveMany(ids, i, null, null); }));
 }
 /* The buttons for whatever is selected; `done` runs first (closes the right-click menu). */
-function selActions(done) {
+function selActions(done, after) {
   const l = selectedList(), perm = selPerm();
   const one = l.length === 1 ? l[0] : null;
-  const go = fn => () => { done(); fn(); };
+  const go = fn => () => { done(); fn(); after?.(); };
   const b = [];
   if (one) b.push(btn('Open', go(() => showCard(one.id))));
   if (perm.length) {
@@ -1105,6 +1140,7 @@ function selActions(done) {
   }
   if (one && !one.commander && !isEmblem(one)) b.push(btn('Attach to…', go(() => { attaching = one.id; exiling = null; render(); })));
   if (one?.host) b.push(btn('Detach', go(() => detach(one.id))));
+  if (one?.commander && !waiting(one)) b.push(btn('To command zone', go(() => toggleCommander(one.id))));
   if (one && !one.fd && !isEmblem(one)) b.push(btn('Add copy', go(() => copyDialog(one.id)), { class: 'add' }));
   return b;
 }
@@ -1114,7 +1150,7 @@ function drawSelbar() {
   document.body.classList.toggle('boxing', selecting && boxMode);
   document.body.classList.toggle('hasbar', selecting || sel.size > 0);
   $('#selectmode').setAttribute('aria-pressed', String(selecting));
-  bar.hidden = !(selecting || sel.size);
+  bar.hidden = !(selecting || sel.size && !handleSel);
   if (bar.hidden) return bar.replaceChildren();
   bar.replaceChildren(
     el('strong', {}, sel.size ? `${sel.size} selected` : 'Tap cards, or a section heading'),
@@ -1123,19 +1159,41 @@ function drawSelbar() {
     sel.size ? btn('Clear', clearSel) : null,
     selecting ? btn('Done', leaveSelect, { class: 'add' }) : null);
 }
-/* Right-click menu (mouse only): the same buttons, at the pointer. */
-let ctx = null, lastPointer = 'touch';
-function closeCtx() { ctx?.remove(); ctx = null; }
-function openCtx(x, y, id, tile = null) {
+/* Right-click menu, also opened by tapping a stack's handle: the same buttons, at the pointer.
+   A stack picked only to open its handle menu is let go again when the menu closes (handleSel). */
+let ctx = null, lastPointer = 'touch', handleSel = false;
+// No redraw here: this also runs on pointerdown, and replacing the card under the finger would lose the press.
+function dropHandleSel() {
+  if (!handleSel) return;
+  handleSel = false; sel = new Set();
+  document.querySelectorAll('#board .card.sel').forEach(n => n.classList.remove('sel'));
+}
+function closeCtx() { ctx?.remove(); ctx = null; dropHandleSel(); }
+function openCtx(x, y, id, tile = null, handle = false) {
   closeCtx();
-  if (!(tile || [id]).some(i => sel.has(i))) { sel = new Set(tile || [id]); render(); }
+  const ids = tile || [id];
+  if (!ids.some(i => sel.has(i))) { handleSel = handle && !selecting; sel = new Set(ids); render(); }
+  // Picking an action hides the menu first; the temporary selection lasts until the action has read it.
+  const hide = () => { ctx?.remove(); ctx = null; };
+  const buttons = selActions(hide, dropHandleSel);
+  if (handle && sel.size > 1) {
+    const top = ids.at(-1);
+    if (!S.cards[top].fd) buttons.push(btn('Add copy', () => { closeCtx(); copyDialog(top); }, { class: 'add' }));
+    buttons.push(btn('Open front card', () => { closeCtx(); showCard(top); }));
+  }
   const menu = el('div', { id: 'ctx', role: 'menu' },
-    el('div', { class: 'ctxhead' }, sel.size > 1 ? `${sel.size} selected` : face(S.cards[id]).n), ...selActions(closeCtx));
+    el('div', { class: 'ctxhead' }, sel.size > 1 ? `${sel.size} selected` : face(S.cards[id]).n), ...buttons);
   document.body.append(menu);
   const r = menu.getBoundingClientRect();
   menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
   menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
   ctx = menu;
+}
+function handleMenu(node) {
+  const ids = members(node.dataset.group).map(c => c.id);
+  if (!ids.length) return;
+  const r = node.getBoundingClientRect();
+  openCtx(r.left, r.bottom + 4, ids[0], ids, true);
 }
 /* Box select: a mouse drags on empty field space; touch does it in Select mode with Box on. */
 let box = null;
@@ -1304,10 +1362,11 @@ const ownerDot = c => c.owner !== c.field ? dot(c.owner, 'owner') : null;
 const tokenBadge = c => c.tcopy ? el('i', { class: 'tbadge', title: 'Token copy' }, 'T') : null;
 // A devotion god wears this only while it is a creature.
 const creatureBadge = c => (godRule(c) || stationRule(c)) && !waiting(c) && isCreature(c) ? el('i', { class: 'tbadge cbadge', title: godRule(c) ? 'Devotion met: this is a creature' : 'Enough charge counters: this is an artifact creature' }, 'C') : null;
+const commanderBadge = c => c.commander && !waiting(c) ? el('i', { class: 'cmdmark', title: 'Commander' }, '★') : null;
 const cardClass = c => (c.tapped ? ' tapped' : '') + (sel.has(c.id) ? ' sel' : '') + (c.phased ? ' phased' : '') + (loyaltyOf(c) !== null && loyaltyOf(c) <= 0 ? ' loy0' : '');
 function cardNode(c) {
   return el('div', { class: 'card' + cardClass(c), data: { id: c.id }, 'aria-label': face(c).n },
-    el('div', { class: 'turn' }, cardImage(c)), badges(c), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), legBadge(c), phaseTag(c));
+    el('div', { class: 'turn' }, cardImage(c)), badges(c), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), commanderBadge(c), legBadge(c), phaseTag(c));
 }
 /* A host card with everything attached to it fanned out behind, name strips showing. */
 function stackNode(root) {
@@ -1329,7 +1388,7 @@ function stackNode(root) {
 /* Matching tokens overlapped top to bottom, with a handle that drags them all. */
 function pileNode(list) {
   const pile = el('div', { class: 'stack pile', data: { unit: list[0].id } },
-    btn(`⠿ ×${list.length}`, null, { class: 'handle', data: { group: list[0].group }, 'aria-label': `Drag all ${list.length} ${face(list[0]).n}` }));
+    btn(`⠿ ×${list.length}`, null, { class: 'handle', data: { group: list[0].group }, 'aria-label': `${list.length} ${face(list[0]).n}: tap for actions, drag to move` }));
   pile.style.setProperty('--n', list.length - 1);
   list.forEach((c, i) => {
     const front = i === list.length - 1;
@@ -1342,27 +1401,21 @@ function pileNode(list) {
   });
   return pile;
 }
-/* The command zone: up to two commanders, shown large when there is only one. */
+/* The command zone: shown while no commander is chosen or one is waiting in it. A commander on the field sits with the other cards.
+   It is still built (hidden) when its commanders are out, so it can be a drop target while one is dragged. */
+const commandersOf = i => Object.values(S.cards).filter(c => c.commander && c.owner === i).sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }));
 function commandZone(i) {
-  const mine = Object.values(S.cards).filter(c => c.commander && c.owner === i).sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }));
-  // Normally two at most; any extra from older boards or undo still shows.
-  const slots = mine.map(c => {
-    if (c.field !== i) {
-      return el('div', { class: 'cmdslot' }, btn(`${face(c).n} is with ${S.fields[c.field].name}`, () => showCard(c.id), { class: 'cmdaway' }));
-    }
-    const slot = el('div', { class: 'cmdslot' + (c.onField ? '' : ' waiting') }, stackNode(c),
-      btn(c.onField ? 'On field' : 'Command', () => toggleCommander(c.id),
-        { class: 'cmdtoggle', 'aria-pressed': String(c.onField), 'aria-label': `${face(c).n}: ${c.onField ? 'on field' : 'in command zone'}. Switch` }));
-    if (!c.onField) {
-      slot.append(el('div', { class: 'tax' },
-        btn('−', () => bumpTax(c.id, -2), { 'aria-label': `Lower tax for ${face(c).n}` }),
-        el('output', {}, `Tax ${c.tax}`),
-        btn('+', () => bumpTax(c.id, 2), { 'aria-label': `Raise tax for ${face(c).n}` })));
-    }
-    return slot;
-  });
-  const size = mine.length > 1 ? 'two' : mine.length ? 'one' : 'none';
-  return el('section', { class: `sec cmd ${size}`, data: { section: 'Commander' } },
+  const mine = commandersOf(i);
+  const home = mine.filter(waiting);
+  const slots = home.map(c => el('div', { class: 'cmdslot waiting' }, stackNode(c),
+    btn('To field', () => toggleCommander(c.id), { class: 'cmdtoggle', 'aria-label': `Put ${face(c).n} on the field` }),
+    el('div', { class: 'tax' },
+      btn('−', () => bumpTax(c.id, -2), { 'aria-label': `Lower tax for ${face(c).n}` }),
+      el('output', {}, `Tax ${c.tax}`),
+      btn('+', () => bumpTax(c.id, 2), { 'aria-label': `Raise tax for ${face(c).n}` }))));
+  const hidden = mine.length && !home.length;
+  const size = home.length > 1 ? 'two' : home.length ? 'one' : 'none';
+  return el('section', { class: `sec cmd ${size}${hidden ? ' away' : ''}`, data: { section: 'Commander' } },
     el('h3', {}, 'Commander'),
     el('div', { class: 'cmdrow' }, ...slots,
       mine.length < MAX_COMMANDERS ? btn('+', () => openSearch(i, false, true), { class: 'cmdadd add', 'aria-label': 'Add a commander' }) : null));
@@ -1384,8 +1437,8 @@ function totals(field) {
   let power = 0, unknown = false;
   for (const c of list) {
     const extra = c.counters + c.dp + fxOf(c).dp;
-    if (!num(baseP(c))) unknown = true;
-    power += Math.max(0, (num(baseP(c)) ? Number(baseP(c)) : 0) + extra);
+    if (!num(liveP(c))) unknown = true;
+    power += Math.max(0, (num(liveP(c)) ? Number(liveP(c)) : 0) + extra);
   }
   return { count: list.length, power: `${power}${unknown ? '+?' : ''}` };
 }
@@ -1398,7 +1451,7 @@ function fieldNode(i, seat) {
     body.append(el('section', { class: total ? 'sec' : 'sec empty', data: { section: name } },
       el('h3', {}, name, total ? el('span', {}, String(total)) : null),
       el('div', { class: 'row' }, ...sectionNodes(i, name, list))));
-    if (name === 'Tokens') body.append(commandZone(i), el('div', { class: 'rowbreak' }));
+    if (name === 'Creatures') body.append(commandZone(i), el('div', { class: 'rowbreak' }));
   }
   if (!Object.values(S.cards).some(c => c.field === i)) body.append(el('p', { class: 'nocards' }, 'No cards yet'));
   const mon = el('input', { type: 'checkbox', 'aria-label': `${f.name} is the monarch` });
@@ -2002,7 +2055,8 @@ function showCard(id) {
     el('p', { class: 'where' }, `${S.fields[c.field].name}${host ? ` · attached to ${face(host).n}` : ''}`),
     (ptShown(c) || hasPT(c) || isCreature(c)) && !stationOff(c) ? el('p', { class: 'now' }, `Now ${currentPT(c)}`,
       c.counters ? el('small', {}, ` includes ${Math.abs(c.counters)} ${c.counters > 0 ? '+1/+1' : '-1/-1'} counter(s)`) : null,
-      fxOf(c).dp || fxOf(c).dt ? el('small', {}, ` includes ${signed(fxOf(c).dp)}/${signed(fxOf(c).dt)} from other cards`) : null) : null,
+      fxOf(c).pt.length ? el('small', {}, ` includes ${signed(fxOf(c).pt.reduce((n, x) => n + x.p, 0))}/${signed(fxOf(c).pt.reduce((n, x) => n + x.h, 0))} from other cards`) : null) : null,
+    ...(fxOf(c).own || []).map(t => el('p', { class: 'where' }, `Counted ${t}`)),
     godPanel(c),
     c.fd ? el('p', { class: 'where' }, 'Face down: a 2/2 with no name, colour, types or abilities. Turn it face up when it is revealed.') : null,
     c.phased ? el('p', { class: 'where' }, 'Phased out: treated as if it is not there.') : null,
@@ -2011,6 +2065,8 @@ function showCard(id) {
     legBox,
     c.owner !== c.field ? el('p', { class: 'where' }, dot(c.owner), `Owned by ${S.fields[c.owner].name}`) : null,
     c.commander ? el('p', { class: 'where' }, `Commander · ${idle ? 'in command zone' : 'on field'} · tax +${c.tax}`) : null,
+    c.commander && !idle ? btn('To command zone', redo(() => toggleCommander(id))) : null,
+    c.commander && commandersOf(c.owner).length < MAX_COMMANDERS ? btn('Add partner', () => openSearch(c.owner, false, true), { class: 'add' }) : null,
     counterRow,
     stationRow,
     typeRow,
@@ -2035,7 +2091,7 @@ function showCard(id) {
       ...attached.map(a => el('div', {}, btn(face(a).n, () => showCard(a.id), { class: 'link' }),
         btn('Detach', redo(() => detach(a.id)))))) : null,
     btn('Close', closeOverlay, { class: 'cancel' }));
-  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big' + cardClass(c), data: { id } }, cardImage(c, true), badges(c, true), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), legBadge(c), phaseTag(c)), panel));
+  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'big' + cardClass(c), data: { id } }, cardImage(c, true), badges(c, true), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), commanderBadge(c), legBadge(c), phaseTag(c)), panel));
 }
 
 /* One popup for counters and P/T, used for a single card ({ id }) or every creature on a field ({ field }). */
@@ -2215,8 +2271,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? 'Update from Scryfall to read Station (Spacecraft) levels, granted ward and chosen-type cards (Station levels, "this artifact" wording: new in version 16.2)' + (CardDB.schemaNow < 6 ? ', and to flag upkeep and end step cards.' : '.')
-      : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station and chosen-type cards, and emblem lists.') : null,
+      ? 'Update from Scryfall to read counting bonuses, Station (Spacecraft) levels, granted ward and chosen-type cards (Rat counting bonuses: new in version 16.3)' + (CardDB.schemaNow < 6 ? ', and to flag upkeep and end step cards.' : '.')
+      : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station, counting bonuses and chosen-type cards, and emblem lists.') : null,
     el('small', { class: 'hint' }, `App version ${VERSION}`));
   job.show();
 }
@@ -2254,7 +2310,11 @@ document.addEventListener('pointerup', e => {
   if (drag && e.pointerId === drag.pointer) { drag.x = e.clientX; drag.y = e.clientY; return endDrag(true); }
   if (press && press.handle) {
     if (selecting || e.ctrlKey || e.metaKey || e.shiftKey) { const ids = press.ids; cancelPress(); swallowClick = true; setTimeout(() => toggleSel(ids), 0); return; }
-    toast('Drag this handle to move the whole stack.');
+    const node = press.node;
+    cancelPress();
+    swallowClick = true;
+    if (attaching || exiling) toast('Pick a card, not the handle.');
+    else setTimeout(() => handleMenu(node), 0);
   } else if (press && !press.big) {
     const tile = press.tile;
     const id = tile ? tile[0] : press.id;
@@ -2281,6 +2341,8 @@ document.addEventListener('contextmenu', e => {
   if (e.target.closest('input')) return;
   e.preventDefault();
   if (lastPointer !== 'mouse') return;
+  const handle = e.target.closest('#board .handle');
+  if (handle) return handleMenu(handle);
   const card = e.target.closest('#board .card');
   if (card) openCtx(e.clientX, e.clientY, card.dataset.id, tileIds(card)); else closeCtx();
 });
@@ -2298,6 +2360,7 @@ function startDrag() {
     el('div', { class: 'drop' + (i === c.field ? ' own' : ''), data: { field: i } }, dot(i), S.fields[i].name)));
   document.body.append(ghost, dock);
   document.body.classList.add('dragging');
+  if (c.commander && !waiting(c)) document.querySelector(`#board .field[data-field="${c.owner}"] .sec.cmd`)?.classList.add('dropcmd');
   p.ids.forEach(id => document.querySelector(`#board .card[data-id="${id}"]`)?.classList.add('lifted'));
   drag = { big: p.big, tile: p.wholeTile, handle: p.handle, multi: p.ids.length > 1 && !p.handle, ids: p.ids, id: p.id, x: p.x, y: p.y, pointer: p.pointer, ghost, dock, target: null, moved: false, sx: p.x, sy: p.y };
   moveDrag();
@@ -2327,9 +2390,9 @@ function placesInSection(t) {
   const lead = S.cards[drag.id];
   if (!lead || t.kind !== 'move' || !t.section) return false;
   const natural = naturalSection(lead), sameField = lead.field === t.field;
-  let dest = sameField ? t.section : natural;
-  if (dest === 'Tokens' && natural !== 'Tokens' || dest === 'Creatures' && natural === 'Tokens' || natural === 'Emblems' || dest === 'Emblems') dest = natural;
-  return dest === t.section;
+  let dest = t.section;
+  if (natural === 'Emblems' || dest === 'Emblems') dest = natural;
+  return dest === t.section && dest !== 'Commander';
 }
 function findTarget() {
   const c = S.cards[drag.id];
@@ -2364,10 +2427,11 @@ function findTarget() {
       const i = Number(field.dataset.field);
       const sec = n.closest('.sec');
       let section = sec?.dataset.section ?? null;
-      if (section === 'Commander') section = null; // only the + button makes a commander
-      const label = i === c.field ? (section ? `Move to ${section}` : c.host ? 'Detach' : '') :
-        `Move to ${S.fields[i].name}`;
-      const ins = section ? insertion(sec) : null;
+      // Only the + button makes a commander; its own commanders can be dragged back to the zone.
+      if (section === 'Commander' && !(c.commander && c.owner === i)) section = null;
+      const label = section === 'Commander' ? (waiting(c) ? '' : 'To command zone') :
+        i === c.field ? (section ? `Move to ${section}` : c.host ? 'Detach' : '') : `Move to ${S.fields[i].name}`;
+      const ins = section && section !== 'Commander' ? insertion(sec) : null;
       return { kind: 'move', node: i === c.field && section ? sec : field, field: i, section, label, before: ins?.before ?? null, line: ins?.line ?? null };
     }
   }
@@ -2408,11 +2472,16 @@ function endDrag(drop) {
   cancelAnimationFrame(d.raf);
   d.ghost.remove(); d.dock.remove(); $('#insline')?.remove();
   document.body.classList.remove('dragging');
-  document.querySelectorAll('.over, .lifted').forEach(n => n.classList.remove('over', 'lifted'));
+  document.querySelectorAll('.over, .lifted, .dropcmd').forEach(n => n.classList.remove('over', 'lifted', 'dropcmd'));
   swallowClick = true;
   if (d.big) setTimeout(closeOverlay, 0);
   render();
   const t = d.target;
+  if (drop && d.handle && !d.moved) {
+    const node = document.querySelector(`#board .handle[data-group="${S.cards[d.id]?.group}"]`);
+    if (node) setTimeout(() => handleMenu(node), 0);
+    return;
+  }
   if (!drop || !d.moved || !t || !S.cards[d.id]) return;
   if (d.tile && t.kind === 'move' && (t.field !== S.cards[d.id].field || t.section && t.section !== S.cards[d.id].section)) tileDropDialog(d.ids, t);
   else if (t.kind === 'attach') attach(d.id, t.host);
@@ -2462,7 +2531,7 @@ CardDB.load().then(ok => {
   if (!CardDB.current) {
     let seen = false;
     try { seen = localStorage.getItem('battlefield-rules-hint') === String(VERSION); localStorage.setItem('battlefield-rules-hint', String(VERSION)); } catch {}
-    if (!seen) toast('New in this version: open Card data and update to read granted ward, Spacecraft and chosen-type cards.', 6000);
+    if (!seen) toast('New in this version: open Card data and update to read Rat Colony-style counting bonuses.', 6000);
   }
 });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

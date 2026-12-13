@@ -10,7 +10,7 @@ const CardDB = (() => {
   // 8 reads Station levels ("STATION N+") so each ability only counts at its own charge threshold.
   // 9 reads "this artifact" / "this creature" (current Oracle wording) as the card itself.
   // Older saved lists still work, without the newer parts.
-  const SCHEMA = 9;
+  const SCHEMA = 10;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
 
@@ -295,6 +295,17 @@ const CardDB = (() => {
           if (e) add({ fi, k: 'g', w: { s: 'h' }, ...e });
           continue;
         }
+        // A card's own bonus sized by a count: Rat Colony, Relentless Rats, Pack Rat.
+        const each = sentence.match(/^~ gets ([+-]\d+)\/([+-]\d+) for each (other )?([a-z][a-z-]*) (you control|on the battlefield)$/i);
+        if (each) {
+          add({ fi, k: 'n', p: Number(each[1]), h: Number(each[2]), t: each[4].toLowerCase(),
+            s: each[5].toLowerCase() === 'you control' ? 'y' : 'a', ...(each[3] ? { x: 1 } : {}) });
+          continue;
+        }
+        const named = sentence.match(/^~ gets ([+-]\d+)\/([+-]\d+) for each other creature (on the battlefield|you control) named ~$/i);
+        if (named) { add({ fi, k: 'n', p: Number(named[1]), h: Number(named[2]), nm: 1, x: 1, s: /you control/i.test(named[3]) ? 'y' : 'a' }); continue; }
+        const equal = sentence.match(/^~'s power and toughness are each equal to the number of ([a-z][a-z-]*) you control$/i);
+        if (equal) { add({ fi, k: 'n', set: 1, t: equal[1].toLowerCase(), s: 'y' }); continue; }
         const m = sentence.match(/^(.+?) (gets?|has|have) (.+)$/);
         if (!m || REJECT.test(m[1]) || REJECT.test(m[3]) || /^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(m[1])) continue;
         const e = effectOf(m[2], m[3]);
