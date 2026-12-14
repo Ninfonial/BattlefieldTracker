@@ -20,21 +20,24 @@
   <button type="button" id="bigger" aria-label="Bigger cards">A+</button>
   <button type="button" id="undo">↶ Undo</button>
   <button type="button" id="redo" disabled aria-label="Redo" title="Redo">↷</button>
-  <button type="button" id="endturn" class="add">End turn</button>
   <button type="button" id="triggers">Triggers</button>
   <button type="button" id="owners">Return to owners</button>
   <button type="button" id="log">Log</button>
+  <button type="button" id="find">Find</button>
   <button type="button" id="destroyAll" class="danger">Destroy all</button>
   <button type="button" id="exileAll" class="exilebtn">Exile all</button>
   <span class="spacer"></span>
+  <span id="turn">Turn 1</span>
   <button type="button" id="reset">Reset game</button>
   <button type="button" id="data">Card data</button>
   <button type="button" id="full" aria-label="Full screen">⛶</button>
 </nav>
 <div id="banner" hidden></div>
+<div id="findbar" hidden><input type="search" id="findinput" placeholder="Find: name, keyword or type" autocomplete="off" spellcheck="false" aria-label="Find on board"><span id="findcount"></span><button type="button" id="findclose" aria-label="Close find">✕</button></div>
 <main id="board"></main>
 <div id="selbar" hidden></div>
 <div id="overlay" hidden></div>
+<div id="alerts" hidden aria-live="polite"></div>
 <div id="toast" role="status"></div>
 <script src="cards.js"></script>
 <script src="app.js"></script>
