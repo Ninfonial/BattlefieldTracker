@@ -493,3 +493,23 @@ body.dragging .sec.cmd.away.dropcmd .cmdrow { display:none; }
 body.hasbar #alerts { bottom:112px; }
 body.dragging #alerts { display:none; }
 .panel .actions.leave { grid-template-columns:1fr 1fr; }
+
+/* v18.1: turn order, reminder chips, combat, notes */
+#dir { min-width:40px; padding:4px 8px; font-size:18px; font-weight:800; }
+#dir.reversed { background:var(--accent); color:#171204; }
+#phases { display:inline-flex; gap:4px; } #phases:empty { display:none; }
+.phasechip { background:#ff9d5c; color:#2a1000; border-color:#0009; font-weight:800; white-space:nowrap; padding:4px 8px; }
+.phasechip.done { background:#252a34; color:var(--dim); border-color:var(--line); }
+.phases h4 { margin:4px 0 0; color:var(--accent); }
+.phaserow { padding:6px 0; border-bottom:1px solid var(--line); } .phaserow p { margin:2px 0 0; font-size:13px; overflow-wrap:anywhere; }
+.phasehead { display:flex; align-items:center; gap:6px; } .phasehead .link { min-height:36px; font-weight:700; }
+.chip.atk { background:#e0384a; color:#fff; }
+.chip.note { background:#f4e6a1; color:#2a2100; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+.chip.back { background:#1e9bff; color:#fff; }
+.notebtn { background:#5d5326; }
+.noterow { display:flex; justify-content:space-between; align-items:center; gap:8px; } .noterow small { color:var(--dim); }
+.span { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--dim); } .span select { min-height:44px; max-width:75%; }
+.why.off li { color:var(--dim); }
+#keepdata { margin:0; font-size:13px; } #keepdata button { min-height:32px; margin-top:4px; }
+.logline { display:flex; gap:8px; width:100%; padding:0; text-align:left; background:transparent; border:0; border-radius:0; font-size:13px; }
+.dialog button.logline { min-height:36px; align-items:center; } .log li.old { opacity:.5; }

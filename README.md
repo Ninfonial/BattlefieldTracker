@@ -79,7 +79,7 @@ Each field has a **Commander** area. Switch a commander between the command zone
 - Open a pile to return cards to any field, move cards between graveyard and exile, or add counters.
 
 ### Oops?
-Tap **↶ Undo**. Almost everything can be undone, including mass destroy.
+Tap **↶ Undo**. Almost everything can be undone, including mass destroy, even after closing the app.
 
 ---
 
@@ -97,6 +97,29 @@ Tap **↶ Undo**. Almost everything can be undone, including mass destroy.
 - **Right-click** a card for a menu with the same actions.
 - **Esc** clears the selection.
 - **Press and drag a selected card** to move the whole selection.
+
+**Keyboard** (acts on the card under the mouse, or on the whole selection; off while typing or with a window open)
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| **Space** | End turn | **J** | Counters window |
+| **T** | Tap / untap | **+** / **-** | Add a +1/+1 / -1/-1 counter |
+| **X** | Make a token copy | **Ctrl+1 / Ctrl+3** | All counters up / down one |
+| **G** | To graveyard | **Ctrl+2** | Double all counters |
+| **E** | To exile | **Alt+1 / Alt+3** | Power up / down |
+| **R** | Remove | **Alt+2 / Alt+4** | Toughness up / down |
+| **Z** | Turn face down / up | **Ctrl+Z / Ctrl+Y** | Undo / Redo |
+
+---
+
+## Turns
+
+- **End turn** on the active player's field passes the turn. The arrow beside the turn counter reverses the turn order.
+- **UP / COM / END** chips appear only when a card has something for that player's upkeep, combat or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once.
+- **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
+- **Boosts** and **notes** can last until end of turn or until a player's next turn.
+- A card moved to another field can be set to go back **at end of turn**.
+- In the **Log**, tap a line to go back to that point.
 
 ---
 
@@ -120,7 +143,7 @@ Tap **↶ Undo**. Almost everything can be undone, including mass destroy.
 
 - Your game is **saved automatically** on the device.
 - Lowering the **Players** count keeps the hidden players' cards; raise it again to bring them back.
-- Automatic effects cover common wording ("Other/All … you control get +N/+M", keyword grants, equipment and aura bonuses). Targeted, conditional ("until", "as long as", "for each") and activated abilities are deliberately ignored. For those, adjust power/toughness or counters by hand.
+- Automatic effects cover common wording: "Other/All … you control get +N/+M", keyword grants, equipment and auras, "as long as" conditions the board can check, "for each" counting, and bonuses from the graveyard (Anger). Targeted and activated abilities are deliberately ignored. Anything ongoing that could not be read is listed under **Triggers → Check by hand**.
 - Counters on cards in a pile are lost if the card changes zone, as in the real rules.
 - **Reset game** clears the board, with a **Keep commanders** option.
 
@@ -130,7 +153,7 @@ Tap **↶ Undo**. Almost everything can be undone, including mass destroy.
 ## Under the hood
 
 - Vanilla JavaScript, no frameworks, no dependencies.
-- Card data comes from the [Scryfall](https://scryfall.com) bulk data and is stored on your device in IndexedDB. Card images are loaded from Scryfall as needed.
+- Card data comes from the [Scryfall](https://scryfall.com) bulk data and is stored on your device in IndexedDB. Card images are loaded from Scryfall as needed and kept for offline use once shown.
 - Rules text is parsed once at import into compact rules; effects are recomputed every time the board is drawn, so they can never go stale.
 
 ## Credits and legal

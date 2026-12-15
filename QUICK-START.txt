@@ -90,8 +90,12 @@ counter and graveyard. It tracks the battlefield only (no life or mana).
 ---------------
  - Your game saves automatically on the device.
  - "Reset game" clears the board (option to keep commanders).
- - Effects that say "until", "as long as" or "for each", and activated
-   abilities, are not automatic. Adjust P/T or counters by hand.
+ - Activated and targeted abilities are not automatic. Adjust P/T or
+   counters by hand. "Triggers" lists ongoing text the app could not read.
+ - UP / COM / END chips beside the turn counter show reminders for this
+   turn. Tap them, or ignore them and end the turn.
+ - Keyboard: Space = end turn, T = tap, G = graveyard, E = exile,
+   Ctrl+Z = undo. The full list is in the README.
  - Unofficial fan tool. Card data and images from Scryfall.
    Magic: The Gathering is property of Wizards of the Coast.
 

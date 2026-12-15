@@ -11,7 +11,8 @@ const CardDB = (() => {
   // 9 reads "this artifact" / "this creature" (current Oracle wording) as the card itself.
   // Older saved lists still work, without the newer parts.
   // 12 stores printed keywords and reads base power/toughness setters and dies / enters triggers.
-  const SCHEMA = 12;
+  // 13 reads conditions, counting, filters, graveyard bonuses, lost and quoted abilities, whose upkeep it is, and combat triggers.
+  const SCHEMA = 13;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
 
@@ -71,75 +72,247 @@ const CardDB = (() => {
 
 
   /* ---------- reading rules text: effects that give other cards abilities or power and toughness ----------
-     Only plain, predictable wording is understood. Anything else (targets, "until end of turn",
-     conditions, quoted abilities, "for each …") is ignored on purpose, so nothing is ever applied by guesswork. */
+     Only plain, predictable wording is understood. Anything else (targets, life totals, "until end of turn" …) is ignored
+     on purpose and listed under Check by hand, so nothing is ever applied by guesswork.
+     A grant (k:'g') is { w: who it reaches, p, h, kw, … } with these optional parts:
+       if: conditions that must all hold, ift: their text   per: p and h are multiplied by this count
+       sb: base P/T   la: loses all abilities   lk: keywords lost   q: quoted abilities   gy: works from the graveyard */
   const KEYWORDS = ['flying', 'first strike', 'double strike', 'deathtouch', 'haste', 'hexproof', 'indestructible', 'lifelink', 'menace',
     'reach', 'trample', 'vigilance', 'defender', 'flash', 'shroud', 'fear', 'intimidate', 'skulk', 'shadow', 'horsemanship', 'infect',
-    'wither', 'persist', 'undying', 'prowess', 'changeling'];
+    'wither', 'persist', 'undying', 'prowess', 'changeling', 'exalted', 'flanking', 'myriad', 'melee', 'battle cry', 'mentor', 'training',
+    'evolve', 'extort', 'dethrone', 'decayed', 'banding', 'riot', 'provoke', 'double team', 'daybound', 'nightbound'];
   const COLOR_WORDS = { white: 'W', blue: 'U', black: 'B', red: 'R', green: 'G' };
-  const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
-  const TYPE_NOUNS = { creature: 'Creature', artifact: 'Artifact', enchantment: 'Enchantment', land: 'Land', planeswalker: 'Planeswalker' };
+  const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, twenty: 20 };
+  const TYPE_NOUNS = { creature: 'Creature', artifact: 'Artifact', enchantment: 'Enchantment', land: 'Land', planeswalker: 'Planeswalker', battle: 'Battle' };
+  const CARD_NOUNS = { ...TYPE_NOUNS, instant: 'Instant', sorcery: 'Sorcery', kindred: 'Kindred' };
   const REJECT = /\b(until|as long as|if|unless|whenever|when|at the beginning|may|can't|cannot|for each|for every|where|during|target|choose|chosen|named|with|that|which|attacking|blocking|your turn|instead|rather|additional|number of|equal to)\b/i;
+  // A part of a sentence that cannot be read may be skipped (and listed under Check by hand), unless it changes when the rest applies.
+  const HEDGE = /\b(until|as long as|if|unless|when|whenever|where|during|instead|rather|target|chosen|except|for each)\b/i;
+  const TRIGGER = /^(When|Whenever|At|If|As|You|Each player|Target|Until|Then)\b/;
+
+  /* Subtypes seen on the cards being read. While it is empty (single cards), every capitalised word is taken as a type. */
+  let KNOWN = null;
+  const ODD = { mice: 'mouse', oxen: 'ox', geese: 'goose', children: 'child' };
+  const singulars = w => { w = w.toLowerCase(); return [w, ODD[w] || w, w.replace(/s$/, ''), w.replace(/es$/, ''), w.replace(/ves$/, 'f'), w.replace(/ves$/, 'fe'), w.replace(/ies$/, 'y'), w.replace(/men$/, 'man')]; };
+  const isSubtype = word => !KNOWN || singulars(word).some(x => KNOWN.has(x));
+  const numberOf = x => NUMBER_WORDS[x.toLowerCase()] ?? (/^\d+$/.test(x) ? Number(x) : null);
 
   function keywordList(text) {
     const names = text.toLowerCase().split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/).map(x => x.trim()).filter(Boolean);
     if (!names.length) return null;
-    for (const n of names) {
-      if (KEYWORDS.includes(n) || /^protection from (white|blue|black|red|green|artifacts|creatures|everything)$/.test(n) ||
-        /^[a-z]+walk$/.test(n) || /^ward \{\d+\}$/.test(n)) continue;
+    let from = null;   // "protection from red and from blue" is two abilities
+    for (let i = 0; i < names.length; i++) {
+      if (from && /^from /.test(names[i])) names[i] = `${from} ${names[i]}`;
+      const n = names[i];
+      from = /^(protection|hexproof) from /.exec(n)?.[1] || null;
+      if (KEYWORDS.includes(n) || from && /^\w+ from [a-z' -]{3,30}$/.test(n) && !/\b(chosen|that|this|its|the|your)\b/.test(n) ||
+        /^[a-z]+walk$/.test(n) || /^ward \{\d+\}$/.test(n) || /^(toxic|annihilator|afflict|bushido|rampage|afterlife|renown|frenzy|absorb) \d+$/.test(n)) continue;
       return null;
     }
     return names;
   }
 
+  /* "with power 4 or greater", "with flying", "with a +1/+1 counter on it", "with no abilities", "of the chosen color".
+     Puts what it understands on w and returns the text without it; null when a "with …" is not understood. */
+  const SIDE = "you control|your opponents control|an opponent controls|you don't control|on the battlefield";
+  function takeFilter(t, w) {
+    const of = t.match(/\s+of the chosen color\b/i);
+    if (of) { w.cc = 1; t = t.replace(of[0], ''); }
+    const m = t.match(new RegExp(`\\s+with\\s+(.+?)(?=\\s+(?:${SIDE})$|$)`, 'i'));
+    if (!m) return t;
+    const what = m[1].trim();
+    let x;
+    if ((x = what.match(/^(power|toughness) (\d+)(?: or (greater|less))?$/i)))
+      w.pt = [x[1].toLowerCase() === 'power' ? 'p' : 'h', !x[3] ? 'eq' : x[3].toLowerCase() === 'greater' ? 'ge' : 'le', Number(x[2])];
+    else if (/^no abilities$/i.test(what)) w.na = 1;
+    else if ((x = what.match(/^(?:(a|an|one|two|three|four|five) (?:or more )?)?(?:([+-]\d\/[+-]\d|[a-z]+) )?counters? on (?:it|them)$/i)) && (x[1] || x[2]))
+      w.ctr = [x[2] && !/^(a|an)$/i.test(x[2]) ? x[2].toLowerCase() : '', x[1] && !/^an?$/i.test(x[1]) ? numberOf(x[1]) : 1];
+    else { const kw = keywordList(what); if (!kw || kw.length > 1) return null; w.kf = kw[0]; }
+    return t.replace(m[0], '');
+  }
+  const ADJECTIVES = { tapped: ['p', 'tapped'], untapped: ['p', 'untapped'], legendary: ['l', 1], attacking: ['atk', 1], equipped: ['eq', 1], enchanted: ['en', 1],
+    modified: ['mod', 1], multicolored: ['mc', 2], monocolored: ['mc', 1], historic: ['hi', 1], snow: ['sn', 1], commander: ['cmd', 1], 'face-down': ['fd', 1] };
   /* "other white Elf creatures you control" → who it reaches. Null when any word is not understood. */
   function subjectOf(text) {
     let t = text.trim();
     const w = { s: 'a' };
-    let m = t.match(/\s+(you control|your opponents control|an opponent controls|you don't control)$/i);
-    if (m) { w.s = /^you control$/i.test(m[1]) ? 'y' : 'o'; t = t.slice(0, m.index); }
+    const side = () => {
+      const m = t.match(new RegExp(`\\s+(${SIDE})$`, 'i'));
+      if (m) { w.s = /^you control$/i.test(m[1]) ? 'y' : /battlefield$/i.test(m[1]) ? 'a' : 'o'; t = t.slice(0, m.index); }
+      return !!m;
+    };
+    t = takeFilter(t, w);
+    if (t === null) return null;
+    side();
     t = t.replace(/^(all|each|every)\s+/i, '');
-    if (/^other\s+/i.test(t)) { w.x = 1; t = t.replace(/^other\s+/i, ''); }
+    if (/^(other|another)\s+/i.test(t)) { w.x = 1; t = t.replace(/^(other|another)\s+/i, ''); }
+    // "that's a Wolf or a Werewolf", "that's attacking"
+    const thats = t.match(/\s+(?:you control )?that(?:'s| is| are) (.+)$/i);
+    if (thats) {
+      if (/\s+you control that/i.test(t)) w.s = 'y';
+      t = t.slice(0, thats.index);
+      const is = thats[1].replace(/\b(?:an?|either) /gi, '');
+      const adj = ADJECTIVES[is.toLowerCase()];
+      if (adj) w[adj[0]] = adj[1];
+      else { const any = listOf(is); if (!any) return null; w.any = any; }
+    }
+    if (/\s(?:and|or|and\/or)\s|,\s/i.test(t)) {
+      const any = listOf(t);
+      if (!any || w.any) return null;
+      w.any = any;
+      return w;
+    }
     const types = [], tribes = [], colors = [], not = [];
-    for (const word of t.split(/\s+/)) {
-      const lw = word.toLowerCase();
+    const words = t.split(/\s+/);
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i], lw = word.toLowerCase();
       if (!lw) continue;
-      const noun = lw.replace(/s$/, '');
+      const noun = lw.replace(/ies$/, 'y').replace(/s$/, '');
+      // "Commanders you control" is a noun, "commander creatures" an adjective.
       if (TYPE_NOUNS[noun]) types.push(TYPE_NOUNS[noun]);
       else if (noun === 'permanent') continue;
+      else if (ADJECTIVES[lw]) w[ADJECTIVES[lw][0]] = ADJECTIVES[lw][1];
+      else if (noun === 'commander') w.cmd = 1;
       else if (COLOR_WORDS[lw]) colors.push(COLOR_WORDS[lw]);
       else if (lw === 'colorless') colors.push('C');
       else if (noun === 'token') w.k = 1;
-      else if (lw === 'legendary') w.l = 1;
-      else if (lw === 'tapped' || lw === 'untapped') w.p = lw;
       else if (/^non(token|land|creature|artifact|legendary|enchantment)$/.test(lw)) not.push(lw.slice(3));
-      else if (/^[A-Z][A-Za-z'-]+$/.test(word)) tribes.push(word);
+      else if (COLOR_WORDS[lw.replace(/^non/, '')]) w.nc = COLOR_WORDS[lw.slice(3)];
+      else if (/^non-/.test(lw) && isSubtype(word.slice(4))) w.nb = word.slice(4);
+      else if (/^[A-Z][A-Za-z'-]+$/.test(word) && isSubtype(word)) tribes.push(word);
       else return null;
     }
     if (colors.length > 1) return null;
-    if (!types.length && !tribes.length && !/permanent/i.test(t)) return null;
+    if (!types.length && !tribes.length && !w.any && !w.cmd && !/permanent|token/i.test(t)) return null;
     if (types.length) w.t = [...new Set(types)];
     if (tribes.length) w.b = tribes;
     if (colors.length) w.c = colors[0];
     if (not.length) w.n = not;
     return w;
   }
-
-  /* What the sentence hands out: { kw, p, h } or null. */
-  function effectOf(verb, rest) {
-    rest = rest.replace(/\.$/, '').trim();
-    const out = {};
-    if (/^gets?$/.test(verb)) {
-      const m = rest.match(/^([+-]\d+)\/([+-]\d+)(?:\s+and\s+(?:have|has)\s+(.+))?$/);
-      if (!m) return null;
-      out.p = Number(m[1]); out.h = Number(m[2]);
-      if (m[3]) { const kw = keywordList(m[3]); if (!kw) return null; out.kw = kw; }
-    } else {
-      const kw = keywordList(rest);
-      if (!kw) return null;
-      out.kw = kw;
+  /* "Wolf or Werewolf", "artifact and/or enchantment": any of plain types or subtypes. */
+  function listOf(text) {
+    const items = text.split(/\s*,\s*(?:and\/or|and|or)\s+|\s*,\s*|\s+(?:and\/or|and|or)\s+/i).map(x => x.replace(/^(?:an?|other)\s+/i, '').trim()).filter(Boolean);
+    const out = [];
+    for (const item of items) {
+      const words = item.split(/\s+/), one = {};
+      for (const word of words) {
+        const noun = word.toLowerCase().replace(/s$/, '');
+        if (TYPE_NOUNS[noun]) (one.t ??= []).push(TYPE_NOUNS[noun]);
+        else if (/^[A-Z][A-Za-z'-]+$/.test(word) && isSubtype(word)) (one.b ??= []).push(word);
+        else return null;
+      }
+      out.push(one);
     }
-    return out;
+    return out.length ? out : null;
+  }
+
+  /* What "for each …" / "the number of …" counts. Null when it is not something the board shows. */
+  function countOf(text) {
+    const t = text.trim();
+    let m;
+    if (/^of its colors$/i.test(t)) return { col: 1 };
+    if (/^basic land types? among lands you control$/i.test(t)) return { dom: 1 };
+    const GRAVES = "(your graveyard|all graveyards|your opponents' graveyards)";
+    if ((m = t.match(new RegExp(`^card types? among cards in ${GRAVES}$`, 'i')))) return { gy: /^your g/i.test(m[1]) ? 'y' : /^all/i.test(m[1]) ? 'a' : 'o', types: 1 };
+    if ((m = t.match(new RegExp(`^(?:(.+) )?cards? in ${GRAVES}$`, 'i')))) {
+      const ty = m[1] ? m[1].split(/\s*,\s*(?:and\/or|and|or)\s+|\s*,\s*|\s+(?:and\/or|and|or)\s+/i).map(x => CARD_NOUNS[x.toLowerCase()]) : [];
+      if (ty.some(x => !x)) return null;
+      return { gy: /^your g/i.test(m[2]) ? 'y' : /^all/i.test(m[2]) ? 'a' : 'o', ...(ty.length ? { ty } : {}) };
+    }
+    if ((m = t.match(/^([+-]\d\/[+-]\d|[a-z]+) counters? on (~|it)$/i))) return { ctr: m[1].toLowerCase(), of: m[2] === '~' ? 's' : 't' };
+    if ((m = t.match(/^(Auras?|Equipment)(?: (?:and|and\/or) (Auras?|Equipment))? attached to (~|it)$/i)))
+      return { at: [m[1], m[2]].filter(Boolean).map(x => x.replace(/^Auras$/i, 'Aura')), of: m[3] === '~' ? 's' : 't' };
+    if (!new RegExp(`\\s(?:${SIDE})(?:\\s+with .+)?$`, 'i').test(t) || HEDGE.test(t)) return null;
+    const w = subjectOf(t);
+    return w && { w };
+  }
+
+  /* "As long as …": conditions the board can check. Each is { k, … }; null when any part is not understood. */
+  function condsOf(text) {
+    const t = text.trim();
+    const one = condOf(t);
+    if (one) return [one];
+    const parts = t.split(/\s+and\s+/);
+    if (parts.length < 2) return null;
+    const out = parts.map(condOf);
+    return out.every(Boolean) ? out : null;
+  }
+  function condOf(t) {
+    let m;
+    if (/^(?:~|this card) is in your graveyard$/i.test(t)) return { k: 'gy' };
+    if (/^it's your turn$/i.test(t)) return { k: 'turn' };
+    if (/^it's not your turn$/i.test(t)) return { k: 'turn', no: 1 };
+    if (/^you're the monarch$/i.test(t)) return { k: 'mon' };
+    if ((m = t.match(/^(~|it|equipped creature|enchanted creature)(?:'s| is) (tapped|untapped|attacking|equipped|enchanted|modified)$/i)))
+      return { k: 'is', of: /creature$/i.test(m[1]) ? 'h' : 's', a: ADJECTIVES[m[2].toLowerCase()] };
+    if ((m = t.match(/^(equipped|enchanted) (?:creature|permanent|artifact) is (?:an? )?(.+)$/i))) {
+      const w = subjectOf(/creature|artifact|permanent/i.test(m[2]) || !/^[a-z]/.test(m[2]) ? m[2] : `${m[2]} creature`);
+      return w && { k: 'host', w };
+    }
+    if (/^you control (?:your|a) commander$/i.test(t)) return { k: 'num', c: { w: { s: 'y', cmd: 1 } }, n: 1 };
+    if ((m = t.match(/^(?:~|it) has (?:an?|(\w+) or more) ([+-]\d\/[+-]\d|[a-z]+) counters? on it$/i))
+      || (m = t.match(/^there (?:are|is) (?:an?|(\w+) or more) ([+-]\d\/[+-]\d|[a-z]+) counters? on ~$/i))) {
+      const n = m[1] ? numberOf(m[1]) : 1;
+      return n ? { k: 'ctr', c: m[2].toLowerCase(), n } : null;
+    }
+    if ((m = t.match(/^there are (\w+) or more (.+)$/i))) {
+      const n = numberOf(m[1]), c = countOf(m[2]);
+      return n && c?.gy ? { k: 'num', c, n } : null;
+    }
+    if ((m = t.match(/^(you control|an opponent controls) (no |exactly one |an? |another |(?:(\w+) or more )(?:other )?)(.+)$/i))) {
+      const other = /another|other\s*$/i.test(m[2]) || /^other /i.test(m[4]);
+      const n = /^no /i.test(m[2]) ? 0 : m[3] ? numberOf(m[3]) : 1;
+      if (n === null || /^exactly/i.test(m[2]) || HEDGE.test(m[4])) return null;
+      const w = subjectOf(`${m[4].replace(/^other /i, '')} ${m[1].toLowerCase() === 'you control' ? 'you control' : 'an opponent controls'}`);
+      if (!w) return null;
+      if (other) w.x = 1;
+      return { k: 'num', c: { w }, n, ...(n === 0 ? { max: 0 } : {}) };
+    }
+    return null;
+  }
+
+  /* Who a sentence is about. `it` is what "it" stands for in "As long as …, it has …". */
+  function whoOf(text, it = null) {
+    const t = text.trim();
+    if (t === '~') return { s: 's' };
+    if (/^it$/i.test(t)) return it;
+    const m = t.match(/^(?:equipped|enchanted) (creature|permanent|artifact|land|planeswalker)$/i);
+    if (m) return m[1].toLowerCase() === 'creature' ? { s: 'h' } : { s: 'h', y: 1 };
+    return subjectOf(t);
+  }
+  /* What the sentence hands out, from its verb on: "gets +1/+1 for each Forest you control and has trample".
+     Quoted abilities arrive as §0, §1 … (see `quotes`). { …parts, missed } or null; missed: some part was not understood. */
+  const VERB = "gets?|has|have|gains?|loses?|can't|can|is|are|attacks?|blocks?|doesn't|don't|must|becomes?|assigns?|enters?|untaps?|deals?|costs?";
+  function effectOf(text, quotes = []) {
+    let t = text.replace(/\.$/, '').trim().replace(/^also\s+/i, '');
+    const out = {};
+    let per = null, missed = false;
+    // "+X/+X, where X is the number of …"
+    const x = t.match(/^(.*),? where X is the number of (.+)$/i);
+    if (x) { per = countOf(x[2]); if (!per) return null; t = x[1].replace(/,$/, ''); if (!/[+-]X/.test(t)) return null; }
+    for (const part of t.split(new RegExp(`\\s*,\\s*and\\s+(?=(?:it\\s+)?(?:${VERB})\\b)|\\s*,\\s*(?=(?:it\\s+)?(?:${VERB})\\b)|\\s+and\\s+(?=(?:it\\s+)?(?:${VERB})\\b)`, 'i'))) {
+      const c = part.trim().replace(/^it\s+/i, '').replace(/^also\s+/i, '');
+      let m;
+      if ((m = c.match(/^gets? ([+-])(\d+|X)\/([+-])(\d+|X)(?: for each (.+))?$/i))) {
+        if ('p' in out) return null;
+        const val = (sign, v) => (v === 'X' ? 1 : Number(v)) * (sign === '-' ? -1 : 1) || 0;
+        if ((m[2] === 'X' || m[4] === 'X') !== !!x) return null;
+        if (x && [m[2], m[4]].some(v => v !== 'X' && v !== '0')) return null;
+        if (m[5]) { if (per) return null; per = countOf(m[5]); if (!per) return null; }
+        out.p = val(m[1], m[2]); out.h = val(m[3], m[4]);
+      } else if ((m = c.match(/^(?:has|have) base power and toughness (\d+)\/(\d+)$/i))) out.sb = [Number(m[1]), Number(m[2])];
+      else if (/^loses? all (?:other )?abilities$/i.test(c)) out.la = 1;
+      else if ((m = c.match(/^loses? (.+)$/i)) && keywordList(m[1])) out.lk = [...(out.lk || []), ...keywordList(m[1])];
+      else if ((m = c.match(/^can't have or gain (.+)$/i)) && out.lk && keywordList(m[1])) continue;
+      else if ((m = c.match(/^(?:has|have|gains?) (.+)$/i))) {
+        const said = m[1].replace(/,?\s*(?:and )?§(\d+)/g, (_, i) => { (out.q ??= []).push(quotes[i]); return ''; }).trim();
+        if (said) { const kw = keywordList(said); if (!kw) { if (HEDGE.test(said)) return null; missed = true; } else out.kw = [...(out.kw || []), ...kw]; }
+      } else if (HEDGE.test(c) || /§/.test(c)) return null;
+      else missed = true;
+    }
+    if (per) { if (!('p' in out)) return null; out.per = per; }
+    return Object.keys(out).length ? { ...out, ...(missed ? { missed: 1 } : {}) } : null;
   }
 
   /* Station (Spacecraft). Scryfall prints the card as
@@ -171,7 +344,7 @@ const CardDB = (() => {
   }
   const up = w => w ? w[0].toUpperCase() + w.slice(1) : w;
 
-  const SELF_WORDS = /\b(?:this) (?:artifact|creature|permanent|enchantment|equipment|land|planeswalker|battle|aura|saga|vehicle|spacecraft|siege|class|case|room|background|attraction|fortification|contraption|mount)\b/gi;
+  const SELF_WORDS = /\b(?:this) (?:card|artifact|creature|permanent|enchantment|equipment|land|planeswalker|battle|aura|saga|vehicle|spacecraft|siege|class|case|room|background|attraction|fortification|contraption|mount)\b/gi;
   /* An ongoing ability that produced no rule is kept (k:'x') for the "Check by hand" list. Only full sentences count
      (keyword lines have no full stop), and not one-off "When …" / "As ~ enters" abilities or activated abilities. */
   function byHand(line) {
@@ -188,17 +361,21 @@ const CardDB = (() => {
     if (t === '~') return { self: 1 };
     if (/^(equipped|enchanted) (creature|permanent)$/i.test(t)) return { w: { s: 'h' } };
     let q = 0, other = false;
-    const extra = t.match(/\s+with\s+.+?(?=\s+(?:you control|your opponents control|an opponent controls|you don't control)$|$)/i);
-    if (extra) { q = 1; t = t.replace(extra[0], ''); }
+    const strip = x => x.replace(/^(?:one or more other|one or more|another|an|a)\s+/i, '');
     if (/^(another|one or more other)\b/i.test(t)) other = true;
-    t = t.replace(/^(?:one or more other|one or more|another|an|a)\s+/i, '');
-    const w = subjectOf(t);
+    let w = subjectOf(strip(t));
+    if (!w) {
+      // A "with …" that cannot be checked: say so in the alert.
+      const extra = t.match(/\s+with\s+.+?(?=\s+(?:you control|your opponents control|an opponent controls|you don't control)$|$)/i);
+      if (extra) { q = 1; t = t.replace(extra[0], ''); w = subjectOf(strip(t)); }
+    }
     if (!w) return null;
     if (other) w.x = 1;
     return { w, q };
   }
+  const unword = line => line.replace(/^[A-Z][^—."]{0,30} — /, '');   // ability words: "Landfall — Whenever …"
   function eventsOf(line) {
-    const s = line.replace(/^[A-Z][^—."]{0,30} — /, '');
+    const s = unword(line);
     const m = s.match(/^(?:When|Whenever) ([^,]+),/i);
     if (!m) return null;
     let clause = m[1], side = null;
@@ -211,7 +388,8 @@ const CardDB = (() => {
     if (/\benters?\b/i.test(rest)) events.push('e');
     if (/\bdies?\b/i.test(rest) || GY.test(rest)) events.push('d');
     const full = !rest.replace(new RegExp(GY.source, 'gi'), '').replace(/\b(?:enters?(?: the battlefield)?|dies?|or)\b/gi, '').trim();
-    const parts = subject.split(/\s+or\s+/i).map(watched);
+    // "power 4 or greater" is not a second subject.
+    const parts = subject.split(/\s+or\s+(?!greater\b|less\b|more\b)/i).map(watched);
     if (parts.some(p => !p)) return null;
     // "a creature or artifact you control": the controller named last goes for all of them.
     const last = parts.at(-1).w;
@@ -223,6 +401,97 @@ const CardDB = (() => {
     const rule = { ...(parts.some(p => p.self) ? { self: 1 } : {}), ...(ws.length ? { ws } : {}), ...(parts.some(p => p.q) ? { q: 1 } : {}) };
     return { full, rules: events.map(e => ({ k: 'ev', e, ...rule })) };
   }
+  /* Whose turn a reminder is for (o): 'y' the card's controller, 'f' whoever's field it is on, 'o' the opponents of its controller,
+     'a' every turn (also when the wording is unclear). */
+  function phaseTurn(text, quoted) {
+    if (/\bopponents?'|\beach other player's/i.test(text)) return 'o';
+    if (/\b(?:your|on your turn)\b/i.test(text)) return quoted ? 'f' : 'y';
+    return 'a';
+  }
+  /* "Whenever … attacks" and "… deals combat damage". g: 'a' attacking, 'd' combat damage. */
+  function combatOf(line) {
+    const m = unword(line).match(/^(?:When|Whenever) ([^,]+),/i);
+    if (!m) return [];
+    const c = m[1], out = [];
+    const read = (g, re) => {
+      const hit = c.match(re);
+      if (!hit) return;
+      const who = hit[1].trim(), tail = hit[2] || '';
+      let o = 'a', h = 0;
+      if (/^~/.test(who)) o = 'f';
+      else if (/^(equipped|enchanted) creature/i.test(who)) { o = 'f'; h = 1; }
+      else if (/^you$/i.test(who) || /\byou control\b/i.test(who)) o = 'y';
+      else if (/\bopponents?\b|you don't control/i.test(who)) o = 'o';
+      if (/^\s*(?:to )?(?:you\b|a planeswalker you control)/i.test(tail)) o = 'o';
+      out.push({ k: 'at', g, o, ...(h ? { h } : {}), ...(/^~/.test(who) ? { self: 1 } : {}) });
+    };
+    read('a', /^(.+?) (?:enters(?: the battlefield)? or |blocks or |dies or |deals combat damage (?:to a player )?or )?(?:attacks?|becomes blocked)\b(.*)$/i);
+    read('d', /^(.+?) (?:attacks or |enters or )?deals? combat damage\b(.*)$/i);
+    return out;
+  }
+  /* A combat trigger the app can carry out itself: a plain "until end of turn" boost for a fixed group, nothing to choose. */
+  function applyOf(line) {
+    const s = unword(line).replace(/\.$/, '');
+    if (/\.\s/.test(s) || /["§]/.test(s)) return null;
+    const m = s.match(/^(?:At the beginning of (?:each )?combat(?: on your turn)?|Whenever [^,]+), (.+)$/i);
+    if (!m || TRIGGER.test(up(m[1])) && !/^until end of turn, /i.test(m[1])) return null;
+    const b = m[1].match(/^until end of turn, (.+?) ((?:gets?|gains?|loses?) .+)$/i) || m[1].match(/^(.+?) ((?:gets?|gains?|loses?) .+) until end of turn$/i);
+    if (!b) return null;
+    const self = /^(?:When|Whenever) ~ /.test(s) || /^At /.test(s) ? { s: 's' } : null;
+    const w = whoOf(b[1], self), e = w && effectOf(b[2]);
+    if (!e || e.missed || e.per || e.sb || e.la || e.q) return null;
+    return { w, ...e };
+  }
+  /* One sentence of an ongoing ability. True when all of it was understood. */
+  function readSentence(sentence, quotes, add) {
+    let s = sentence, conds = null, ift = null, it = null;
+    const m0 = s.match(/^As long as ([^,]+), (.+)$/i), m1 = s.match(/^(.+?) as long as ([^,]+)$/i), m2 = s.match(/^During your turn, (.+)$/i);
+    if (m0 || m1 || m2) {
+      ift = m0 ? m0[1] : m1 ? m1[2] : "it's your turn";
+      s = m0 ? m0[2] : m1 ? m1[1] : m2[1];
+      conds = condsOf(ift);
+      if (!conds) return false;
+      it = /^(equipped|enchanted) (creature|permanent|artifact)/i.test(ift) ? { s: 'h', y: 1 } : { s: 's' };
+    }
+    if (!conds && TRIGGER.test(s)) return false;
+    const gy = !!conds?.some(c => c.k === 'gy');
+    conds = conds?.filter(c => c.k !== 'gy') || [];
+    const extra = { ...(conds.length ? { if: conds } : {}), ...(conds.length ? { ift } : {}), ...(gy ? { gy: 1 } : {}) };
+    // A card's own size, counted: Tarmogoyf, Lord of Extinction, Pack Rat.
+    let m = s.match(/^~'s power and toughness are each equal to the number of ([a-z][a-z-]*) you control$/i);
+    if (m && !conds.length) { add({ k: 'n', set: 1, t: m[1].toLowerCase(), s: 'y' }); return true; }
+    m = s.match(/^~'s (power and toughness are each|power is|toughness is) equal to the number of (.+?)(?: plus (\w+))?(?: and its toughness is equal to that number(?: plus (\w+))?)?$/i);
+    if (m && !conds.length) {
+      const c = countOf(m[2]), plus = m[3] ? numberOf(m[3]) : 0, more = m[4] ? numberOf(m[4]) : 0;
+      if (!c || plus === null || more === null) return false;
+      const both = /^power and/i.test(m[1]), tough = / and its toughness is equal/i.test(s);
+      add({ k: 'n', set: 1, c, ...(/^power/i.test(m[1]) ? { sp: plus } : {}), ...(both || /^tough/i.test(m[1]) ? { sh: plus } : tough ? { sh: more } : {}) });
+      return true;
+    }
+    // A card's own bonus sized by a count: Rat Colony, Relentless Rats.
+    m = s.match(/^~ gets ([+-]\d+)\/([+-]\d+) for each (other )?([a-z][a-z-]*) (you control|on the battlefield)$/i);
+    if (m && !conds.length && (TYPE_NOUNS[m[4].toLowerCase()] || /^[A-Z]/.test(m[4]) || /^(permanent|token|creature)$/i.test(m[4]))) {
+      add({ k: 'n', p: Number(m[1]), h: Number(m[2]), t: m[4].toLowerCase(), s: m[5].toLowerCase() === 'you control' ? 'y' : 'a', ...(m[3] ? { x: 1 } : {}) });
+      return true;
+    }
+    m = s.match(/^~ gets ([+-]\d+)\/([+-]\d+) for each other creature (on the battlefield|you control) named ~$/i);
+    if (m && !conds.length) { add({ k: 'n', p: Number(m[1]), h: Number(m[2]), nm: 1, x: 1, s: /you control/i.test(m[3]) ? 'y' : 'a' }); return true; }
+    // "Enchanted creature is a blue Frog with base power and toughness 1/1 and loses all abilities": the size and the loss count, the rest is by hand.
+    m = s.match(/^(equipped|enchanted) (?:creature|permanent) (?:(loses all (?:other )?abilities) and )?(?:is|becomes) (?:an? )?(.+?) with base power and toughness (\d+)\/(\d+)(.*)$/i);
+    if (m && !HEDGE.test(m[3] + m[6])) {
+      const has = m[6].match(/\bhas ([a-z ]+?)(?=,|$| and it)/i), kw = has && keywordList(has[1]);
+      add({ k: 'g', w: { s: 'h' }, sb: [Number(m[4]), Number(m[5])], ...(m[2] || /loses all (?:other )?(?:card types, creature types, and )?abilities/i.test(m[6]) ? { la: 1 } : {}), ...(kw ? { kw } : {}), ...extra });
+      return false;
+    }
+    m = s.match(/^(.+?) (?:also )?((?:gets?|has|have|loses?) .+)$/i);
+    if (!m || !conds.length && TRIGGER.test(m[1])) return false;
+    const e = effectOf(m[2], quotes);
+    const w = e && whoOf(m[1], it);
+    if (!w) return false;
+    const { missed, ...parts } = e;
+    add({ k: 'g', w, ...parts, ...extra });
+    return !missed;
+  }
   function parseStatics(text, name, fi) {
     if (!text) return [];
     const rules = [];
@@ -231,6 +500,13 @@ const CardDB = (() => {
     // Current Oracle wording says "this artifact" / "this creature" instead of the card's name. Quoted text keeps it (it may mean another permanent).
     text = text.split('"').map((seg, i) => i % 2 ? seg : seg.replace(SELF_WORDS, '~')).join('"');
     if (short) text = text.replace(new RegExp(`\\b${short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), '~');
+    // Legends are often called by the first part of their name: "When Sharuum enters", "Whenever Rosie attacks".
+    const words = name.split(/[ ,]+/);
+    for (let n = words.length - 1; n > 0; n--) {
+      const first = words.slice(0, n).join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (/^(The|A|An|Of)$/.test(first) || first.length < 3) continue;
+      text = text.replace(new RegExp(`(^|\\n|— |\\. |, |\\b(?:When|Whenever|[Aa]s long as|and|or) )${first}(?='s power|'s toughness| (?:enters?|attacks?|dies|deals|gets|has|is|and|or|becomes|leaves|blocks)\\b)`, 'g'), '$1~');
+    }
     const st = stationOf(text);
     if (st !== null) rules.push({ fi, k: 'st', n: st });
     let pickedType = false, level = 0;
@@ -259,15 +535,23 @@ const CardDB = (() => {
         ev.rules.forEach(r => add({ fi, ...r }));
         open.covered = ev.full; open.missed = !ev.full;
       }
+      const said = line.split('~').join(name), apply = applyOf(line);
+      const combat = combatOf(line);
+      if (combat.length) {
+        combat.forEach(r => add({ fi, ...r, t: said, ...(apply ? { ap: apply } : {}) }));
+        open.covered = true;
+      }
+      // Counters it enters with are added by hand afterwards, so its power is not known when it enters.
+      if (/^~ enters (?:the battlefield )?(?:tapped )?with .*\bcounters?\b/i.test(line)) add({ fi, k: 'ec' });
       if (/^([^."]*,\s*)?indestructible(\s*,[^."]*)?$/i.test(line) || /^~ (has|is) indestructible\.$/i.test(line)) {
         add({ fi, k: 'ind' });
         continue;
       }
       // Upkeep and end step triggers, for reminders. "The next end step" is a one-off delayed trigger, so it is skipped.
-      const when = new Set([...line.matchAll(/\bat the beginning of (?!the next\b)[^,.]*?\b(upkeep|end step|combat)s?\b/gi)]
-        .map(m => ({ upkeep: 'upkeep', combat: 'combat' })[m[1].toLowerCase()] || 'end'));
-      if (/^(cumulative upkeep|echo|vanishing|fading)\b/i.test(line)) when.add('upkeep');
-      if (when.size) add({ fi, k: 'tr', t: [...when] });
+      const when = new Map([...line.matchAll(/\bat the beginning of (?!the next\b)([^,.]*?\b(upkeep|end step|combat)s?\b[^,.]*)/gi)]
+        .map(m => [({ upkeep: 'upkeep', combat: 'combat' })[m[2].toLowerCase()] || 'end', phaseTurn(m[1], line.slice(0, m.index).split('"').length % 2 === 0)]));
+      if (/^(cumulative upkeep|echo|vanishing|fading)\b/i.test(line)) when.set('upkeep', 'y');
+      if (when.size) add({ fi, k: 'tr', t: [...when.keys()], o: [...when.values()], tx: said, ...(apply && when.has('combat') ? { ap: apply } : {}) });
       // "Create a token that's a copy of equipped creature" (Helm of the Host), of "this creature" granted by an Aura (Splinter Twin),
       // or of a chosen creature (Kiki-Jiki). t: 'host' copies the attached creature; 'pick' lets the player choose.
       const cp = line.match(/\bcreate (?:a|one) (?:\w+ )?token that's a copy of ([^,.;"]+)/i);
@@ -336,8 +620,8 @@ const CardDB = (() => {
           const per = fl[5].match(/^([+-]\d+)\/([+-]\d+) for each ([a-z]+) counter on ~$/i);
           if (per) { add({ fi, k: 'cg', w, p: Number(per[1]), h: Number(per[2]), cn: up(per[3].toLowerCase()) }); continue; }
           if (REJECT.test(fl[5])) continue;
-          const e = effectOf(/^gets?$/i.test(fl[4]) ? 'gets' : 'has', fl[5]);
-          if (e) add({ fi, k: 'cg', w, ...e });
+          const e = effectOf(`${fl[4]} ${fl[5]}`);
+          if (e && !e.missed && !e.per) add({ fi, k: 'cg', w, ...e });
         }
         continue;
       }
@@ -347,62 +631,36 @@ const CardDB = (() => {
       if (wd) {
         const who = wd[1].trim();
         if (!REJECT.test(who) && !/^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(who)) {
-          const w = /^(Equipped|Enchanted) creature$/i.test(who) ? { s: 'h' } : subjectOf(who);
+          const w = whoOf(who);
           const cost = wd[4].replace(/^ward\s*[—-]?\s*/i, '').trim();
           if (w && cost) add({ fi, k: 'g', w, ...(wd[2] ? { p: Number(wd[2]), h: Number(wd[3]) } : {}),
             kw: [cost.startsWith('{') ? `Ward ${cost}` : `Ward—${up(cost)}`] });
         }
         continue;
       }
-      if (/["“”:]/.test(line.replace(/\{[^}]*\}/g, ''))) continue; // quoted or activated abilities are not understood
-      for (let sentence of line.split(/\.\s+/)) {
+      // "As ~ enters, choose a color.": only kept when another line uses the chosen color (see the end).
+      if (/^As ~ enters(?: the battlefield)?, choose a color\.?$/i.test(line)) { add({ fi, k: 'ct', ty: 'co' }); continue; }
+      // Quoted abilities are set aside first, so their full stops and colons do not get in the way.
+      const quotes = [];
+      const plain = unword(line.replace(/\s*"([^"]*)"/g, (_, q) => ` §${quotes.push(q.trim().split('~').join(name)) - 1}`));
+      if (/:/.test(plain.replace(/\{[^}]*\}/g, ''))) continue; // activated abilities are not understood
+      for (let sentence of plain.split(/\.\s+/)) {
         sentence = sentence.replace(/\.$/, '').trim();
         if (!sentence) continue;
-        // A sentence that leaves no rule behind, on a line where others did.
+        // A sentence that leaves no rule behind, or only part of one, on a line where others did.
         const before = rules.length;
-        read: {
-        // "Equipped creature has base power and toughness 7/7 and can't be blocked …" — the blocking part is ignored.
-        const sb = sentence.match(/^(.+?) (?:has|have) base power and toughness (\d+)\/(\d+)(.*)$/i);
-        if (sb) {
-          const who = sb[1].replace(/\s+loses all abilities and$/i, '').trim(), tail = sb[4];
-          if (/\b(as long as|if|until|unless)\b/i.test(tail) || REJECT.test(who) || /^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(who)) break read;
-          const w = /^(Equipped|Enchanted) creature$/i.test(who) ? { s: 'h' } : subjectOf(who);
-          const more = tail.match(/^,? and (?:has |have )?([a-z ,]+)$/i);
-          const kw = more && keywordList(more[1]);
-          if (w) add({ fi, k: 'g', w, sb: [Number(sb[2]), Number(sb[3])], ...(kw ? { kw } : {}) });
-          break read;
-        }
-        const att = sentence.match(/^(Equipped|Enchanted) creature (gets?|has|have) (.+)$/);
-        if (att) {
-          if (REJECT.test(att[3])) break read;
-          const e = effectOf(att[2], att[3]);
-          if (e) add({ fi, k: 'g', w: { s: 'h' }, ...e });
-          break read;
-        }
-        // A card's own bonus sized by a count: Rat Colony, Relentless Rats, Pack Rat.
-        const each = sentence.match(/^~ gets ([+-]\d+)\/([+-]\d+) for each (other )?([a-z][a-z-]*) (you control|on the battlefield)$/i);
-        if (each) {
-          add({ fi, k: 'n', p: Number(each[1]), h: Number(each[2]), t: each[4].toLowerCase(),
-            s: each[5].toLowerCase() === 'you control' ? 'y' : 'a', ...(each[3] ? { x: 1 } : {}) });
-          break read;
-        }
-        const named = sentence.match(/^~ gets ([+-]\d+)\/([+-]\d+) for each other creature (on the battlefield|you control) named ~$/i);
-        if (named) { add({ fi, k: 'n', p: Number(named[1]), h: Number(named[2]), nm: 1, x: 1, s: /you control/i.test(named[3]) ? 'y' : 'a' }); break read; }
-        const equal = sentence.match(/^~'s power and toughness are each equal to the number of ([a-z][a-z-]*) you control$/i);
-        if (equal) { add({ fi, k: 'n', set: 1, t: equal[1].toLowerCase(), s: 'y' }); break read; }
-        const m = sentence.match(/^(.+?) (gets?|has|have) (.+)$/);
-        if (!m || REJECT.test(m[1]) || REJECT.test(m[3]) || /^(When|Whenever|At|If|As|You|Each player|Target)\b/.test(m[1])) break read;
-        const e = effectOf(m[2], m[3]);
-        const w = e && subjectOf(m[1]);
-        if (e && w) add({ fi, k: 'g', w, ...e });
-        }
-        if (rules.length === before) open.missed = true;
+        if (!readSentence(sentence, quotes, r => add({ fi, ...r })) || rules.length === before) open.missed = true;
       }
     }
     settle();
-    return rules;
+    const usesColor = rules.some(r => r.w?.cc);
+    return usesColor ? rules : rules.filter(r => r.ty !== 'co');
   }
 
+  /* A sentence can start with a word that only looks like a creature type ("Multicolored creatures …"). The subtypes are known
+     once every card has been read, so cards whose rules name something else are read again then. */
+  let SEEN = null;
+  const tribesIn = x => !x || typeof x !== 'object' ? [] : Object.entries(x).flatMap(([k, v]) => k === 'b' && Array.isArray(v) ? v : tribesIn(v));
   function slim(c) {
     if (SKIP_LAYOUTS.includes(c.layout)) return null;
     const token = TOKEN_LAYOUTS.includes(c.layout);
@@ -414,6 +672,7 @@ const CardDB = (() => {
       ? [[c.oracle_text ?? c.card_faces?.[0]?.oracle_text, c.card_faces?.[0]?.name ?? c.name]]
       : c.card_faces.map(f => [f.oracle_text, f.name]);
     const r = sources.flatMap(([text, name], i) => parseStatics(text, name, i));
+    SEEN?.(c.type_line || '', r, () => sources.flatMap(([text, name], i) => parseStatics(text, name, i)));
     const alltext = (c.oracle_text || '') + (c.card_faces || []).map(f => f.oracle_text || '').join(' ');
     return {
       id: c.id, o: c.oracle_id || c.card_faces?.[0]?.oracle_id || c.id, n: c.name, k: token ? 1 : 0,
@@ -423,6 +682,7 @@ const CardDB = (() => {
         .map(p => [p.id, p.name]),
       x: token ? (c.oracle_text || c.card_faces?.[0]?.oracle_text || '').slice(0, c.layout === 'emblem' ? 200 : 90) : '',
       ...(r.length ? { r } : {}),
+      ...(sources.every(([text]) => !(text || '').replace(/\([^)]*\)/g, '').trim()) ? { na: 1 } : {}),   // no abilities
       ...(c.keywords?.length ? { kw: c.keywords.map(k => k.toLowerCase()) } : {}),
       ...((c.keywords || []).includes('Changeling') || /is every creature type/i.test(alltext) ? { cl: 1 } : {}),
       s: isSpecial(c) ? 1 : 0,
@@ -443,24 +703,41 @@ const CardDB = (() => {
     });
     if (head[0] === 0x1f && (head.length < 2 || head[1] === 0x8b)) raw = raw.pipeThrough(new DecompressionStream('gzip'));
     const reader = raw.pipeThrough(new TextDecoderStream()).getReader();
-    const out = [];
-    let buf = '', count = 0;
+    const out = [], found = new Set(), later = [];
+    let buf = '', count = 0, again = null;
+    KNOWN = null;
+    SEEN = (types, rules, reread) => {
+      for (const half of types.split('//')) (half.split('—')[1] || '').toLowerCase().trim().split(/\s+/).forEach(w => w && found.add(w));
+      again = tribesIn(rules).length ? reread : null;
+    };
     const take = line => {
       line = line.trim().replace(/,$/, '');
       if (!line || line === '[' || line === ']') return;
+      again = null;
       const s = slim(JSON.parse(line));
-      if (s) out.push(s);
+      if (s) { out.push(s); if (again) later.push([s, again]); }
       if (++count % 2000 === 0) onProgress(`Reading cards… ${count.toLocaleString()}`);
     };
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += value;
-      const lines = buf.split('\n');
-      buf = lines.pop();
-      lines.forEach(take);
-    }
-    take(buf);
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += value;
+        const lines = buf.split('\n');
+        buf = lines.pop();
+        lines.forEach(take);
+      }
+      take(buf);
+      // Only for a full list: a file with a few cards does not name every subtype.
+      if (out.length > 5000) {
+        KNOWN = found;
+        for (const [s, reread] of later) {
+          if (tribesIn(s.r).every(isSubtype)) continue;
+          const r = reread();
+          if (r.length) s.r = r; else delete s.r;
+        }
+      }
+    } finally { SEEN = null; KNOWN = null; }
     if (!out.length) throw new Error('No cards were found in that file.');
     return out;
   }
