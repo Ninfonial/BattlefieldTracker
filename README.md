@@ -1,7 +1,7 @@
 # Battlefield Tracker
 Tablet/phone based MTG battlefield tracker for large in person games
 
-It tracks the **battlefield only**. There is no life total, no mana pool and no rules lookup. Your paper cards stay in your hands; this just shows the table state in your hands.
+Out of the box it tracks the **battlefield only**. Life, commander damage, player counters, mana, phases, library and hand, and the stack are optional: switch on what you want under **Features** in the top bar.
 
 > Built primarily for tablets and phones, installed as an app straight from the browser. No account, no store, no ads.
 
@@ -20,7 +20,8 @@ It tracks the **battlefield only**. There is no life total, no mana pool and no 
 - **Rules helpers**: zero-toughness deaths, the legend rule (LEG badge), planeswalker loyalty, devotion gods, phasing, monarch.
 - **Face-down cards** for morphs and manifests you can't see yet.
 - **Select, box-select and right-click** for acting on many cards at once.
-- **Undo** for almost everything.
+- **Undo** for almost everything (the last 10 steps).
+- **Optional features** in one menu, all off until you want them.
 
 ---
 
@@ -79,7 +80,7 @@ Each field has a **Commander** area. Switch a commander between the command zone
 - Open a pile to return cards to any field, move cards between graveyard and exile, or add counters.
 
 ### Oops?
-Tap **↶ Undo**. Almost everything can be undone, including mass destroy, even after closing the app.
+Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even after closing the app. Quick taps on life or a player counter count as one step.
 
 ---
 
@@ -98,7 +99,7 @@ Tap **↶ Undo**. Almost everything can be undone, including mass destroy, even 
 - **Esc** clears the selection.
 - **Press and drag a selected card** to move the whole selection.
 
-**Keyboard** (acts on the card under the mouse, or on the whole selection; off while typing or with a window open)
+**Keyboard** (acts on the card under the mouse, or on the whole selection; off while typing or with a window open). The full list is in the app: press **I**, or **Features → Keyboard shortcuts**.
 
 | Key | Action | Key | Action |
 |---|---|---|---|
@@ -109,6 +110,40 @@ Tap **↶ Undo**. Almost everything can be undone, including mass destroy, even 
 | **E** | To exile | **Alt+1 / Alt+3** | Power up / down |
 | **R** | Remove | **Alt+2 / Alt+4** | Toughness up / down |
 | **Z** | Turn face down / up | **Ctrl+Z / Ctrl+Y** | Undo / Redo |
+| **F** | Flip a double-faced card | **W** | Draw an arrow |
+| **U** | Untap all, active player | **Ctrl+A** | Select all |
+| **N** | Create a token | **O** | Flip a coin |
+| **1 – 8 / 0** | One player full size / all | **[ / ]** | Smaller / bigger cards |
+| **Shift+G / Shift+E** | View graveyard / exile | **I** | List of shortcuts |
+| **Q** | Next phase ¹ | **K** | Ability to the stack ¹ |
+| **D / S / V / P** | Draw, shuffle, view library, look at the top ¹ | **H / L / B** | To hand, library top, library bottom ¹ |
+
+¹ Only while that feature is switched on.
+
+---
+
+## Features you can switch on
+
+**Features** in the top bar holds every switch. Off hides a feature and keeps what it holds.
+
+| Feature | What it adds |
+|---|---|
+| **Life totals** | Starts at 40. − / + on each field, or tap the number for larger amounts. |
+| **Commander damage** | Counted per commander, red at 21. It also lowers life while Life totals is on. |
+| **Player counters** | Poison (red at 10), energy, experience, rad and tickets. |
+| **Mana tracker** | Tap a color to add, or switch the button to *Spend*. Empties when the turn ends. Not part of Undo. |
+| **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat, Main 2, End, with a *Next* button. |
+| **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work), then draw, search, shuffle, look at the top or bottom, and mulligan. The first mulligan is free; after that one card goes to the bottom for each. |
+| **The stack** | Spells and abilities in order. *Resolve top* puts a permanent on the field and anything else in the graveyard. |
+
+In the same menu: **Flip a coin**, **Match history** (games are saved when you reset), **Keyboard shortcuts** and **Clear arrows**.
+
+Always there:
+
+- **Untap all** on every field. Cards noted *Doesn't untap*, and cards whose text says so, stay tapped. A stun counter comes off instead.
+- **Card text** and **Rulings** on the enlarged card. Rulings need internet.
+- **More → Choose printing…** picks another picture from Scryfall for every copy of that card. Needs internet.
+- **More → Draw arrow…** points one card at another. Arrows go when the turn ends.
 
 ---
 
@@ -145,7 +180,7 @@ Tap **↶ Undo**. Almost everything can be undone, including mass destroy, even 
 - Lowering the **Players** count keeps the hidden players' cards; raise it again to bring them back.
 - Automatic effects cover common wording: "Other/All … you control get +N/+M", keyword grants, equipment and auras, "as long as" conditions the board can check, "for each" counting, and bonuses from the graveyard (Anger). Targeted and activated abilities are deliberately ignored. Anything ongoing that could not be read is listed under **Triggers → Check by hand**.
 - Counters on cards in a pile are lost if the card changes zone, as in the real rules.
-- **Reset game** clears the board, with a **Keep commanders** option.
+- **Reset game** clears the board. It can keep commanders, keep and reshuffle imported decks, and save the game to the match history.
 
 
 ---

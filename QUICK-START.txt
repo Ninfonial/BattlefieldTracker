@@ -3,7 +3,8 @@ BATTLEFIELD TRACKER - QUICK START
 
 A big, readable board for in-person Commander games. Put a tablet or phone
 in the middle of the table so everyone can see every permanent, token,
-counter and graveyard. It tracks the battlefield only (no life or mana).
+counter and graveyard. Life, mana, library and more are optional: see
+"Features" in the top bar.
 
 
 1. INSTALL (one time)
@@ -94,8 +95,11 @@ counter and graveyard. It tracks the battlefield only (no life or mana).
    counters by hand. "Triggers" lists ongoing text the app could not read.
  - UP / COM / END chips beside the turn counter show reminders for this
    turn. Tap them, or ignore them and end the turn.
+ - "Features" in the top bar switches on life, commander damage, player
+   counters, mana, phases, library and hand, and the stack.
+ - Undo goes back 10 steps.
  - Keyboard: Space = end turn, T = tap, G = graveyard, E = exile,
-   Ctrl+Z = undo. The full list is in the README.
+   Ctrl+Z = undo. Press I for the full list.
  - Unofficial fan tool. Card data and images from Scryfall.
    Magic: The Gathering is property of Wizards of the Coast.
 

@@ -5,9 +5,9 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 18.1;
+const VERSION = 19;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
-const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 200, MAX_UNDO_CHARS = 40e6;
+const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
 const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
 const ZONES = { grave: 'Graveyard', exile: 'Exile' };
@@ -119,6 +119,9 @@ const undoStore = (() => {
         if ([...undo, ...redo].every(x => typeof x.json === 'string')) {
           history_.unshift(...undo);
           if (history_.length === undo.length && !before) redo_.unshift(...redo);
+          // Saved by a version that kept more steps.
+          history_.splice(0, Math.max(0, history_.length - MAX_UNDO));
+          redo_.splice(0, Math.max(0, redo_.length - MAX_UNDO));
         }
       }
     } catch {}
@@ -135,8 +138,12 @@ function commit() { S.sid = newId(); persist(); undoStore.save(); }
 /* Every change to the board goes through here so it can be undone and logged. */
 let EV = null; // what happened during the change that is running
 const note = (label, name) => EV?.moves.push([label, name]);
-function change(fn, label) {
-  const before = JSON.stringify(S);
+/* `merge`: quick taps on the same number (life, player counters) within a few seconds become one Undo step and one log line. */
+let JOIN = {};
+function change(fn, label, merge = null) {
+  const last = history_.at(-1);
+  const joined = !!merge && !!last && !redo_.length && JOIN.key === merge && JOIN.id === last.id && Date.now() - JOIN.t < 2500;
+  const before = joined ? last.json : JSON.stringify(S);
   EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map() };
   fn();
   dropFx();
@@ -146,15 +153,20 @@ function change(fn, label) {
   const died = stateBased();
   if (died.length) normalize();
   const ev = EV; EV = null;
-  if (JSON.stringify(S) === before && !label) return;
+  if (joined) { history_.pop(); S.log = JSON.parse(before).log; }
+  else if (JSON.stringify(S) === before && !label) return;
+  S.started ??= Date.now();
+  const what = describe(JSON.parse(before), ev);
+  if (joined && !label && !what) { JOIN = {}; commit(); render(); return; }   // tapped back to where it was
   // The log lives in the saved game, so Undo takes the matching line away too.
-  const text = [label, describe(JSON.parse(before), ev)].filter(Boolean).join(' · ') || 'Rearranged cards';
+  const text = [label, what].filter(Boolean).join(' · ') || 'Rearranged cards';
   S.log.push({ t: Date.now(), m: text, ...(label?.startsWith('End turn') ? { turn: 1 } : {}) });
   if (S.log.length > MAX_LOG) S.log.splice(0, S.log.length - MAX_LOG);
   history_.push(step_(before));
   let size = history_.reduce((n, x) => n + x.json.length, 0);
   while (history_.length > MAX_UNDO || size > MAX_UNDO_CHARS && history_.length > 1) size -= history_.shift().json.length;
   redo_.length = 0;   // a new change ends the chance to redo
+  JOIN = merge ? { key: merge, id: history_.at(-1).id, t: Date.now() } : {};
   commit(); render();
   if (ev.alerts.size) showNotices(alertLines(ev.alerts));
   const msg = [];
@@ -168,9 +180,10 @@ function restore(json) {
   clearNotices();
   const next = JSON.parse(json);
   next.size = S.size; next.layout = S.layout; next.ack = S.ack; next.done = S.done;
+  keepExtras(next);
   S = next;
   dropFx(); normalize();   // a step from an older version may lack newer fields
-  attaching = null; exiling = null; stopPicking();
+  attaching = null; exiling = null; arrowing = null; stopPicking();
   if (openId && !S.cards[openId]) closeOverlay();
   commit(); render();
   if (openId) showCard(openId);
@@ -212,6 +225,7 @@ function describe(prev, ev) {
     const at = `(${who(c.field)})`;
     if (!was) {
       if (ev.backIds.has(c.id)) continue;
+      if (ev.from?.has(c.id)) { add(`${ev.from.get(c.id)} to field ${at}`, nm(c)); continue; }
       const src = Object.keys(ZONES).find(z => pileCount(prev, z, c.owner, c.o) > pileCount(S, z, c.owner, c.o));
       add(src ? `From ${ZONES[src].toLowerCase()} to field ${at}` : `Added ${at}`, nm(c));
       continue;
@@ -250,7 +264,8 @@ function describe(prev, ev) {
   if (prev.monarch !== S.monarch) add(S.monarch === null ? 'No monarch' : `${who(S.monarch)} is the monarch`);
   if (prev.players !== S.players) add(`${S.players} players`);
   S.fields.forEach((f, i) => { if (prev.fields[i].name !== f.name) add(`Renamed ${prev.fields[i].name} to ${f.name}`); });
-  if (!lines.length) { // only the graveyard or exile piles changed
+  lines.push(...describeExtras(prev, ev));
+  if (!lines.length && !ev.quiet) { // only the graveyard or exile piles changed
     for (const zone of Object.keys(ZONES)) for (let i = 0; i < 8; i++) {
       const all = new Map([...(prev.piles?.[zone]?.[i] || []), ...S.piles[zone][i]].map(r => [r.o, r.n]));
       for (const [o, name] of all) {
@@ -275,7 +290,7 @@ function describe(prev, ev) {
 const ART_STORE = 'battlefield-art-v1';
 let ART = {};
 try { ART = JSON.parse(localStorage.getItem(ART_STORE)) || {}; } catch {}
-const face = c => { const list = (!c.fd && ART[c.o]) || c.faces; return list[c.face] || list[0]; };
+const face = c => { const list = (!c.fd && artOf(c.o)) || c.faces; return list[c.face] || list[0]; };
 // A face-down permanent is a 2/2 creature with no name, colour, subtypes or abilities.
 const FACE_DOWN = { n: 'Face-down card', t: 'Creature', img: '', big: '', p: '2', h: '2', mc: '' };
 // What a pile holds when a face-down card went there without being identified.
@@ -709,6 +724,7 @@ function normalize() {
   if (S.first >= S.players) S.first = 0;
   S.log ??= []; S.recent ??= []; S.ack ??= {};
   S.dir ??= 1; S.seq ??= 0; S.done ??= {};
+  normalizeExtras();
   // A game from before turn order could be reversed: the players from the first one up to now have had their turn.
   S.had ??= Array.from({ length: (S.active - S.first + S.players) % S.players }, (_, i) => (S.first + i) % S.players);
   for (const c of Object.values(S.cards)) {
@@ -949,7 +965,7 @@ function takeFromPile(zone, owner, key, amount) {
 }
 /* Card types by the rules: the main side only, except split cards, which have both halves. */
 function pileTypes(rec) {
-  const faces = ART[rec.o] || rec.faces;
+  const faces = artOf(rec.o) || rec.faces;
   let halves = (faces[0].t || '').split('//');
   if (halves.length > 1 && /\b(Adventure|Omen)\b/.test(halves[1])) halves = halves.slice(0, 1);
   const words = halves.flatMap(h => h.split('—')[0].trim().split(/\s+/)).map(w => w === 'Tribal' ? 'Kindred' : w);
@@ -983,7 +999,7 @@ function sendOff(ids, dest, force = false) {
   if (go.length) change(() => { n = removeCards(go, dest, sac ? 'Sacrificed' : null); });
   if (stay.length) addNotice(stay.length === 1 ? `${face(S.cards[stay[0]]).n} is indestructible.` : `${stay.length} cards are indestructible.`,
     { label: stay.length === 1 ? 'Destroy it too' : 'Destroy them too', run: () => sendOff(stay, 'grave', true) });
-  const done = n ? `${n} card${n === 1 ? '' : 's'} ${sac ? 'sacrificed' : dest === 'grave' ? 'destroyed' : dest === 'exile' ? 'exiled' : 'removed'}. Undo brings them back.` : '';
+  const done = n ? `${n} card${n === 1 ? '' : 's'} ${sac ? 'sacrificed' : dest === 'grave' ? 'destroyed' : dest === 'exile' ? 'exiled' : HIDDEN_DEST[dest] ? `to ${HIDDEN_DEST[dest]}` : 'removed'}. Undo brings them back.` : '';
   if (done) toast(done);
 }
 function removeCards(ids, dest = null, why = null) {
@@ -1008,12 +1024,12 @@ function removeCards(ids, dest = null, why = null) {
     const home = c.commander && (dest || !picked.has(id));
     EV?.gone.add(id);
     const name = c.hid ? c.hid.n : face(c).n;   // a card turned face down by hand is still known
-    note(`${home ? 'Back to command zone' : to === 'grave' ? (picked.has(id) && why) || 'To graveyard' : to === 'exile' ? 'Exiled' : 'Removed'} (${S.fields[c.field].name})`, name);
+    note(`${home ? 'Back to command zone' : to === 'grave' ? (picked.has(id) && why) || 'To graveyard' : to === 'exile' ? 'Exiled' : HIDDEN_DEST[to] ? `To ${HIDDEN_DEST[to]}` : 'Removed'} (${S.fields[c.field].name})`, name);
     held.push(...(c.holds || []));
     c.holds = [];
     if (home) return sendHome(c);
     unhide(c); uncopy(c);
-    if (to && !c.token) addToPile(to, c.owner, c);
+    if (to && !c.token) HIDDEN_DEST[to] ? stash(to, c.owner, c) : addToPile(to, c.owner, c);
     delete S.cards[id];
   });
   returnHeld(held); // after everything has left, so a board wipe does not take them again
@@ -1310,6 +1326,7 @@ function endTurn() {
     EV.settled = new Set(back.filter(id => S.cards[id].owner === next));
     sendBack(back);
     S.active = next; S.seq++;
+    endTurnExtras();
     S.had = [...new Set([...S.had, from])].filter(i => i < S.players);
     if (S.had.length >= S.players) { S.turn++; S.had = []; }
     for (const k of Object.keys(S.done)) if (Number(k) < S.seq - 5) delete S.done[k];
@@ -1716,12 +1733,15 @@ function selActions(done, after) {
     b.push(btn('Destroy', go(() => selRemove('grave')), { class: 'danger' }));
     b.push(btn('Sacrifice', go(() => selRemove('sac')), { class: 'sacbtn' }));
     b.push(btn('Exile', go(() => selRemove('exile')), { class: 'exilebtn' }));
+    if (uses('library')) for (const [dest, label] of [['hand', 'To hand'], ['top', 'Library top'], ['bottom', 'Library bottom']]) b.push(btn(label, go(() => binDrop(perm.map(c => c.id), dest)), { class: 'zonebtn' }));
   }
   if (l.length) {
     b.push(btn('Move to…', go(selMoveDialog)));
     b.push(btn('Remove', go(() => selRemove(null))));
   }
   if (one && !one.commander && !isEmblem(one)) b.push(btn('Attach to…', go(() => { attaching = one.id; exiling = null; render(); })));
+  if (one && !waiting(one)) b.push(btn('Draw arrow…', go(() => startArrow(one.id))));
+  if (one && uses('stack') && !waiting(one) && !one.fd) b.push(btn('Ability to stack', go(() => abilityToStack(one.id))));
   if (one?.host) b.push(btn('Detach', go(() => detach(one.id))));
   if (one?.commander && !waiting(one)) b.push(btn('To command zone', go(() => toggleCommander(one.id))));
   if (one && !one.fd && !isEmblem(one)) b.push(btn('Add copy', go(() => copyDialog(one.id)), { class: 'add' }));
@@ -2090,8 +2110,10 @@ function fieldNode(i, seat) {
       el('div', { class: 'zonebtns' },
         btn(`Graveyard (${pileTotal('grave', i)})`, () => pileView('grave', i), { class: 'gravepile' }),
         btn(`Exiled (${pileTotal('exile', i)})`, () => pileView('exile', i), { class: 'exilepile' }),
+        ...zoneButtons(i),
+        btn('Untap all', () => untapField(i), { class: 'untapbtn', 'aria-label': `Untap all on ${f.name}'s field` }),
         btn('+ Emblem', () => openSearch(i, 'emblem'), { class: 'emblembtn' }))),
-    body);
+    playerBar(i), body);
 }
 function render() {
   dropFx();
@@ -2124,12 +2146,16 @@ function render() {
   turnWay.setAttribute('aria-label', S.dir < 0 ? 'Turn order: reversed. Tap for clockwise' : 'Turn order: clockwise. Tap to reverse');
   turnWay.title = S.dir < 0 ? 'Turn order: reversed' : 'Turn order: clockwise';
   drawPhases();
+  renderExtras();
   paintFind();
   drawSelbar();
   const bar = $('#banner');
   if (attaching && !S.cards[attaching]) attaching = null;
   if (exiling && !S.cards[exiling]) exiling = null;
-  bar.hidden = !attaching && !exiling;
+  if (arrowing && !arrowName(arrowing)) arrowing = null;
+  bar.hidden = !attaching && !exiling && !arrowing;
+  if (arrowing) bar.replaceChildren(el('span', {}, `Tap the card ${arrowName(arrowing)} points at`),
+    btn('Cancel', () => { arrowing = null; render(); }));
   if (attaching) bar.replaceChildren(el('span', {}, `Tap the card to attach ${face(S.cards[attaching]).n} to`),
     btn('Cancel', () => { attaching = null; render(); }));
   else if (exiling) bar.replaceChildren(el('span', {}, `Tap the card to exile with ${face(S.cards[exiling]).n}`),
@@ -2138,7 +2164,7 @@ function render() {
 
 /* ---------- Android back button: closes the popup, attach mode or full screen field ---------- */
 let guarded = false, popping = false;
-const somethingOpen = () => !$('#overlay').hidden || focus !== null || !!attaching || !!exiling || picking || !$('#findbar').hidden;
+const somethingOpen = () => !$('#overlay').hidden || focus !== null || !!attaching || !!exiling || !!arrowing || picking || !$('#findbar').hidden;
 function syncBack() {
   setTimeout(() => {
     if (popping) return;
@@ -2151,7 +2177,7 @@ window.addEventListener('popstate', () => {
   guarded = false;
   if (!$('#overlay').hidden) dismiss();
   else if (picking) { stopPicking(); render(); }
-  else if (attaching || exiling) { attaching = null; exiling = null; render(); }
+  else if (attaching || exiling || arrowing) { attaching = null; exiling = null; arrowing = null; render(); }
   else if (!$('#findbar').hidden) closeFind();
   else if (focus !== null) { focus = null; render(); }
   syncBack();
@@ -2270,6 +2296,7 @@ function pileView(zone, owner) {
         pileView(zone, owner);
         toast(`${total} card${total === 1 ? '' : 's'} moved to exile`);
       }, { class: 'exilebtn' }) : null,
+      uses('library') ? btn('Shuffle into library', () => pileToLibrary(zone, owner), { class: 'zonebtn' }) : null,
       btn('Remove all', () => removeAllDialog(zone, owner), { class: 'removeall' })) : null,
     el('div', { class: 'pilebody' }, ...groups, total ? null : el('p', { class: 'nocards' }, 'Empty'))));
 }
@@ -2304,6 +2331,9 @@ function pileCard(zone, owner, key) {
       btn(`Move to ${ZONES[other].toLowerCase()}`, () => movePile(zone, owner, key, other), { class: other === 'exile' ? 'exilebtn' : '' }),
       unknown ? null : btn('Counters', () => pileCounters(zone, owner, key), { class: 'counterbtn' }),
       unknown ? null : btn('Add copy', () => pileCopyDialog(zone, owner, key)),
+      ...(uses('library') && !unknown ? [['hand', 'To hand'], ['top', 'To library top'], ['bottom', 'To library bottom']].map(([dest, label]) =>
+        btn(label, () => pileToZone(zone, owner, key, dest), { class: 'zonebtn' })) : []),
+      textPanel(rec.o, 0),
       btn('Remove', () => removeFromPile(zone, owner, key)),
       el('small', { class: 'hint' }, 'Remove: it goes to neither pile (hand, library…).'),
       btn('Close', dismiss, { class: 'cancel' }))),
@@ -2437,7 +2467,7 @@ function pileCounters(zone, owner, key, n = 1) {
 function pileCopyDialog(zone, owner, key) {
   const rec = findRec(zone, owner, key);
   const o = rec.o;
-  const printed = (ART[o] || rec.faces)[0];
+  const printed = (artOf(o) || rec.faces)[0];
   const qty = quantity();
   const p = el('input', { type: 'text', placeholder: printed.p ?? '–', maxlength: 4, inputmode: 'numeric', 'aria-label': 'Custom power' });
   const h = el('input', { type: 'text', placeholder: printed.h ?? '–', maxlength: 4, inputmode: 'numeric', 'aria-label': 'Custom toughness' });
@@ -2467,6 +2497,7 @@ function pileCopyDialog(zone, owner, key) {
 /* ---------- reset ---------- */
 function resetDialog() {
   const keep = el('input', { type: 'checkbox' });
+  const extra = resetExtras();
   openId = null;
   let first = S.first < S.players ? S.first : 0;
   const order = el('div', { class: 'fieldpick firstpick' }, ...Array.from({ length: S.players }, (_, i) =>
@@ -2476,10 +2507,12 @@ function resetDialog() {
   mark();
   overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Reset game' },
     el('h2', {}, 'Reset game?'),
-    el('p', { class: 'status' }, 'Clears every field, graveyard and exile pile, the log and recent tokens. This cannot be undone.'),
+    el('p', { class: 'status' }, 'Clears every field, graveyard and exile pile, life and counters, the log and recent tokens. This cannot be undone.'),
     el('h4', {}, 'Who goes first?'), order,
     el('label', { class: 'check' }, keep, 'Keep commanders'),
+    ...extra.nodes,
     el('div', { class: 'confirmrow' }, btn('Cancel', closeOverlay), btn('Confirm', () => {
+      extra.before();
       const kept = keep.checked ? Object.values(S.cards).filter(c => c.commander) : [];
       S.cards = {};
       for (const c of kept) { sendHome(c); c.tax = 0; S.cards[c.id] = c; }
@@ -2488,7 +2521,8 @@ function resetDialog() {
       clearNotices(); closeFind();
       history_.length = 0; redo_.length = 0;
       S.ack = {};
-      attaching = null; exiling = null; focus = null; stopPicking();
+      extra.after();
+      attaching = null; exiling = null; arrowing = null; focus = null; stopPicking();
       closeOverlay(); commit(); render();
       toast(`New game: ${S.fields[first].name} goes first`);
     }, { class: 'danger' }))));
@@ -2682,6 +2716,9 @@ function showCard(id) {
     solid ? btn(c.notes.length ? `Notes (${c.notes.length})…` : 'Add note…', () => noteDialog([id], () => showCard(id)), { class: 'notebtn' }) : null,
     solid && !c.fd ? btn('Turn face down', redo(() => change(() => faceDown(S.cards[id])))) : null,
     solid && !c.fd ? btn('Becomes a copy of…', () => becomeDialog(id)) : null,
+    c.fd ? null : btn('Choose printing…', () => printingDialog(c.o, () => showCard(id))),
+    idle ? null : btn('Draw arrow…', () => { closeOverlay(); startArrow(id); }),
+    uses('stack') && !idle && !c.fd ? btn('Ability to stack', () => { closeOverlay(); abilityToStack(id); }) : null,
     solid && (hasPT(c) || isCreature(c) || c.setpt) ? btn('Set base P/T…', () => baseDialog(id)) : null,
     c.commander || emblem ? null : btn('Attach to…', () => { attaching = id; exiling = null; closeOverlay(); render(); }),
     host ? btn('Detach', redo(() => detach(id))) : null].filter(Boolean);
@@ -2724,14 +2761,15 @@ function showCard(id) {
       solid ? btn(c.tapped ? 'Untap' : 'Tap', redo(() => change(() => { S.cards[id].tapped = !S.cards[id].tapped; }))) : null,
       solid ? btn(c.phased ? 'Phase in' : 'Phase out', redo(() => togglePhase(id)), { class: 'phasebtn', disabled: phasedByHost ? '' : false,
         title: phasedByHost ? 'Phased out with the card it is attached to' : false }) : null,
-      c.faces.length > 1 ? btn('Flip', redo(() => change(() => {
-        const x = S.cards[id]; x.face = (x.face + 1) % x.faces.length; if (!x.host && x.section !== 'Commander') x.section = naturalSection(x);
-      }))) : null) : null,
+      c.faces.length > 1 ? btn('Flip', redo(() => change(() => flipCard(S.cards[id])))) : null) : null,
     el('div', { class: `actions ${solid ? 'leave' : 'row3'}` },
       solid ? btn('Destroy', () => { closeOverlay(); identifyThen(id, () => sendOff([id], 'grave')); }, { class: 'danger' }) : null,
       solid ? btn('Sacrifice', () => { closeOverlay(); identifyThen(id, () => sendOff([id], 'sac')); }, { class: 'sacbtn' }) : null,
       solid ? btn('Exile', () => { closeOverlay(); identifyThen(id, () => change(() => removeCards([id], 'exile'))); }, { class: 'exilebtn' }) : null,
       btn('Remove', () => { closeOverlay(); change(() => removeCards([id])); })),
+    solid && uses('library') ? el('div', { class: 'actions row3' }, ...[['hand', 'To hand'], ['top', 'Library top'], ['bottom', 'Library bottom']].map(([dest, label]) =>
+      btn(label, () => { closeOverlay(); binDrop([id], dest); }, { class: 'zonebtn' }))) : null,
+    c.fd ? null : textPanel(c.o, c.face),
     c.fd ? null : btn('Add copy', () => copyDialog(id), { class: 'add' }),
     more,
     c.fd ? null : tokenMaker(c),
@@ -2928,7 +2966,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? 'Update from Scryfall to read graveyard bonuses (Anger), conditions, “for each” counting, power filters, lost and given abilities, attack and combat damage reminders, and whose upkeep it is (new in version 18.1).'
+      ? CardDB.schemaNow >= 13 ? 'Update from Scryfall to see each card’s rules text on the enlarged card, and so Untap all can skip cards that say they don’t untap (new in version 19).'
+      : 'Update from Scryfall to read card text, graveyard bonuses (Anger), conditions, “for each” counting, power filters, lost and given abilities, attack and combat damage reminders, and whose upkeep it is.'
       : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station, counting bonuses and chosen-type cards, and emblem lists.') : null,
     keepPanel(),
     el('small', { class: 'hint' }, `App version ${VERSION}`));
@@ -3168,14 +3207,18 @@ document.addEventListener('pointerup', e => {
     const node = press.node;
     cancelPress();
     swallowClick = true;
-    if (attaching || exiling) toast('Pick a card, not the handle.');
+    if (attaching || exiling || arrowing) toast('Pick a card, not the handle.');
     else setTimeout(() => handleMenu(node), 0);
   } else if (press && !press.big) {
     const tile = press.tile;
     const id = tile ? tile[0] : press.id;
     cancelPress();
     swallowClick = true;
-    if (exiling) {
+    if (arrowing) {
+      const src = arrowing;
+      if (src !== id) { arrowing = null; addArrow(src, id); }
+      else toast('Pick a different card.');
+    } else if (exiling) {
       const src = exiling;
       if (canExileWith(src, id)) { exiling = null; render(); setTimeout(() => exileWith(src, id), 0); }
       else toast('Pick a different card.');
@@ -3414,7 +3457,7 @@ document.addEventListener('keydown', e => {
   if (ctx) closeCtx();
   else if (!$('#overlay').hidden) dismiss();
   else if (picking) { stopPicking(); render(); }
-  else if (attaching || exiling) { attaching = null; exiling = null; render(); }
+  else if (attaching || exiling || arrowing) { attaching = null; exiling = null; arrowing = null; render(); }
   else if (!$('#findbar').hidden) closeFind();
   else if (sel.size) clearSel();
 });
@@ -3445,6 +3488,12 @@ function stepCounters(c, d) {
 }
 const KEYS = {
   t: l => { const to = l.some(c => !c.tapped); change(() => l.forEach(c => { c.tapped = to; })); },
+  f: l => { const two = l.filter(c => !c.fd && c.faces.length > 1); if (two.length) change(() => two.forEach(flipCard)); else toast('No other side to flip to.'); },
+  w: l => startArrow(l[0].id),
+  k: l => abilityToStack(l[0].id),
+  h: l => binDrop(l.map(c => c.id), 'hand'),
+  l: l => binDrop(l.map(c => c.id), 'top'),
+  b: l => binDrop(l.map(c => c.id), 'bottom'),
   g: l => binDrop(l.map(c => c.id), 'grave', true),
   e: l => binDrop(l.map(c => c.id), 'exile'),
   r: l => binDrop(l.map(c => c.id), null),
@@ -3480,17 +3529,19 @@ document.addEventListener('keydown', e => {
   if (ctrl && !e.altKey && (key === 'z' || key === 'y')) { e.preventDefault(); return key === 'y' || e.shiftKey ? redo() : undo(); }
   // The space bar ends the turn, whatever button was clicked last.
   if (e.key === ' ' && !ctrl && !e.altKey) { e.preventDefault(); if (!e.repeat) tryEndTurn(); return; }
+  if (globalKey(e, key, ctrl)) { e.preventDefault(); return; }
   const name = ctrl && e.altKey ? null : ctrl ? (digit && digit !== '4' ? `ctrl${digit}` : null) : e.altKey ? (digit ? `alt${digit}` : null)
     : key === '=' ? '+' : key;
   if (!name || !Object.hasOwn(KEYS, name)) return;
   const list = keyTargets();
-  if (!list.length) return;
+  if (!list.length || !keyAllowed(name, list)) return;
   e.preventDefault();
   if (e.repeat && !REPEATS.includes(name)) return;
   KEYS[name](list);
 });
 $('#selectmode').addEventListener('click', () => { if (selecting) leaveSelect(); else { selecting = true; render(); } });
 
+initExtras();
 normalize();
 render();
 undoStore.load();
@@ -3501,7 +3552,7 @@ CardDB.load().then(ok => {
   if (!CardDB.current) {
     let seen = false;
     try { seen = localStorage.getItem('battlefield-rules-hint') === String(VERSION); localStorage.setItem('battlefield-rules-hint', String(VERSION)); } catch {}
-    if (!seen) toast('New in this version: open Card data and update from Scryfall, for graveyard bonuses, combat reminders and more.', 6000);
+    if (!seen) toast('New in this version: open Card data and update from Scryfall, to read card text on the enlarged card. See Features in the top bar for the rest.', 7000);
   }
 });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

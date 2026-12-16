@@ -1,0 +1,874 @@
+/* Battlefield tracker, optional features: life and counters, mana, phases, library and hand, the stack, arrows, printings, match history.
+   Loaded before app.js: nothing here may run before initExtras(), which app.js calls once at the start.
+   Switched on and off in one place, the Features menu. Off hides a feature; what it holds is kept. */
+'use strict';
+
+/* ---------- the Features menu ---------- */
+const OPTIONS = [
+  ['life', 'Life totals', 'Starts at 40. Tap the number for larger amounts.'],
+  ['cmdr', 'Commander damage', 'Per commander, red at 21. Also lowers life while Life totals is on.'],
+  ['pcount', 'Player counters', 'Poison, energy, experience, rad and tickets.'],
+  ['mana', 'Mana tracker', 'Empties when the turn ends. Not part of Undo.'],
+  ['phases', 'Full phase tracker', 'Untap to End step, under the top bar.'],
+  ['library', 'Library and hand', 'Import a deck, draw, search, shuffle and mulligan.'],
+  ['stack', 'The stack', 'Spells and abilities waiting to resolve.']
+];
+const uses = k => !!S.opts?.[k];
+function featuresDialog() {
+  openId = null;
+  const row = ([key, label, hint]) => {
+    const tick = el('input', { type: 'checkbox', data: { option: key } });
+    tick.checked = uses(key);
+    tick.addEventListener('change', () => { S.opts[key] = tick.checked; persist(); render(); });
+    return el('label', { class: 'check option' }, tick, el('span', {}, label, el('small', {}, hint)));
+  };
+  overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Features' },
+    el('h2', {}, 'Features'),
+    ...OPTIONS.map(row),
+    el('small', { class: 'hint' }, 'Switching one off hides it. Its numbers and cards are kept.'),
+    el('h4', {}, 'Tools'),
+    el('div', { class: 'actions' },
+      btn('Flip a coin', () => coinDialog()), btn('Match history', matchesDialog),
+      btn('Keyboard shortcuts', shortcutsDialog), btn('Clear arrows', () => { closeOverlay(); clearArrows(); }, { disabled: S.arrows.length ? false : '' })),
+    btn('Done', closeOverlay, { class: 'add' })));
+}
+
+/* ---------- state ----------
+   S.opts: what is switched on. S.fields[i]: life, pc (player counters), cd (commander damage), mana.
+   S.zones.lib / .hand: oracle ids only, first is the top card. S.mull[i]: mulligans taken, null once a hand is kept.
+   S.stack: bottom first. S.phase: { seq, i }, counts only for the turn it was set in. S.arrows: [{ a, b }].
+   Options, mana, phase and arrows are not part of Undo. */
+const COUNTERS = [['poison', '☠', 'Poison'], ['energy', '⚡', 'Energy'], ['experience', '✪', 'Experience'], ['rad', '☢', 'Rad'], ['tickets', '🎟', 'Tickets']];
+const MANA = ['W', 'U', 'B', 'R', 'G', 'C'];
+const START_LIFE = 40, LETHAL = 21;
+const perPlayer = make => Array.from({ length: 8 }, make);
+function normalizeExtras() {
+  S.opts ??= {};
+  S.zones ??= { lib: perPlayer(() => []), hand: perPlayer(() => []) };
+  S.mull ??= perPlayer(() => null);
+  S.stack ??= []; S.arrows ??= []; S.phase ??= { seq: 0, i: 0 }; S.started ??= null;
+  for (const f of S.fields) { f.life ??= START_LIFE; f.pc ??= {}; f.cd ??= {}; f.mana ??= {}; }
+}
+/* Undo and Redo leave these as they are. */
+function keepExtras(next) {
+  next.opts = S.opts; next.arrows = S.arrows;
+  if (S.phase.seq === (next.seq ?? 0)) next.phase = S.phase;
+  next.fields.forEach((f, i) => { f.mana = S.fields[i].mana; });
+}
+function endTurnExtras() { S.fields.forEach(f => { f.mana = {}; }); S.arrows = []; S.phase = { seq: S.seq, i: 0 }; }
+function describeExtras(prev, ev) {
+  const out = [];
+  S.fields.forEach((f, i) => {
+    const was = prev.fields[i], life = was.life ?? START_LIFE;
+    if (life !== f.life) out.push([`${f.name}: life ${life} → ${f.life}`, '']);
+    for (const [k, , label] of COUNTERS) {
+      const d = (f.pc[k] || 0) - (was.pc?.[k] || 0);
+      if (d) out.push([`${f.name}: ${label.toLowerCase()} ${signed(d)}`, '']);
+    }
+    for (const k of new Set([...Object.keys(f.cd), ...Object.keys(was.cd || {})])) {
+      const d = (f.cd[k]?.n || 0) - (was.cd?.[k]?.n || 0);
+      if (d) out.push([`Commander damage to ${f.name} ${signed(d)}`, (f.cd[k] || was.cd[k]).name]);
+    }
+  });
+  return out;
+}
+
+/* ---------- chance ---------- */
+function rand(n) {
+  const limit = Math.floor(0x100000000 / n) * n, box = new Uint32Array(1);
+  do crypto.getRandomValues(box); while (box[0] >= limit);
+  return box[0] % n;
+}
+function shuffled(list) {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) { const j = rand(i + 1); [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+function coinDialog() {
+  const qty = quantity();
+  const result = el('p', { class: 'coin', role: 'status' });
+  const flip = () => {
+    const list = Array.from({ length: qty.value() }, () => rand(2) ? 'Heads' : 'Tails'), heads = list.filter(x => x === 'Heads').length;
+    result.replaceChildren(el('b', {}, list.length === 1 ? list[0] : `${heads} heads, ${list.length - heads} tails`),
+      list.length > 1 ? el('small', {}, list.map(x => x[0]).join(' ')) : '');
+  };
+  dialog('Flip a coin', result, qty.node, btn('Flip again', flip, { class: 'add' }));
+  flip();
+}
+
+/* ---------- life, commander damage, player counters, mana ---------- */
+const bumpLife = (i, d) => change(() => { S.fields[i].life += d; }, null, `life${i}`);
+const bumpPlayer = (i, k, d) => change(() => { const pc = S.fields[i].pc; pc[k] = Math.max(0, (pc[k] || 0) + d); }, null, `pc${i}${k}`);
+/* A commander keeps its damage when it leaves and comes back, so it is named by owner and card, not by its place on the board. */
+function commanderKeys() {
+  const out = [];
+  for (let j = 0; j < S.players; j++) {
+    const mine = commandersOf(j);
+    if (!mine.length) out.push({ key: `${j}|?`, owner: j, name: `${S.fields[j].name}'s commander` });
+    for (const c of mine) {
+      const real = c.orig || c.hid || c;
+      out.push({ key: `${j}|${real.o}`, owner: j, name: real.n });
+    }
+  }
+  return out;
+}
+function bumpCommander(i, who, d) {
+  const now = S.fields[i].cd[who.key]?.n || 0;
+  d = Math.max(-now, d);
+  if (!d) return;
+  change(() => {
+    const f = S.fields[i];
+    f.cd[who.key] = { n: now + d, name: who.name, owner: who.owner };
+    if (uses('life')) f.life -= d;
+  }, null, `cd${i}${who.key}`);
+}
+const worstCommander = f => Object.values(f.cd).filter(x => x.n > 0).sort((a, b) => b.n - a.n)[0] || null;
+let spending = false;   // mana: taps take away instead of adding
+const bumpMana = (i, k) => { const m = S.fields[i].mana; m[k] = Math.max(0, (m[k] || 0) + (spending ? -1 : 1)); persist(); render(); };
+function playerBar(i) {
+  const f = S.fields[i], row = [];
+  const worst = uses('cmdr') ? worstCommander(f) : null;
+  const lost = uses('life') && f.life <= 0 || uses('pcount') && f.pc.poison >= 10 || !!worst && worst.n >= LETHAL;
+  if (uses('life')) row.push(el('div', { class: 'lifebox' },
+    btn('−', () => bumpLife(i, -1), { 'aria-label': `${f.name}: life minus one` }),
+    btn(`♥ ${f.life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${f.name}: ${f.life} life. Tap for more` }),
+    btn('+', () => bumpLife(i, 1), { 'aria-label': `${f.name}: life plus one` })));
+  if (uses('cmdr') || uses('pcount')) {
+    const chips = [worst ? el('span', { class: 'pchip' + (worst.n >= LETHAL ? ' bad' : '') }, `⚔ ${worst.n}`) : null,
+      ...(uses('pcount') ? COUNTERS.filter(([k]) => f.pc[k]).map(([k, icon, label]) => el('span', { class: 'pchip' + (k === 'poison' && f.pc[k] >= 10 ? ' bad' : ''), title: label }, `${icon} ${f.pc[k]}`)) : [])].filter(Boolean);
+    row.push(el('button', { type: 'button', class: 'pmore', onclick: () => playerDialog(i), 'aria-label': `${f.name}: counters and commander damage` },
+      ...(chips.length ? chips : [uses('pcount') ? uses('cmdr') ? 'Counters, cmdr dmg' : 'Player counters' : 'Commander damage'])));
+  }
+  const mana = uses('mana') ? el('div', { class: 'manabar' },
+    ...MANA.map(k => btn(String(f.mana[k] || 0), () => bumpMana(i, k), { class: `pip pip${k}`, 'aria-label': `${f.name}: ${spending ? 'spend' : 'add'} ${k} mana, ${f.mana[k] || 0} now` })),
+    btn(spending ? 'Spend −' : 'Add +', () => { spending = !spending; render(); }, { class: 'toggle', 'aria-pressed': String(spending), title: 'What a tap on a mana symbol does' }),
+    btn('✕', () => { f.mana = {}; persist(); render(); }, { 'aria-label': `${f.name}: empty mana` })) : null;
+  return row.length || mana ? el('div', { class: 'pbar' + (lost ? ' lost' : '') }, row.length ? el('div', { class: 'prow' }, ...row) : null, mana) : null;
+}
+let lifeBy = 5;
+function playerDialog(i) {
+  const f = S.fields[i], y = $('#overlay .dialog.player')?.scrollTop || 0;
+  const again = fn => () => { fn(); playerDialog(i); };
+  const step = (label, value, down, up, cls = '') => el('div', { class: 'stepper' }, el('span', {}, label),
+    btn('−', again(down), { 'aria-label': `${label} minus one` }), el('output', { class: cls }, String(value)), btn('+', again(up), { 'aria-label': `${label} plus one` }));
+  const parts = [];
+  if (uses('life')) {
+    const by = el('input', { type: 'number', min: 1, max: 999, value: lifeBy, inputmode: 'numeric', 'aria-label': 'Life amount' });
+    const n = () => (lifeBy = Math.min(999, Math.max(1, Math.floor(Number(by.value)) || 1)));
+    const set = el('input', { type: 'number', value: f.life, inputmode: 'numeric', 'aria-label': 'Set life to' });
+    const apply = () => { const v = Math.trunc(Number(set.value)); if (set.value === '' || !Number.isFinite(v)) return toast('Type a number.'); change(() => { S.fields[i].life = Math.max(-999, Math.min(9999, v)); }); playerDialog(i); };
+    set.addEventListener('keydown', e => { if (e.key === 'Enter') apply(); });
+    parts.push(step('♥ Life', f.life, () => bumpLife(i, -1), () => bumpLife(i, 1), f.life <= 0 ? 'zero' : ''),
+      el('div', { class: 'amount' }, el('span', {}, 'By'), btn('−', again(() => bumpLife(i, -n())), { 'aria-label': 'Lose that much life' }), by, btn('+', again(() => bumpLife(i, n())), { 'aria-label': 'Gain that much life' })),
+      el('div', { class: 'amount' }, el('span', {}, 'Set to'), set, btn('Set', apply, { class: 'setlife' })));
+  }
+  if (uses('cmdr')) {
+    const list = commanderKeys(), known = new Set(list.map(x => x.key));
+    // Damage from a commander that is no longer listed still counts.
+    for (const [key, x] of Object.entries(f.cd)) if (x.n && !known.has(key)) list.push({ key, owner: x.owner, name: x.name });
+    parts.push(el('h4', {}, 'Commander damage taken'), ...list.map(who => {
+      const n = f.cd[who.key]?.n || 0, row = step(who.name, n, () => bumpCommander(i, who, -1), () => bumpCommander(i, who, 1), n >= LETHAL ? 'zero' : '');
+      row.firstChild.prepend(dot(who.owner));
+      return row;
+    }));
+  }
+  if (uses('pcount')) parts.push(el('h4', {}, 'Player counters'),
+    ...COUNTERS.map(([k, icon, label]) => step(`${icon} ${label}`, f.pc[k] || 0, () => bumpPlayer(i, k, -1), () => bumpPlayer(i, k, 1), k === 'poison' && f.pc[k] >= 10 ? 'zero' : '')));
+  openId = null;
+  overlay('center', el('div', { class: 'dialog player', role: 'dialog', 'aria-label': f.name }, el('h2', {}, dot(i), f.name), ...parts, btn('Done', closeOverlay, { class: 'add' })));
+  $('#overlay .dialog.player').scrollTop = y;
+}
+
+/* ---------- untap all ---------- */
+/* Cards that stay tapped: noted "Doesn't untap", or their own text (or an Aura's or Equipment's on them) says so. */
+function staysTapped(c) {
+  if (c.notes.some(x => /^doesn.t untap/i.test(x.t))) return true;
+  const says = (x, attached) => !x.fd && !noAbilities().has(x.id) && (CardDB.textOf(x.o, x.face) || '').split('\n').some(line =>
+    /doesn['’]t untap during/i.test(line) && !/[:"“]|\btarget\b|^(When|At|If)\b/i.test(line) && /^(Enchanted|Equipped)\b/i.test(line) === attached && !/^(Each|Creatures|Lands|Permanents)\b/i.test(line));
+  return says(c, false) || kids(c.id).some(k => says(k, true));
+}
+function untapField(i) {
+  const tapped = Object.values(S.cards).filter(c => c.tapped && sideOf(c) === i && inPlay(c));
+  if (!tapped.length) return toast(`Nothing is tapped on ${S.fields[i].name}'s field.`);
+  const stay = new Set(tapped.filter(staysTapped).map(c => c.id));
+  const stunned = tapped.filter(c => !stay.has(c.id) && countersOn(c, 'stun') > 0).map(c => c.id);
+  const go = tapped.filter(c => !stay.has(c.id) && !stunned.includes(c.id)).map(c => c.id);
+  if (go.length || stunned.length) change(() => {
+    go.forEach(id => { S.cards[id].tapped = false; });
+    // A stun counter comes off instead.
+    for (const id of stunned) {
+      const c = S.cards[id], k = Object.keys(c.custom).find(x => x.toLowerCase() === 'stun' && c.custom[x] > 0), next = { ...c.custom, [k]: c.custom[k] - 1 };
+      if (!next[k]) delete next[k];
+      c.custom = next;
+    }
+    restack(go);
+  });
+  toast([`${go.length} untapped`, stay.size ? `${stay.size} stay${stay.size === 1 ? 's' : ''} tapped` : null, stunned.length ? `${stunned.length} lost a stun counter instead` : null].filter(Boolean).join('. '), 3200);
+}
+function flipCard(c) { c.face = (c.face + 1) % c.faces.length; if (!c.host && c.section !== 'Commander') c.section = naturalSection(c); }
+
+/* ---------- full phase tracker ---------- */
+const STEPS = [['Untap', null], ['Upkeep', 'u'], ['Draw', null], ['Main 1', null], ['Combat', 'c'], ['Main 2', null], ['End', 'e']];
+const stepNow = () => S.phase.seq === S.seq ? S.phase.i : 0;
+function setStep(i) {
+  S.phase = { seq: S.seq, i };
+  persist(); drawSteps(); clearNotices();
+  const key = STEPS[i][1];
+  if (key && phaseCount(key) && !phaseDone(key)) addNotice(`${PHASES[key][1]}: ${itemNames(phaseItems(key)) || 'the monarch draws a card'}`, { label: 'Open', run: () => phaseDialog(key) });
+}
+function nextStep() { const i = stepNow(); if (i >= STEPS.length - 1) tryEndTurn(); else setStep(i + 1); }
+function drawSteps() {
+  const bar = $('#steps');
+  bar.hidden = !uses('phases');
+  if (bar.hidden) return bar.replaceChildren();
+  const now = stepNow();
+  bar.replaceChildren(dot(S.active), ...STEPS.map(([label], i) => btn(label, () => setStep(i), { class: 'step' + (i === now ? ' now' : ''), 'aria-pressed': String(i === now) })),
+    btn(now === STEPS.length - 1 ? 'End turn' : 'Next', nextStep, { class: 'add', id: 'nextstep' }));
+}
+
+/* ---------- library and hand ----------
+   Both hold oracle ids only, because every Undo step is a copy of the whole board. */
+const HIDDEN_DEST = { hand: 'hand', top: 'library top', bottom: 'library bottom' };
+const stub = o => { const e = CardDB.info(o); return { o, n: e?.n || 'Unknown card', faces: e?.f || UNKNOWN.faces, face: 0 }; };
+function putZone(dest, i, o) {
+  if (dest === 'hand') S.zones.hand[i].push(o);
+  else if (dest === 'top') S.zones.lib[i].unshift(o);
+  else S.zones.lib[i].push(o);
+}
+/* A card leaving the field. One nobody has identified cannot be kept: there is nothing to look it up by. */
+function stash(dest, owner, card) { if (!card.fd) putZone(dest, owner, card.o); }
+const zoneButtons = i => uses('library') ? [
+  btn(`Library (${S.zones.lib[i].length})`, () => libraryView(i), { class: 'zonebtn libbtn' }),
+  btn(`Hand (${S.zones.hand[i].length})`, () => handView(i), { class: 'zonebtn handbtn' })] : [];
+/* Looks up normal art for cards whose listed picture is a special one. */
+function plainArt(list) {
+  for (const o of new Set(list)) {
+    const e = CardDB.info(o);
+    if (!e?.s || ART[o] || PICKED[o]) continue;
+    CardDB.plainPrinting(e).then(better => {
+      if (!better) return;
+      ART[o] = better;
+      try { localStorage.setItem(ART_STORE, JSON.stringify(ART)); } catch {}
+      if (!drag) render();
+    });
+  }
+}
+function drawCards(i, n) {
+  n = Math.min(n, S.zones.lib[i].length);
+  if (!n) { toast(`${S.fields[i].name}'s library is empty.`); return; }
+  let got;
+  change(() => { EV.quiet = true; got = S.zones.lib[i].splice(0, n); S.zones.hand[i].push(...got); }, `${S.fields[i].name} draws ${n}`);
+  plainArt(got);
+}
+function shuffleLibrary(i) {
+  if (!S.zones.lib[i].length) return toast(`${S.fields[i].name}'s library is empty.`);
+  change(() => { EV.quiet = true; S.zones.lib[i] = shuffled(S.zones.lib[i]); }, `${S.fields[i].name} shuffles`);
+  toast(`${S.fields[i].name}'s library shuffled`);
+}
+/* One card out of the library or hand. `at` is its place in that list. */
+function zoneMove(i, zone, at, dest, { field = i, tapped = false } = {}) {
+  const o = S.zones[zone][i][at];
+  if (o === undefined) return;
+  const s = stub(o), from = zone === 'hand' ? 'hand' : 'library', who = S.fields[i].name;
+  if (['field', 'stack'].includes(dest) && !CardDB.info(o)) return toast('This card is not in the saved card list.');
+  let made = null;
+  const label = dest === 'field' ? null : dest === 'stack' ? `${who} puts ${s.n} on the stack from ${from}`
+    : `${who}: ${s.n} from ${from} to ${dest === 'grave' ? 'graveyard' : HIDDEN_DEST[dest] || dest}`;
+  change(() => {
+    EV.quiet = true;
+    S.zones[zone][i].splice(at, 1);
+    if (dest === 'field') {
+      const c = newCard({ o, n: s.n, faces: s.faces, token: false }, field);
+      c.owner = i; c.tapped = tapped; c.group = newGroup();
+      (EV.from = new Map()).set(c.id, `From ${from}`);
+      normalize();
+      if (field === i) joinPile(c);
+      made = c.id;
+    } else if (dest === 'stack') S.stack.push({ id: newStackId(), o, n: s.n, by: i, owner: i, kind: 'spell', fi: 0 });
+    else if (dest === 'grave' || dest === 'exile') addToPile(dest, i, s);
+    else putZone(dest, i, o);
+  }, label);
+  if (made) plainArt([o]);
+  return made;
+}
+/* A grid of cards; each is { o, at, n } and a tap calls pick. */
+const zoneGrid = (list, pick, chosen = null) => el('div', { class: 'pilebody' }, list.length ? el('div', { class: 'pilegrid' }, ...list.map(x => {
+  const s = stub(x.o);
+  return el('button', { type: 'button', class: 'pilecard' + (chosen?.has(x.at) ? ' chosen' : ''), data: { at: x.at }, 'aria-label': s.n, onclick: () => pick(x) },
+    cardImage(s), x.n > 1 ? el('span', { class: 'times' }, `×${x.n}`) : null);
+})) : el('p', { class: 'nocards' }, 'Empty'));
+function zoneShell(label, title, i, ...content) {
+  return el('div', { class: 'pileview', role: 'dialog', 'aria-label': label },
+    el('div', { class: 'pilehead' }, el('h2', {}, dot(i), `${S.fields[i].name} · ${title}`), btn('Close', dismiss)), ...content);
+}
+
+/* ---------- hand and mulligans ----------
+   Commander rule: the first mulligan is free, after that one card goes to the bottom for each further one. */
+let bottoming = null;   // { i, need, picked } while a kept hand puts cards on the bottom
+function newHand(i, again) {
+  change(() => {
+    EV.quiet = true;
+    const all = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]);
+    S.zones.hand[i] = all.splice(0, 7); S.zones.lib[i] = all;
+    S.mull[i] = again ? (S.mull[i] ?? 0) + 1 : 0;
+  }, `${S.fields[i].name} ${again ? 'mulligans' : 'draws an opening hand'}`);
+  plainArt(S.zones.hand[i]);
+  handView(i);
+}
+function keepHand(i) {
+  const need = Math.min(S.zones.hand[i].length, Math.max(0, (S.mull[i] ?? 0) - 1));
+  if (need) { bottoming = { i, need, picked: new Set() }; return handView(i); }
+  change(() => { EV.quiet = true; S.mull[i] = null; }, `${S.fields[i].name} keeps ${S.zones.hand[i].length}`);
+  handView(i);
+}
+function finishBottom() {
+  const { i, need, picked } = bottoming;
+  if (picked.size !== need) return toast(`Pick ${need}.`);
+  bottoming = null;
+  change(() => {
+    EV.quiet = true;
+    const hand = S.zones.hand[i];
+    S.zones.lib[i].push(...hand.filter((_, at) => picked.has(at)));
+    S.zones.hand[i] = hand.filter((_, at) => !picked.has(at));
+    S.mull[i] = null;
+  }, `${S.fields[i].name} keeps ${S.zones.hand[i].length - need}`);
+  handView(i);
+}
+function handView(i) {
+  if (bottoming && bottoming.i !== i) bottoming = null;
+  const hand = S.zones.hand[i], lib = S.zones.lib[i], list = hand.map((o, at) => ({ o, at, n: 1 }));
+  const opening = S.mull[i] !== null;
+  openId = null;
+  if (bottoming) {
+    const b = bottoming;
+    return overlay('center', zoneShell('Hand', 'Hand', i,
+      el('p', { class: 'status' }, `Put ${b.need} card${b.need > 1 ? 's' : ''} on the bottom: ${b.picked.size} picked.`),
+      el('div', { class: 'pileactions' }, btn('Put on the bottom', finishBottom, { class: 'add', id: 'bottomdone', disabled: b.picked.size === b.need ? false : '' }), btn('Back', () => { bottoming = null; handView(i); })),
+      zoneGrid(list, x => { b.picked.has(x.at) ? b.picked.delete(x.at) : b.picked.size < b.need && b.picked.add(x.at); handView(i); }, b.picked)),
+      () => { bottoming = null; closeOverlay(); });
+  }
+  const nextCost = Math.max(0, (S.mull[i] ?? 0));
+  overlay('center', zoneShell('Hand', `Hand (${hand.length})`, i,
+    opening && hand.length ? el('p', { class: 'status' }, `Mulligans: ${S.mull[i]}. Another one ${nextCost ? `costs ${nextCost} card${nextCost > 1 ? 's' : ''}` : 'is free'}.`) : null,
+    el('div', { class: 'pileactions' },
+      opening && hand.length ? btn('Keep hand', () => keepHand(i), { class: 'add', id: 'keephand' }) : null,
+      opening && hand.length ? btn('Mulligan', () => newHand(i, true), { class: 'danger', id: 'mulligan' }) : null,
+      !hand.length && lib.length ? btn('Opening hand (7)', () => newHand(i, false), { class: 'add', id: 'openinghand' }) : null,
+      lib.length && !(opening && hand.length) ? btn('Draw', () => { drawCards(i, 1); handView(i); }, { class: 'add' }) : null,
+      !opening && hand.length ? btn('Discard at random', () => { zoneMove(i, 'hand', rand(S.zones.hand[i].length), 'grave'); handView(i); }) : null,
+      !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o))); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
+      !opening && hand.length ? btn('Shuffle into library', () => { change(() => { EV.quiet = true; S.zones.lib[i] = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]); S.zones.hand[i] = []; }, `${S.fields[i].name} shuffles their hand into the library`); handView(i); }) : null,
+      !hand.length && !lib.length ? btn('Import a deck…', () => importDialog(i), { class: 'add' }) : null),
+    zoneGrid(list, x => zoneCard(i, 'hand', x.at, () => handView(i)))));
+}
+
+/* ---------- library ---------- */
+function libraryView(i) {
+  const lib = S.zones.lib[i], n = lib.length;
+  const many = n > 1 ? howMany(n, 1) : null, x = () => many ? many.value() : 1;
+  const mill = (dest, word) => () => {
+    const k = x();
+    change(() => { EV.quiet = true; S.zones.lib[i].splice(0, k).forEach(o => addToPile(dest, i, stub(o))); }, `${S.fields[i].name}: top ${k} to ${word}`);
+    libraryView(i); toast(`Top ${k} to ${word}`);
+  };
+  openId = null;
+  overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Library' },
+    el('h2', {}, dot(i), `${S.fields[i].name} · Library (${n})`),
+    many?.node,
+    n ? el('div', { class: 'actions' },
+      btn('Draw', () => { drawCards(i, x()); libraryView(i); }, { class: 'add' }), btn('Shuffle', () => { shuffleLibrary(i); libraryView(i); }, { class: 'zonebtn' }),
+      btn('Look at top', () => peekView(i, 'top', x())), btn('Look at bottom', () => peekView(i, 'bottom', x())),
+      btn('Top to graveyard', mill('grave', 'graveyard'), { class: 'danger' }), btn('Top to exile', mill('exile', 'exile'), { class: 'exilebtn' }),
+      btn('Search library', () => searchLibrary(i), { class: 'add' }), btn('Hand', () => handView(i), { class: 'zonebtn' }))
+      : el('p', { class: 'where' }, 'The library is empty. Build the deck anywhere you like, then paste its list here.'),
+    n > 1 ? el('small', { class: 'hint' }, 'Quantity counts for Draw, Look at and Top to.') : null,
+    btn(n ? 'Import another deck…' : 'Import a deck…', () => importDialog(i), { class: n ? '' : 'add' }),
+    btn('Close', closeOverlay, { class: 'cancel' })));
+}
+/* The top or bottom cards, the topmost (or lowest) first. */
+function peekView(i, end, n) {
+  const lib = S.zones.lib[i];
+  n = Math.min(n, lib.length);
+  if (n < 1) return libraryView(i);
+  plainArt(end === 'top' ? lib.slice(0, n) : lib.slice(-n));
+  const list = Array.from({ length: n }, (_, k) => { const at = end === 'top' ? k : lib.length - 1 - k; return { o: lib[at], at, n: 1 }; });
+  openId = null;
+  const rest = word => () => {
+    change(() => {
+      EV.quiet = true;
+      const l = S.zones.lib[i], part = shuffled(end === 'top' ? l.splice(0, n) : l.splice(-n));
+      word === 'bottom' ? l.push(...part) : l.unshift(...part);
+    }, `${S.fields[i].name}: ${n} to the ${word} in random order`);
+    libraryView(i);
+  };
+  overlay('center', zoneShell('Library', `${end === 'top' ? 'Top' : 'Bottom'} ${n}`, i,
+    el('p', { class: 'where' }, end === 'top' ? 'First is the top card. Tap a card to move it.' : 'First is the bottom card. Tap a card to move it.'),
+    el('div', { class: 'pileactions' }, btn('Back', () => libraryView(i)), btn('All to bottom, random order', rest('bottom'), { class: 'zonebtn' }), btn('Shuffle library', () => { shuffleLibrary(i); libraryView(i); }, { class: 'zonebtn' })),
+    zoneGrid(list, x => zoneCard(i, 'lib', x.at, dest => peekView(i, end, n - (dest && dest !== end ? 1 : 0))))), () => libraryView(i));
+}
+let libQuery = '';
+function searchLibrary(i, keep = false) {
+  if (!keep) libQuery = '';
+  const input = el('input', { type: 'search', placeholder: 'Name or type', value: libQuery, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search library' });
+  const box = el('div', { class: 'libhits' });
+  const fill = () => {
+    libQuery = input.value;
+    const q = libQuery.trim().toLowerCase(), seen = new Map();
+    S.zones.lib[i].forEach((o, at) => { if (seen.has(o)) seen.get(o).n++; else seen.set(o, { o, at, n: 1 }); });
+    const list = [...seen.values()].map(x => ({ ...x, s: stub(x.o) })).filter(x => !q || x.s.n.toLowerCase().includes(q) || x.s.faces.some(f => f.t.toLowerCase().includes(q)))
+      .sort((a, b) => a.s.n.localeCompare(b.s.n));
+    box.replaceChildren(zoneGrid(list, x => zoneCard(i, 'lib', S.zones.lib[i].indexOf(x.o), () => searchLibrary(i, true))));
+  };
+  input.addEventListener('input', fill);
+  openId = null;
+  overlay('center', zoneShell('Library', `Library (${S.zones.lib[i].length})`, i, input,
+    el('div', { class: 'pileactions' }, btn('Shuffle and close', () => { closeOverlay(); shuffleLibrary(i); }, { class: 'add', id: 'shuffleclose' }), btn('Back without shuffling', () => libraryView(i))), box), () => libraryView(i));
+  fill();
+}
+/* One card from the hand or library, enlarged. back(dest) is called after it moved, back() when it did not. */
+function zoneCard(i, zone, at, back) {
+  const o = S.zones[zone][i][at];
+  if (o === undefined) return back();
+  const s = stub(o), many = S.players > 1;
+  const go = (dest, opts) => () => {
+    const made = zoneMove(i, zone, at, dest, opts);
+    if (made && chooserRule(S.cards[made])) askType([made], { then: () => back(dest) });
+    else back(dest);
+  };
+  openId = null;
+  overlay('preview', el('div', { class: 'view' },
+    el('div', { class: 'pilebig' }, cardImage(s, true)),
+    el('div', { class: 'panel' }, el('h2', {}, s.n),
+      el('p', { class: 'where' }, `${S.fields[i].name} · ${zone === 'hand' ? 'hand' : 'library'}`),
+      btn('To field', go('field'), { class: 'add' }),
+      btn('To field, tapped', go('field', { tapped: true })),
+      many ? btn('To another field…', () => layerDialog(() => zoneCard(i, zone, at, back), `${s.n}: which field?`, fieldChoices(i, f => go('field', { field: f })()))) : null,
+      uses('stack') ? btn('To the stack', go('stack'), { class: 'stackbtn' }) : null,
+      zone === 'lib' ? btn('To hand', go('hand'), { class: 'zonebtn' }) : null,
+      btn(zone === 'hand' ? 'Discard' : 'To graveyard', go('grave'), { class: 'danger' }),
+      btn('Exile', go('exile'), { class: 'exilebtn' }),
+      btn('To library top', go('top'), { class: 'zonebtn' }), btn('To library bottom', go('bottom'), { class: 'zonebtn' }),
+      textPanel(o, 0),
+      btn('Choose printing…', () => printingDialog(o, () => zoneCard(i, zone, at, back))),
+      btn('Back', () => back(), { class: 'cancel' }))), () => back());
+}
+/* From a graveyard or exile pile to hand or library. */
+function pileToZone(zone, owner, key, dest) {
+  const rec = findRec(zone, owner, key);
+  const go = amount => {
+    change(() => { EV.quiet = true; takeFromPile(zone, owner, key, amount); for (let k = 0; k < amount; k++) putZone(dest, owner, rec.o); },
+      `${S.fields[owner].name}: ${amount > 1 ? `${amount} × ` : ''}${rec.n} from ${ZONES[zone].toLowerCase()} to ${HIDDEN_DEST[dest]}`);
+    afterMove(zone, owner, key);
+    toast(`${amount > 1 ? `${amount} × ` : ''}${rec.n} to ${HIDDEN_DEST[dest]}`);
+  };
+  if (rec.count === 1) return go(1);
+  const many = howMany(rec.count);
+  layerDialog(() => pileCard(zone, owner, key), `${rec.n} to ${HIDDEN_DEST[dest]}`, many.node, btn('Move', () => go(many.value()), { class: 'add' }));
+}
+function pileToLibrary(zone, owner) {
+  // A card that died face down and was never identified cannot go back: it stays in the pile.
+  const list = S.piles[zone][owner].filter(r => r.o !== UNKNOWN.o), n = list.reduce((k, r) => k + r.count, 0);
+  if (!n) return toast('Identify those cards first.');
+  change(() => {
+    EV.quiet = true;
+    S.zones.lib[owner] = shuffled([...S.zones.lib[owner], ...list.flatMap(r => Array(r.count).fill(r.o))]);
+    S.piles[zone][owner] = S.piles[zone][owner].filter(r => r.o === UNKNOWN.o);
+  }, `${S.fields[owner].name} shuffles ${n} from ${ZONES[zone].toLowerCase()} into the library`);
+  pileView(zone, owner);
+  toast(`${n} shuffled into the library`);
+}
+
+/* ---------- deck import ----------
+   The last list of each player is kept on this device, to fill in the box again and to reshuffle for a new game. */
+const DECK_STORE = 'battlefield-decks-v1';
+const readStore = (key, blank) => { try { return JSON.parse(localStorage.getItem(key)) || blank; } catch { return blank; } };
+const writeStore = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { toast('Could not save on this device.'); return false; } };
+const MAX_DECK = 300;
+const SKIP_PART = /^(sideboard|maybeboard|considering|tokens?|tokens? & extras|about|attractions|stickers)$/i;
+const PLAIN_PART = /^(deck|main|mainboard|main deck|maindeck|creatures?|lands?|instants?|sorcer(y|ies)|artifacts?|enchantments?|planeswalkers?|battles?|spells?|other|companion)$/i;
+function parseDeck(text) {
+  const cards = [], cmd = [], missing = [];
+  let part = 'main';
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.trim().replace(/^(\/\/|#+)\s*/, '');
+    if (!line) continue;
+    const head = line.replace(/\s*[([]\s*\d+\s*[)\]]\s*$/, '').replace(/:$/, '').trim();
+    if (/^commanders?$/i.test(head)) { part = 'cmd'; continue; }
+    if (SKIP_PART.test(head)) { part = 'skip'; continue; }
+    if (PLAIN_PART.test(head) && !/^\d/.test(line)) { part = 'main'; continue; }
+    let into = part;
+    if (/^SB:/i.test(line)) continue;
+    const tag = /\[([^\]]*)\]/.exec(line)?.[1] || '';   // Archidekt: [Commander{top}], [Maybeboard{noDeck}{noPrice}]
+    if (/^commander\b/i.test(tag)) into = 'cmd';
+    else if (/^(maybeboard|sideboard)\b|\{noDeck\}/i.test(tag)) into = 'skip';
+    if (/\*CMDR\*/i.test(line)) into = 'cmd';
+    if (into === 'skip') continue;
+    const m = /^(\d+)\s*[xX]?\s+(.+)$/.exec(line);
+    const qty = m ? Math.min(MAX_DECK, Number(m[1])) : 1;
+    if (!qty) continue;
+    const name = (m ? m[2] : line).replace(/\s*\^[^^]*\^/g, '').replace(/\s*\[[^\]]*\]/g, '').replace(/\s*\*[^*]*\*/g, '')
+      .replace(/\s+\([A-Za-z0-9]{2,6}\)(\s+\S+)?\s*$/, '').replace(/\s+#.*$/, '').trim();
+    if (!name) continue;
+    const hit = CardDB.byName(name) || (/\//.test(name) ? CardDB.byName(name.split(/\s*\/+\s*/)[0]) : null);
+    if (!hit) { missing.push({ name, qty, into }); continue; }
+    (into === 'cmd' ? cmd : cards).push({ o: hit.o, n: hit.n, qty });
+  }
+  return { cards, cmd, missing };
+}
+function importDialog(i, text = null) {
+  if (!CardDB.ready) return dataDialog();
+  const box = el('textarea', { rows: 10, placeholder: 'Commander\n1 Krenko, Mob Boss\n\nDeck\n1 Sol Ring\n35 Mountain', 'aria-label': 'Deck list', spellcheck: 'false', autocapitalize: 'off' });
+  box.value = text ?? readStore(DECK_STORE, {})[i]?.text ?? '';
+  layerDialog(() => libraryView(i), `Import a deck: ${S.fields[i].name}`,
+    el('p', { class: 'where' }, 'Paste a text list, one card per line. Exports from Moxfield and Archidekt work. Sideboard and maybeboard are skipped.'),
+    box, btn('Check list', () => { if (!box.value.trim()) return toast('Paste a list first.'); reviewDeck(i, box.value, parseDeck(box.value)); }, { class: 'add', id: 'checkdeck' }));
+  $('#overlay .dialog').classList.add('wide');
+}
+const canLead = o => { const e = CardDB.info(o), t = e?.f[0].t || ''; return /\bLegendary\b/.test(t) && /\bCreature\b|\bVehicle\b|\bBackground\b|\bSpacecraft\b/.test(t) || /can be your commander/i.test(CardDB.textOf(o) || ''); };
+/* What was found, before anything changes: pick the commander, fix names that were not found. */
+function reviewDeck(i, text, deck) {
+  const total = deck.cards.reduce((n, c) => n + c.qty, 0) + deck.cmd.reduce((n, c) => n + c.qty, 0);
+  const leads = [...new Map([...deck.cmd, ...deck.cards].filter((c, at) => at < deck.cmd.length || canLead(c.o)).map(c => [c.o, c])).values()];
+  const pick = at => {
+    const node = el('select', { 'aria-label': at ? 'Second commander' : 'Commander' }, el('option', { value: '' }, at ? 'No second commander' : 'No commander'),
+      ...leads.map(c => el('option', { value: c.o }, c.n)));
+    node.value = deck.cmd[at]?.o || '';
+    return node;
+  };
+  const first = pick(0), second = pick(1);
+  const rows = deck.missing.map((x, at) => {
+    const guess = CardDB.search(x.name, false, 1)[0];
+    return el('div', { class: 'noterow' }, el('span', {}, `${x.qty} × ${x.name}`), guess ? btn(`Use ${guess.n}`, () => {
+      const missing = deck.missing.filter((_, k) => k !== at), add = { o: guess.o, n: guess.n, qty: x.qty };
+      reviewDeck(i, text, x.into === 'cmd' ? { ...deck, cmd: [...deck.cmd, add], missing } : { ...deck, cards: [...deck.cards, add], missing });
+    }) : el('small', {}, 'no match'));
+  });
+  const replaces = S.zones.lib[i].length + S.zones.hand[i].length;
+  layerDialog(() => importDialog(i, text), 'Check the deck',
+    el('p', { class: 'now' }, `${total} cards found`),
+    leads.length ? el('h4', {}, 'Commander') : null, leads.length ? first : null, leads.length > 1 ? second : null,
+    rows.length ? el('h4', {}, `Not found (${rows.length})`) : null, rows.length ? el('div', { class: 'copylist' }, ...rows) : null,
+    rows.length ? el('small', { class: 'hint' }, 'Lines that stay here are left out.') : null,
+    replaces ? el('p', { class: 'warn' }, `Replaces the ${replaces} cards now in ${S.fields[i].name}'s library and hand.`) : null,
+    btn('Use this deck', () => {
+      const lead = [...new Set([first.value, second.value].filter(Boolean))];
+      const list = [...deck.cards, ...deck.cmd].flatMap(c => Array(c.qty).fill(c.o));
+      for (const o of lead) list.splice(list.indexOf(o), 1);
+      if (list.length > MAX_DECK) return toast(`A deck can hold ${MAX_DECK} cards here.`);
+      if (!list.length) return toast('No cards to add.');
+      useDeck(i, list, lead, text);
+    }, { class: 'add', id: 'usedeck' }));
+}
+function useDeck(i, list, lead, text) {
+  const all = readStore(DECK_STORE, {});
+  all[i] = { list, cmd: lead, text };
+  writeStore(DECK_STORE, all);
+  let left = 0;
+  change(() => {
+    EV.quiet = true;
+    S.zones.lib[i] = shuffled(list); S.zones.hand[i] = []; S.mull[i] = null;
+    if (!lead.length) return;
+    // The new deck's commanders replace those waiting in the command zone. One that is out on the field stays.
+    for (const c of commandersOf(i)) if (waiting(c) && !lead.includes(c.o)) delete S.cards[c.id];
+    for (const o of lead) {
+      const have = commandersOf(i);
+      if (have.some(c => (c.orig?.o ?? c.hid?.o ?? c.o) === o)) continue;
+      if (have.length >= MAX_COMMANDERS) { left++; continue; }
+      const s = stub(o), c = newCard({ o, n: s.n, faces: s.faces, token: false }, i);
+      c.commander = true; c.section = 'Commander'; c.group = newGroup();
+    }
+  }, `${S.fields[i].name} imports a deck of ${list.length + lead.length}`);
+  plainArt(lead);
+  handView(i);
+  toast(left ? 'Deck ready. The commander on the field was kept, so the new one was not added.' : `${list.length} cards shuffled into the library`);
+}
+
+/* ---------- the stack ---------- */
+const newStackId = () => 's' + S.nextId++;
+const PERMANENT = ['Creature', 'Artifact', 'Enchantment', 'Planeswalker', 'Land', 'Battle'];
+const stackItem = id => S.stack.find(x => x.id === id);
+const stackName = x => x.kind === 'ability' ? `${x.n} (ability)` : x.kind === 'copy' ? `${x.n} (copy)` : x.n;
+const stackStub = x => ({ ...stub(x.o), n: x.n, face: x.fi || 0, ...(CardDB.info(x.o) || !x.faces ? {} : { faces: x.faces }) });
+function addToStack(entry, by) {
+  change(() => { S.stack.push({ id: newStackId(), o: entry.o, n: entry.n, by, owner: by, kind: 'spell', fi: 0 }); }, `${S.fields[by].name} casts ${entry.n}`);
+  plainArt([entry.o]);
+}
+function abilityToStack(id) {
+  const c = S.cards[id], f = face(c);
+  // A token looked up online is not in the saved list, so its picture is kept with the item.
+  change(() => { S.stack.push({ id: newStackId(), o: c.o, n: f.n, by: sideOf(c), owner: c.owner, kind: 'ability', fi: c.face, ...(CardDB.info(c.o) ? {} : { faces: structuredClone(c.faces) }) }); }, `${S.fields[sideOf(c)].name}: ability of ${f.n} on the stack`);
+  toast(`Ability of ${f.n} on the stack`);
+}
+/* Leaves the stack. dest: 'resolve', 'grave', 'exile', 'hand' or null. Copies and abilities just go away, except a copy of a permanent spell, which becomes a token. */
+function offStack(id, dest) {
+  const x = stackItem(id);
+  if (!x) return;
+  const s = stackStub(x), permanent = pileTypes(s).some(t => PERMANENT.includes(t));
+  let made = null;
+  const how = dest === 'resolve' ? 'resolves' : dest === 'grave' ? 'countered' : dest === 'exile' ? 'exiled from the stack' : dest === 'hand' ? 'back to hand' : 'taken off the stack';
+  change(() => {
+    EV.quiet = true;
+    S.stack = S.stack.filter(y => y.id !== id);
+    if (x.kind === 'ability') return;
+    if (dest === 'resolve' && permanent) {
+      const c = newCard({ o: x.o, n: s.n, faces: s.faces, token: x.kind === 'copy' }, x.by);
+      c.owner = x.owner; c.tcopy = x.kind === 'copy'; c.group = newGroup();
+      (EV.from = new Map()).set(c.id, 'From the stack');
+      normalize();
+      if (c.owner === c.field) joinPile(c);
+      made = c.id;
+    } else if (x.kind === 'copy' || !dest) return;
+    else if (dest === 'hand') putZone('hand', x.owner, x.o);
+    else addToPile(dest === 'exile' ? 'exile' : 'grave', x.owner, s);
+  }, `${stackName(x)} ${how}`);
+  toast(`${stackName(x)}: ${how}`);
+  if (made && chooserRule(S.cards[made])) askType([made]);
+}
+function drawStack() {
+  const bar = $('#stackbar');
+  bar.hidden = !uses('stack');
+  if (bar.hidden) return bar.replaceChildren();
+  const list = [...S.stack].reverse();
+  bar.replaceChildren(el('strong', {}, `Stack (${list.length})`),
+    el('div', { class: 'stackrow' }, ...list.map((x, at) => el('button', { type: 'button', class: 'stackitem' + (at ? '' : ' top'), data: { item: x.id }, onclick: () => stackDialog(x.id), 'aria-label': `${stackName(x)}, ${at ? `${at + 1} from the top` : 'top of the stack'}` },
+      cardImage(stackStub(x)), dot(x.by, 'owner'), x.kind === 'spell' ? null : el('span', { class: 'kind' }, x.kind === 'copy' ? 'COPY' : 'ABILITY')))),
+    list.length ? btn('Resolve top', () => offStack(S.stack.at(-1).id, 'resolve'), { class: 'add', id: 'resolvetop' }) : null,
+    btn('+ Stack', () => openSearch(S.active, false, false, { title: 'Add to the stack', onPick: entry => addToStack(entry, S.active) }), { class: 'stackbtn' }));
+}
+function stackDialog(id) {
+  const x = stackItem(id);
+  if (!x) return closeOverlay();
+  const s = stackStub(x), act = dest => () => { closeOverlay(); offStack(id, dest); };
+  const by = el('select', { 'aria-label': 'Whose it is' }, ...Array.from({ length: S.players }, (_, i) => el('option', { value: i }, S.fields[i].name)));
+  by.value = String(x.by);
+  by.addEventListener('change', () => {
+    const to = Number(by.value);
+    // A spell from the search box belongs to whoever is picked; one from a hand keeps its owner.
+    change(() => { const y = stackItem(id); if (y.owner === y.by && y.kind !== 'ability') y.owner = to; y.by = to; }, `${x.n} is ${S.fields[to].name}'s`);
+    stackDialog(id);
+  });
+  const real = x.kind === 'spell';
+  openId = null;
+  overlay('preview', el('div', { class: 'view' }, el('div', { class: 'pilebig' }, cardImage(s, true)),
+    el('div', { class: 'panel' }, el('h2', {}, stackName(x)), el('label', { class: 'span' }, 'Player', by),
+      btn('Resolve', act('resolve'), { class: 'add' }),
+      btn('Countered', act('grave'), { class: 'danger' }),
+      real ? btn('Exile it', act('exile'), { class: 'exilebtn' }) : null,
+      real && uses('library') ? btn('To hand', act('hand'), { class: 'zonebtn' }) : null,
+      btn('Copy it', () => { closeOverlay(); change(() => { S.stack.push({ ...structuredClone(x), id: newStackId(), kind: x.kind === 'ability' ? 'ability' : 'copy' }); }, `${x.n} copied on the stack`); }, { class: 'stackbtn' }),
+      btn('Draw arrow…', () => { closeOverlay(); startArrow(id); }),
+      btn('Take off the stack', act(null)),
+      textPanel(x.o, x.fi || 0),
+      btn('Close', closeOverlay, { class: 'cancel' }))));
+}
+
+/* ---------- arrows ----------
+   Drawn over the board between two cards, or from something on the stack. They follow the cards and go when the turn ends. */
+let arrowing = null;   // where the new arrow starts
+const arrowName = id => S.cards[id] ? face(S.cards[id]).n : stackItem(id)?.n || null;
+function startArrow(id) { attaching = null; exiling = null; arrowing = id; render(); }
+function addArrow(a, b) {
+  if (!S.arrows.some(x => x.a === a && x.b === b)) S.arrows.push({ a, b });
+  persist(); render();
+}
+function clearArrows() { S.arrows = []; persist(); render(); }
+const arrowNode = id => document.querySelector(`#board .card[data-id="${id}"], #stackbar [data-item="${id}"]`)
+  || [...document.querySelectorAll('#board .stack.compact')].find(n => n.dataset.ids.split(',').includes(id))?.querySelector('.card') || null;
+/* The part of a card that shows: behind a fan only its name strip. Null when it is scrolled out of sight. */
+function arrowSpot(id) {
+  const n = arrowNode(id);
+  if (!n) return null;
+  const r = n.getBoundingClientRect(), strip = n.matches('.attached, .piled');
+  const x = r.left + r.width / 2, y = strip ? r.top + 8 : r.top + r.height / 2;
+  const boxes = n.closest('#stackbar') ? [n.closest('.stackrow')] : [n.closest('.body'), $('#board')];
+  if (boxes.some(b => { const q = b.getBoundingClientRect(); return x < q.left || x > q.right || y < q.top || y > q.bottom; })) return null;
+  return { x, y, r: strip ? 8 : Math.min(r.width, r.height) * .3 };
+}
+function drawArrows() {
+  const svg = $('#arrows'), before = S.arrows.length;
+  S.arrows = S.arrows.filter(x => arrowName(x.a) && arrowName(x.b));
+  if (S.arrows.length !== before) persist();
+  const clear = $('#cleararrows');
+  clear.hidden = !S.arrows.length;
+  clear.textContent = `Clear arrows (${S.arrows.length})`;
+  const make = (tag, props) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) n.setAttribute(k, v); return n; };
+  const out = [];
+  for (const { a, b } of drag ? [] : S.arrows) {
+    const p = arrowSpot(a), q = arrowSpot(b);
+    if (!p || !q) continue;
+    const len = Math.hypot(q.x - p.x, q.y - p.y) || 1, ux = (q.x - p.x) / len, uy = (q.y - p.y) / len;
+    const sx = p.x + ux * Math.min(p.r, len * .2), sy = p.y + uy * Math.min(p.r, len * .2), ex = q.x - ux * Math.min(q.r, len * .2), ey = q.y - uy * Math.min(q.r, len * .2);
+    const colour = COLORS[S.cards[a] ? sideOf(S.cards[a]) : stackItem(a).by][1], bx = ex - ux * 16, by = ey - uy * 16;
+    const line = { x1: sx, y1: sy, x2: bx, y2: by, 'stroke-linecap': 'round' }, head = `${ex},${ey} ${bx - uy * 10},${by + ux * 10} ${bx + uy * 10},${by - ux * 10}`;
+    out.push(make('line', { ...line, stroke: '#000', 'stroke-width': 9 }), make('polygon', { points: head, fill: colour, stroke: '#000', 'stroke-width': 4, 'stroke-linejoin': 'round' }),
+      make('line', { ...line, stroke: colour, 'stroke-width': 5 }), make('polygon', { points: head, fill: colour }));
+  }
+  svg.replaceChildren(...out);
+}
+let arrowFrame = 0;
+const moveArrows = () => { if (S.arrows.length && !arrowFrame) arrowFrame = requestAnimationFrame(() => { arrowFrame = 0; drawArrows(); }); };
+
+/* ---------- card text and rulings ---------- */
+let textOpen = false, rulingsOf = null;   // remembered, because the window is drawn again when a picture arrives
+function textPanel(o, faceIndex) {
+  const info = CardDB.info(o);
+  if (!info) return null;
+  const text = CardDB.textOf(o, faceIndex), f = info.f[faceIndex] || info.f[0];
+  const box = el('div', { class: 'rulings' });
+  const load = async () => {
+    rulingsOf = o;
+    box.replaceChildren(el('p', { class: 'where' }, 'Looking up rulings…'));
+    let list = null;
+    try { list = await CardDB.rulings(o); } catch {}
+    box.replaceChildren(...(list === null ? [el('p', { class: 'where' }, 'Could not load the rulings. They need an internet connection.'), btn('Try again', load)]
+      : list.length ? list.map(r => el('p', {}, el('small', {}, r.d), ' ', r.t)) : [el('p', { class: 'where' }, 'No rulings for this card.')]));
+  };
+  if (rulingsOf === o) load(); else box.append(btn('Rulings', load));
+  const more = el('details', { class: 'more cardtext', ...(textOpen ? { open: '' } : {}) }, el('summary', {}, 'Card text'),
+    el('p', { class: 'where' }, [f.mc, f.t].filter(Boolean).join(' · ')),
+    ...(text === null ? [btn('Update card data to see the text', dataDialog)] : (text || 'No rules text.').split('\n').filter(Boolean).map(t => el('p', {}, t))), box);
+  more.addEventListener('toggle', () => { textOpen = more.open; });
+  return more;
+}
+
+/* ---------- choosing a printing ----------
+   One choice per card name, for every copy, remembered for later games. Kept outside the board, so Undo does not touch it. */
+const PICKED_STORE = 'battlefield-art-picked-v1';
+let PICKED = {};
+const artOf = o => PICKED[o] || ART[o];
+function printingDialog(o, back) {
+  const name = CardDB.info(o)?.n || 'Card';
+  const grid = el('div', { class: 'pilegrid prints' }), status = el('p', { class: 'where', role: 'status' }, 'Looking up printings…');
+  const more = btn('Show more', () => load(), { hidden: '' });
+  let next = null, shown = 0;
+  const use = f => {
+    if (f) PICKED[o] = f; else delete PICKED[o];
+    writeStore(PICKED_STORE, PICKED);
+    render(); back();
+    toast(f ? `${name}: printing chosen` : `${name}: normal picture`);
+  };
+  async function load() {
+    more.hidden = true;
+    try {
+      const page = await CardDB.printings(o, next);
+      next = page.next; shown += page.list.length;
+      grid.append(...page.list.map(p => el('button', { type: 'button', class: 'print' + (PICKED[o]?.[0].img === p.f[0].img ? ' chosen' : ''), onclick: () => use(p.f) },
+        el('img', { src: p.f[0].img, alt: '', loading: 'lazy' }), el('small', {}, `${p.set} · ${p.code} ${p.no} · ${p.year}`))));
+      status.textContent = shown ? `${shown}${next ? '+' : ''} printing${shown === 1 ? '' : 's'}, newest first. The choice counts for every copy of this card.` : 'Scryfall lists no printings for this card.';
+      more.hidden = !next;
+    } catch { status.textContent = 'Could not load the printings. They need an internet connection.'; more.textContent = 'Try again'; more.hidden = false; }
+  }
+  openId = null;
+  overlay('center', el('div', { class: 'pileview', role: 'dialog', 'aria-label': 'Choose a printing' },
+    el('div', { class: 'pilehead' }, el('h2', {}, `Printing: ${name}`), btn('Back', back)), status,
+    PICKED[o] ? btn('Use the normal picture', () => use(null)) : null,
+    el('div', { class: 'pilebody' }, grid, more)), back);
+  load();
+}
+
+/* ---------- match history ----------
+   A finished game is written down when the game is reset. */
+const MATCH_STORE = 'battlefield-matches-v1', MAX_MATCHES = 200;
+const spanText = ms => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+function matchesDialog() {
+  const list = readStore(MATCH_STORE, []);
+  const rows = list.map((g, at) => el('div', { class: 'match' },
+    el('div', { class: 'matchhead' }, el('b', {}, new Date(g.t).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })),
+      el('small', {}, `${g.turns} round${g.turns === 1 ? '' : 's'}${g.start ? ` · ${spanText(g.t - g.start)}` : ''}`),
+      btn('✕', () => layerDialog(matchesDialog, 'Delete this game?', btn('Delete', () => { writeStore(MATCH_STORE, readStore(MATCH_STORE, []).filter((_, k) => k !== at)); matchesDialog(); }, { class: 'danger' })), { 'aria-label': 'Delete this game' })),
+    ...g.players.map((p, i) => el('p', { class: g.win === i ? 'won' : '' }, g.win === i ? '🏆 ' : '', p.n, p.c.length ? el('small', {}, ` ${p.c.join(' + ')}`) : null)),
+    g.win == null ? el('small', { class: 'hint' }, 'No winner written down') : null));
+  layerDialog(featuresDialog, 'Match history', el('div', { class: 'copylist tall' }, ...(rows.length ? rows : [el('p', { class: 'where' }, 'No games yet. When you reset a game you can save it here.')])));
+  $('#overlay .dialog').classList.add('wide');
+}
+/* The extra rows in the Reset window, and what they do before and after the board is cleared. */
+function resetExtras() {
+  const result = el('select', { 'aria-label': 'Match history' }, el('option', { value: 'no' }, 'Don’t save'), el('option', { value: '' }, 'Save, no winner'),
+    ...Array.from({ length: S.players }, (_, i) => el('option', { value: i }, `${S.fields[i].name} won`)));
+  result.value = S.turn > 1 ? '' : 'no';
+  const decks = readStore(DECK_STORE, {}), have = [...Array(8).keys()].filter(i => decks[i]?.list?.length && (S.zones.lib[i].length || S.zones.hand[i].length));
+  const again = el('input', { type: 'checkbox', id: 'keepdecks' });
+  again.checked = true;
+  return {
+    nodes: [uses('library') && have.length ? el('label', { class: 'check' }, again, 'Keep decks and shuffle them') : null,
+      el('label', { class: 'span' }, 'Match history', result)].filter(Boolean),
+    before() {
+      if (result.value === 'no') return;
+      const game = { t: Date.now(), start: S.started, turns: S.turn, win: result.value === '' ? null : Number(result.value),
+        players: Array.from({ length: S.players }, (_, i) => ({ n: S.fields[i].name, c: commandersOf(i).map(c => (c.orig || c.hid || c).n) })) };
+      writeStore(MATCH_STORE, [game, ...readStore(MATCH_STORE, [])].slice(0, MAX_MATCHES));
+    },
+    after() {
+      const keep = uses('library') && again.checked;
+      S.zones = { lib: perPlayer((_, i) => keep && have.includes(i) ? shuffled(decks[i].list) : []), hand: perPlayer(() => []) };
+      S.mull = perPlayer(() => null); S.stack = []; S.arrows = []; S.phase = { seq: 0, i: 0 }; S.started = null;
+      for (const f of S.fields) Object.assign(f, { life: START_LIFE, pc: {}, cd: {}, mana: {} });
+    }
+  };
+}
+
+/* ---------- keyboard ---------- */
+const SHORTCUTS = [
+  ['Turn and view', [['Space', 'End turn'], ['Q', 'Next phase', 'phases'], ['U', 'Untap all, active player'], ['1 – 8', 'Show one player full size'], ['0', 'Show all players'], ['[  ]', 'Smaller / bigger cards'],
+    ['Shift+G', 'View graveyard *'], ['Shift+E', 'View exile *'], ['N', 'Create a token *'], ['O', 'Flip a coin'], ['I', 'This list'], ['Esc', 'Close, or clear the selection']]],
+  ['Cards under the mouse, or selected', [['T', 'Tap / untap'], ['F', 'Flip a double-faced card'], ['Z', 'Turn face down / up'], ['X', 'Make a token copy'], ['W', 'Draw an arrow'], ['K', 'Ability to the stack', 'stack'],
+    ['G', 'To graveyard'], ['E', 'To exile'], ['R', 'Remove'], ['H', 'To hand', 'library'], ['L', 'To library top', 'library'], ['B', 'To library bottom', 'library'], ['Ctrl+A', 'Select all *']]],
+  ['Counters, power and toughness', [['J', 'Counters window'], ['+  −', '+1/+1 or -1/-1 counter'], ['Ctrl+1 / 3', 'All counters up / down'], ['Ctrl+2', 'Double all counters'], ['Alt+1 / 3', 'Power up / down'], ['Alt+2 / 4', 'Toughness up / down']]],
+  ['Library', [['D', 'Draw *', 'library'], ['S', 'Shuffle *', 'library'], ['V', 'View library *', 'library'], ['P', 'Look at the top cards *', 'library']]],
+  ['Undo', [['Ctrl+Z', 'Undo'], ['Ctrl+Y', 'Redo']]]
+];
+function shortcutsDialog() {
+  layerDialog(featuresDialog, 'Keyboard shortcuts', el('div', { class: 'copylist tall keys' }, ...SHORTCUTS.flatMap(([title, list]) => {
+    const rows = list.filter(([, , need]) => !need || uses(need));
+    return rows.length ? [el('h4', {}, title), ...rows.map(([k, what]) => el('p', {}, el('kbd', {}, k), el('span', {}, what)))] : [];
+  })), el('small', { class: 'hint' }, '* The field under the mouse, otherwise the active player’s. Keys for a feature that is off are not listed. Off while typing or while a window is open.'));
+  $('#overlay .dialog').classList.add('wide');
+}
+/* The field under the mouse; otherwise the one shown full size, or the active player's. */
+function keyField() {
+  const node = mouseAt && document.elementsFromPoint(mouseAt.x, mouseAt.y).map(n => n.closest('#board .field')).find(Boolean);
+  return node ? Number(node.dataset.field) : focus ?? S.active;
+}
+const keyAllowed = (name, list) => ['h', 'l', 'b'].includes(name) ? uses('library') : name === 'k' ? uses('stack') && !list[0].fd : true;
+/* Keys that need no card. True when the key was one of them. */
+function globalKey(e, key, ctrl) {
+  if (e.altKey) return false;
+  if (ctrl) {
+    if (key !== 'a' || e.shiftKey) return false;
+    const node = mouseAt && document.elementsFromPoint(mouseAt.x, mouseAt.y).map(n => n.closest('#board .field')).find(Boolean);
+    const only = node ? Number(node.dataset.field) : focus;
+    setSel(Object.values(S.cards).filter(c => c.field < S.players && (only === null || c.field === only) && !waiting(c) && !isEmblem(c)).map(c => c.id));
+    return true;
+  }
+  const i = keyField();
+  if (e.shiftKey && (key === 'g' || key === 'e')) { if (!e.repeat) pileView(key === 'g' ? 'grave' : 'exile', i); return true; }
+  if (e.shiftKey && /^[a-z]$/.test(key)) return false;
+  if (key === '[' || key === ']') { S.size = Math.max(0, Math.min(SIZES.length - 1, S.size + (key === ']' ? 1 : -1))); persist(); render(); return true; }
+  if (/^[0-8]$/.test(key)) {
+    const p = Number(key) - 1;
+    if (p < S.players) { focus = p < 0 || focus === p ? null : p; render(); }
+    return true;
+  }
+  const run = { u: () => untapField(S.active), o: coinDialog, i: shortcutsDialog, n: () => openSearch(i, true),
+    ...(uses('phases') ? { q: nextStep } : {}),
+    ...(uses('library') ? { d: () => { drawCards(i, 1); }, s: () => shuffleLibrary(i), v: () => S.zones.lib[i].length ? searchLibrary(i) : libraryView(i), p: () => topDialog(i) } : {}) };
+  if (!Object.hasOwn(run, key)) return false;
+  if (!e.repeat) run[key]();
+  return true;
+}
+function topDialog(i) {
+  const n = S.zones.lib[i].length;
+  if (!n) return toast(`${S.fields[i].name}'s library is empty.`);
+  const many = howMany(n, 1);
+  dialog(`Look at the top: ${S.fields[i].name}`, many.node, btn('Look', () => peekView(i, 'top', many.value()), { class: 'add' }));
+}
+
+/* ---------- start ---------- */
+function renderExtras() { drawSteps(); drawStack(); drawArrows(); }
+function initExtras() {
+  PICKED = readStore(PICKED_STORE, {});
+  $('#features').addEventListener('click', featuresDialog);
+  $('#cleararrows').addEventListener('click', clearArrows);
+  document.addEventListener('scroll', moveArrows, true);
+  window.addEventListener('resize', moveArrows);
+}

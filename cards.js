@@ -12,7 +12,8 @@ const CardDB = (() => {
   // Older saved lists still work, without the newer parts.
   // 12 stores printed keywords and reads base power/toughness setters and dies / enters triggers.
   // 13 reads conditions, counting, filters, graveyard bonuses, lost and quoted abilities, whose upkeep it is, and combat triggers.
-  const SCHEMA = 13;
+  // 14 keeps the rules text itself.
+  const SCHEMA = 14;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
 
@@ -668,7 +669,8 @@ const CardDB = (() => {
     if (!token && (c.set_type === 'alchemy' || (c.digital && c.name.startsWith('A-')))) return null;
     const fs = faces(c);
     // Texts to read, one per printed face that has its own picture.
-    const sources = (c.image_uris || !c.card_faces?.[0]?.image_uris)
+    const one = !!(c.image_uris || !c.card_faces?.[0]?.image_uris);   // one picture, so one block of text
+    const sources = one
       ? [[c.oracle_text ?? c.card_faces?.[0]?.oracle_text, c.card_faces?.[0]?.name ?? c.name]]
       : c.card_faces.map(f => [f.oracle_text, f.name]);
     const r = sources.flatMap(([text, name], i) => parseStatics(text, name, i));
@@ -685,6 +687,7 @@ const CardDB = (() => {
       ...(sources.every(([text]) => !(text || '').replace(/\([^)]*\)/g, '').trim()) ? { na: 1 } : {}),   // no abilities
       ...(c.keywords?.length ? { kw: c.keywords.map(k => k.toLowerCase()) } : {}),
       ...((c.keywords || []).includes('Changeling') || /is every creature type/i.test(alltext) ? { cl: 1 } : {}),
+      ot: one ? [c.oracle_text ?? (c.card_faces || []).map(f => `${f.name}\n${f.oracle_text || ''}`.trim()).join('\n\n')] : c.card_faces.map(f => f.oracle_text || ''),
       s: isSpecial(c) ? 1 : 0,
       m: c.cmc ?? c.card_faces?.[0]?.cmc ?? 0,
       c: [...new Set(c.colors || (c.card_faces || []).flatMap(f => f.colors || []))].join('')
@@ -842,11 +845,11 @@ const CardDB = (() => {
       return { card, key, squash: key.replace(/ /g, ''), words: key.split(' ') };
     });
   }
-  let typeCache = null;
+  let typeCache = null, nameMap = null;
   let cardIdx = [], tokenIdx = [], emblemIdx = [], cardVocab = [], tokenVocab = [], emblemVocab = [];
   const isEmblem = c => /^Emblem\b/.test(c.f?.[0]?.t || '');
   function use(list, stamp, version = 1) {
-    updated = stamp; schema = version; typeCache = null;
+    updated = stamp; schema = version; typeCache = null; nameMap = null;
     cards = list.filter(c => !c.k);
     tokens = list.filter(c => c.k);
     byOracle = new Map(cards.map(c => [c.o, c]));
@@ -974,6 +977,43 @@ const CardDB = (() => {
     return safe;
   }
 
+  /* ---------- names, text, rulings and printings ---------- */
+  /* A card by its exact name, capitals and accents aside. Either half of a two-part name will do. */
+  function byName(name) {
+    if (!nameMap) {
+      nameMap = new Map();
+      const add = (key, c) => { if (key && !nameMap.has(key)) nameMap.set(key, c); };
+      for (const c of cards) add(norm(c.n), c);
+      // The first half before the second, so "Fire" is Fire // Ice.
+      for (const c of cards) add(norm(c.n.split('//')[0]), c);
+      for (const c of cards) { c.n.split('//').forEach(half => add(norm(half), c)); c.f.forEach(f => add(norm(f.n), c)); }
+    }
+    return nameMap.get(norm(name)) || null;
+  }
+  const textOf = (oracle, faceIndex = 0) => { const t = infoBy.get(oracle)?.ot; return t ? t[faceIndex] ?? t[0] ?? '' : null; };
+  async function ask(url) {
+    const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+    if (res.status === 404) return { data: [] };
+    if (!res.ok) throw new Error(`Scryfall answered ${res.status}.`);
+    return res.json();
+  }
+  const rulingCache = new Map();
+  async function rulings(oracle) {
+    if (rulingCache.has(oracle)) return rulingCache.get(oracle);
+    const id = infoBy.get(oracle)?.id;
+    if (!id) return [];
+    const list = ((await ask(`${API}/cards/${id}/rulings`)).data || []).map(r => ({ d: r.published_at, t: r.comment }));
+    rulingCache.set(oracle, list);
+    return list;
+  }
+  /* Every English printing, newest first, a page at a time. */
+  async function printings(oracle, next = null) {
+    const page = await ask(next || `${API}/cards/search?order=released&dir=desc&unique=prints&include_extras=true&q=${encodeURIComponent(`oracleid:${oracle} lang:en`)}`);
+    const list = (page.data || []).filter(c => c.image_uris || c.card_faces?.[0]?.image_uris)
+      .map(c => ({ id: c.id, set: c.set_name, code: (c.set || '').toUpperCase(), no: c.collector_number, year: (c.released_at || '').slice(0, 4), f: faces(c) }));
+    return { list, next: page.has_more ? page.next_page : null };
+  }
+
   /* ---------- tokens made by a card ---------- */
   const makesTokens = oracle => !!byOracle.get(oracle)?.tk?.length;
   async function tokensFor(oracle) {
@@ -1018,7 +1058,8 @@ const CardDB = (() => {
   const info = oracle => infoBy.get(oracle);
   const rulesFor = (oracle, faceIndex = 0) => schema < MIN_RULES ? [] : (ruleBy.get(oracle) || []).filter(r => r.fi === faceIndex);
 
-  return { load, download, importFile, search, creatureTypes, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics,
+  return { load, download, importFile, search, creatureTypes, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics, byName, textOf, rulings, printings,
+    get hasText() { return cards.length > 0 && schema >= 14; },
     get hasRules() { return cards.length > 0 && schema >= MIN_RULES; },
     get hasLoyalty() { return cards.length > 0 && schema >= 4; },
     get schemaNow() { return schema; },

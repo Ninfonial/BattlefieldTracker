@@ -1,6 +1,6 @@
 // Keeps the app itself available offline. Newest version is used whenever online.
 const CACHE = 'battlefield-v1';
-const FILES = ['./', 'index.html', 'style.css', 'cards.js', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
+const FILES = ['./', 'index.html', 'style.css', 'cards.js', 'extras.js', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 // Card images that were shown once stay here, so they also show offline. Its own cache: an app update does not touch it.
 const IMAGES = 'battlefield-images-v1', MAX_IMAGES = 800;
 let added = 0;
