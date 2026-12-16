@@ -133,7 +133,7 @@ Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even 
 | **Player counters** | Poison (red at 10), energy, experience, rad and tickets. |
 | **Mana tracker** | Tap a color to add, or switch the button to *Spend*. Empties when the turn ends. Not part of Undo. |
 | **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat, Main 2, End, with a *Next* button. |
-| **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work), then draw, search, shuffle, look at the top or bottom, and mulligan. The first mulligan is free; after that one card goes to the bottom for each. |
+| **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work), then draw, search, shuffle, look at the top or bottom, and mulligan. Pick the mulligan rule when you reset the game or before an opening hand: *first free, then one fewer card each*; *unlimited free*; or *unlimited free, draw 10, return 3* (the 3 are shuffled in). |
 | **The stack** | Spells and abilities in order. *Resolve top* puts a permanent on the field and anything else in the graveyard. |
 
 In the same menu: **Flip a coin**, **Match history** (games are saved when you reset), **Keyboard shortcuts** and **Clear arrows**.

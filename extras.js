@@ -303,20 +303,30 @@ function zoneShell(label, title, i, ...content) {
 }
 
 /* ---------- hand and mulligans ----------
-   Commander rule: the first mulligan is free, after that one card goes to the bottom for each further one. */
-let bottoming = null;   // { i, need, picked } while a kept hand puts cards on the bottom
+   One rule for the whole table (S.opts.mull), picked in the Reset window or before an opening hand is drawn. */
+const MULLIGANS = [['cmdr', 'First free, then one fewer card each'], ['free', 'Unlimited free'], ['ten', 'Unlimited free, draw 10, return 3']];
+const mullRule = () => MULLIGANS.some(([k]) => k === S.opts.mull) ? S.opts.mull : 'cmdr';
+function mullSelect(then = null) {
+  const node = el('select', { 'aria-label': 'Mulligan rule' }, ...MULLIGANS.map(([k, label]) => el('option', { value: k }, label)));
+  node.value = mullRule();
+  if (then) node.addEventListener('change', () => { S.opts.mull = node.value; persist(); then(); });
+  return node;
+}
+/* How many cards have to go back when this hand is kept. */
+const owed = i => Math.min(S.zones.hand[i].length, Math.max(0, S.zones.hand[i].length - 7) + (mullRule() === 'cmdr' ? Math.max(0, (S.mull[i] ?? 0) - 1) : 0));
+let bottoming = null;   // { i, need, picked } while a kept hand puts cards back
 function newHand(i, again) {
   change(() => {
     EV.quiet = true;
     const all = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]);
-    S.zones.hand[i] = all.splice(0, 7); S.zones.lib[i] = all;
+    S.zones.hand[i] = all.splice(0, mullRule() === 'ten' ? 10 : 7); S.zones.lib[i] = all;
     S.mull[i] = again ? (S.mull[i] ?? 0) + 1 : 0;
   }, `${S.fields[i].name} ${again ? 'mulligans' : 'draws an opening hand'}`);
   plainArt(S.zones.hand[i]);
   handView(i);
 }
 function keepHand(i) {
-  const need = Math.min(S.zones.hand[i].length, Math.max(0, (S.mull[i] ?? 0) - 1));
+  const need = owed(i);
   if (need) { bottoming = { i, need, picked: new Set() }; return handView(i); }
   change(() => { EV.quiet = true; S.mull[i] = null; }, `${S.fields[i].name} keeps ${S.zones.hand[i].length}`);
   handView(i);
@@ -329,6 +339,8 @@ function finishBottom() {
     EV.quiet = true;
     const hand = S.zones.hand[i];
     S.zones.lib[i].push(...hand.filter((_, at) => picked.has(at)));
+    // Draw 10, return 3: the returned cards are shuffled in, not left on the bottom.
+    if (mullRule() === 'ten') S.zones.lib[i] = shuffled(S.zones.lib[i]);
     S.zones.hand[i] = hand.filter((_, at) => !picked.has(at));
     S.mull[i] = null;
   }, `${S.fields[i].name} keeps ${S.zones.hand[i].length - need}`);
@@ -340,20 +352,21 @@ function handView(i) {
   const opening = S.mull[i] !== null;
   openId = null;
   if (bottoming) {
-    const b = bottoming;
+    const b = bottoming, ten = mullRule() === 'ten';
     return overlay('center', zoneShell('Hand', 'Hand', i,
-      el('p', { class: 'status' }, `Put ${b.need} card${b.need > 1 ? 's' : ''} on the bottom: ${b.picked.size} picked.`),
-      el('div', { class: 'pileactions' }, btn('Put on the bottom', finishBottom, { class: 'add', id: 'bottomdone', disabled: b.picked.size === b.need ? false : '' }), btn('Back', () => { bottoming = null; handView(i); })),
+      el('p', { class: 'status' }, `${ten ? 'Return' : 'Put'} ${b.need} card${b.need > 1 ? 's' : ''} ${ten ? 'to the library' : 'on the bottom'}: ${b.picked.size} picked.`),
+      el('div', { class: 'pileactions' }, btn(ten ? 'Return and shuffle' : 'Put on the bottom', finishBottom, { class: 'add', id: 'bottomdone', disabled: b.picked.size === b.need ? false : '' }), btn('Back', () => { bottoming = null; handView(i); })),
       zoneGrid(list, x => { b.picked.has(x.at) ? b.picked.delete(x.at) : b.picked.size < b.need && b.picked.add(x.at); handView(i); }, b.picked)),
       () => { bottoming = null; closeOverlay(); });
   }
-  const nextCost = Math.max(0, (S.mull[i] ?? 0));
+  const rule = mullRule(), nextCost = rule === 'cmdr' ? S.mull[i] ?? 0 : 0, back = opening ? owed(i) : 0;
   overlay('center', zoneShell('Hand', `Hand (${hand.length})`, i,
-    opening && hand.length ? el('p', { class: 'status' }, `Mulligans: ${S.mull[i]}. Another one ${nextCost ? `costs ${nextCost} card${nextCost > 1 ? 's' : ''}` : 'is free'}.`) : null,
+    opening && hand.length ? el('p', { class: 'status' }, `Mulligans: ${S.mull[i]}. Another one ${nextCost ? `costs ${nextCost} card${nextCost > 1 ? 's' : ''}` : 'is free'}.${back && rule === 'ten' ? ` Keeping returns ${back}.` : ''}`) : null,
+    !hand.length && lib.length ? el('label', { class: 'span' }, 'Mulligans', mullSelect(() => handView(i))) : null,
     el('div', { class: 'pileactions' },
       opening && hand.length ? btn('Keep hand', () => keepHand(i), { class: 'add', id: 'keephand' }) : null,
       opening && hand.length ? btn('Mulligan', () => newHand(i, true), { class: 'danger', id: 'mulligan' }) : null,
-      !hand.length && lib.length ? btn('Opening hand (7)', () => newHand(i, false), { class: 'add', id: 'openinghand' }) : null,
+      !hand.length && lib.length ? btn(`Opening hand (${rule === 'ten' ? 10 : 7})`, () => newHand(i, false), { class: 'add', id: 'openinghand' }) : null,
       lib.length && !(opening && hand.length) ? btn('Draw', () => { drawCards(i, 1); handView(i); }, { class: 'add' }) : null,
       !opening && hand.length ? btn('Discard at random', () => { zoneMove(i, 'hand', rand(S.zones.hand[i].length), 'grave'); handView(i); }) : null,
       !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o))); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
@@ -788,9 +801,11 @@ function resetExtras() {
   result.value = S.turn > 1 ? '' : 'no';
   const decks = readStore(DECK_STORE, {}), have = [...Array(8).keys()].filter(i => decks[i]?.list?.length && (S.zones.lib[i].length || S.zones.hand[i].length));
   const again = el('input', { type: 'checkbox', id: 'keepdecks' });
+  const mull = mullSelect();   // takes effect with Confirm
   again.checked = true;
   return {
     nodes: [uses('library') && have.length ? el('label', { class: 'check' }, again, 'Keep decks and shuffle them') : null,
+      uses('library') ? el('label', { class: 'span' }, 'Mulligans', mull) : null,
       el('label', { class: 'span' }, 'Match history', result)].filter(Boolean),
     before() {
       if (result.value === 'no') return;
@@ -799,6 +814,7 @@ function resetExtras() {
       writeStore(MATCH_STORE, [game, ...readStore(MATCH_STORE, [])].slice(0, MAX_MATCHES));
     },
     after() {
+      if (uses('library')) S.opts.mull = mull.value;
       const keep = uses('library') && again.checked;
       S.zones = { lib: perPlayer((_, i) => keep && have.includes(i) ? shuffled(decks[i].list) : []), hand: perPlayer(() => []) };
       S.mull = perPlayer(() => null); S.stack = []; S.arrows = []; S.phase = { seq: 0, i: 0 }; S.started = null;
