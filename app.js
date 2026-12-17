@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 20;
+const VERSION = 20.1;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -3166,7 +3166,7 @@ function closeFind() { if ($('#findbar').hidden) return; $('#findbar').hidden = 
    A finger picks the card up as soon as the hold is over. A mouse only arms it: the card comes along once the mouse moves,
    so a slow click is still a click. */
 let press = null, drag = null, swallowClick = false;
-const HOLD = 150, SLOP = 10, NUDGE = 4, SLOW_TAP = 500;
+const HOLD = 150, SLOP = 10, NUDGE = 4, SLOW_TAP = 500, LONG = 500;
 
 document.addEventListener('pointerdown', e => {
   if (!e.isPrimary || e.button > 0) return;
@@ -3177,7 +3177,8 @@ document.addEventListener('pointerdown', e => {
   const ready = () => { if (!press) return; if (!mouse || press.far) startDrag(); else press.armed = true; };
   if (!node) {
     const src = attaching || exiling || arrowing ? null : srcOf(e.target, e.clientX);
-    if (src) { press = { ...at, src, ids: [], id: null, node: src.node, timer: setTimeout(ready, HOLD) }; }
+    if (src) { press = { ...at, src, ids: [], id: null, node: src.node, timer: setTimeout(ready, HOLD),
+      long: src.zone === 'lib' && src.node.matches('.zpile') ? setTimeout(() => holdLibrary(src.i), LONG) : 0 }; }
     return;
   }
   let ids = handle ? members(handle.dataset.group).map(c => c.id) : [node.dataset.id];
@@ -3198,7 +3199,7 @@ document.addEventListener('pointermove', e => {
   press.nx = e.clientX; press.ny = e.clientY;
   const far = Math.hypot(press.nx - press.x, press.ny - press.y);
   if (press.handle) { if (far > SLOP) { clearTimeout(press.timer); startDrag(); } return; }   // the handle drags straight away
-  if (press.mouse) { press.far ||= far > NUDGE; if (press.armed && press.far) startDrag(); }
+  if (press.mouse) { press.far ||= far > NUDGE; if (press.far) clearTimeout(press.long); if (press.armed && press.far) startDrag(); }
   else if (far > SLOP) cancelPress();   // a finger that moves first is scrolling
 });
 document.addEventListener('pointerup', e => {
@@ -3253,7 +3254,14 @@ document.addEventListener('contextmenu', e => {
   if (card) openCtx(e.clientX, e.clientY, card.dataset.id, tileIds(card)); else closeCtx();
 });
 
-function cancelPress() { if (press) clearTimeout(press.timer); press = null; }
+function cancelPress() { if (press) { clearTimeout(press.timer); clearTimeout(press.long); } press = null; }
+/* The library was held without moving: its window instead of a card. */
+function holdLibrary(i) {
+  if (drag) endDrag(false);
+  cancelPress();
+  swallowClick = true;
+  libraryView(i);
+}
 function startDrag() {
   const p = press; press = null;
   const src = p?.src;
@@ -3271,7 +3279,7 @@ function startDrag() {
   document.querySelectorAll('.hcard.up').forEach(n => n.classList.remove('up'));
   if (src) (p.node.querySelector('.zslot') || p.node).classList.add('lifted');
   p.ids.forEach(id => document.querySelector(`#board .card[data-id="${id}"]`)?.classList.add('lifted'));
-  drag = { src, inWindow, node: p.node, t: p.t, big: p.big, tile: p.wholeTile, handle: p.handle, multi: p.ids.length > 1 && !p.handle, ids: p.ids, id: p.id, x: p.nx, y: p.ny, pointer: p.pointer, ghost, dock, target: null, moved: p.mouse, sx: p.x, sy: p.y };
+  drag = { src, long: p.long, inWindow, node: p.node, t: p.t, big: p.big, tile: p.wholeTile, handle: p.handle, multi: p.ids.length > 1 && !p.handle, ids: p.ids, id: p.id, x: p.nx, y: p.ny, pointer: p.pointer, ghost, dock, target: null, moved: p.mouse, sx: p.x, sy: p.y };
   moveDrag();
   drag.raf = requestAnimationFrame(autoScroll);
 }
@@ -3353,6 +3361,7 @@ function findTarget() {
 }
 function moveDrag() {
   if (Math.hypot(drag.x - drag.sx, drag.y - drag.sy) > SLOP) drag.moved = true;
+  if (drag.moved) clearTimeout(drag.long);
   drag.ghost.style.transform = `translate(${drag.x}px, ${drag.y}px)`;
   document.querySelectorAll('.over').forEach(n => n.classList.remove('over'));
   drag.target = drag.moved ? findTarget() : null;
@@ -3383,6 +3392,7 @@ function autoScroll() {
 }
 function endDrag(drop) {
   const d = drag; drag = null;
+  clearTimeout(d.long);
   cancelAnimationFrame(d.raf);
   d.ghost.remove(); d.dock.remove(); $('#insline')?.remove();
   document.body.classList.remove('dragging');

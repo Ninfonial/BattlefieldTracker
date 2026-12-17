@@ -10,7 +10,7 @@ const OPTIONS = [
   ['pcount', 'Player counters', 'Poison, energy, experience, rad and tickets.'],
   ['mana', 'Mana tracker', 'Empties when the turn ends. Not part of Undo.'],
   ['phases', 'Full phase tracker', 'Untap to End step, under the top bar.'],
-  ['library', 'Library and hand', 'A hand and a library on every field. Right-click the library for its menu.'],
+  ['library', 'Library and hand', 'A hand and a library on every field. Tap the library to draw, hold it to open it.'],
   ['stack', 'The stack', 'K sends the card under the mouse. A small window shows what is waiting.']
 ];
 const uses = k => !!S.opts?.[k];
@@ -166,8 +166,10 @@ function playerDialog(i) {
     const list = commanderKeys(), known = new Set(list.map(x => x.key));
     // Damage from a commander that is no longer listed still counts.
     for (const [key, x] of Object.entries(f.cd)) if (x.n && !known.has(key)) list.push({ key, owner: x.owner, name: x.name });
+    // Rows go by player. Only when a player has two commanders does the row say which one.
+    const label = who => `${S.fields[who.owner].name}${list.filter(x => x.owner === who.owner).length > 1 ? ` (${who.key.endsWith('|?') ? 'not named' : who.name})` : ''}`;
     parts.push(el('h4', {}, 'Commander damage taken'), ...list.map(who => {
-      const n = f.cd[who.key]?.n || 0, row = step(who.name, n, () => bumpCommander(i, who, -1), () => bumpCommander(i, who, 1), n >= LETHAL ? 'zero' : '');
+      const n = f.cd[who.key]?.n || 0, row = step(label(who), n, () => bumpCommander(i, who, -1), () => bumpCommander(i, who, 1), n >= LETHAL ? 'zero' : '');
       row.firstChild.prepend(dot(who.owner));
       return row;
     }));
@@ -260,6 +262,7 @@ function drawCards(i, n) {
 function shuffleLibrary(i) {
   if (!S.zones.lib[i].length) return toast(`${S.fields[i].name}'s library is empty.`);
   change(() => { EV.quiet = true; S.zones.lib[i] = shuffled(S.zones.lib[i]); }, `${S.fields[i].name} shuffles`);
+  shimmy(i);
   toast(`${S.fields[i].name}'s library shuffled`);
 }
 /* One card out of the library or hand. `at` is its place in that list. */
@@ -321,6 +324,7 @@ function newHand(i, again) {
     S.zones.hand[i] = all.splice(0, mullRule() === 'ten' ? 10 : 7); S.zones.lib[i] = all;
     S.mull[i] = again ? (S.mull[i] ?? 0) + 1 : 0;
   }, `${S.fields[i].name} ${again ? 'mulligans' : 'draws an opening hand'}`);
+  shimmy(i);
   plainArt(S.zones.hand[i]);
   handView(i);
 }
@@ -343,6 +347,7 @@ function finishBottom() {
     S.zones.hand[i] = hand.filter((_, at) => !picked.has(at));
     S.mull[i] = null;
   }, `${S.fields[i].name} keeps ${S.zones.hand[i].length - need}`);
+  if (mullRule() === 'ten') shimmy(i);
   handView(i);
 }
 /* Another player's hand opens as card backs, until Show cards is pressed. It closes again with the window. */
@@ -373,7 +378,7 @@ function handView(i) {
       lib.length && !(opening && hand.length) ? btn('Draw', () => { drawCards(i, 1); handView(i); }, { class: 'add' }) : null,
       !opening && hand.length ? btn('Discard at random', () => { zoneMove(i, 'hand', rand(S.zones.hand[i].length), 'grave'); handView(i); }) : null,
       !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o))); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
-      !opening && hand.length ? btn('Shuffle into library', () => { change(() => { EV.quiet = true; S.zones.lib[i] = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]); S.zones.hand[i] = []; }, `${S.fields[i].name} shuffles their hand into the library`); handView(i); }) : null,
+      !opening && hand.length ? btn('Shuffle into library', () => { change(() => { EV.quiet = true; S.zones.lib[i] = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]); S.zones.hand[i] = []; }, `${S.fields[i].name} shuffles their hand into the library`); shimmy(i); handView(i); }) : null,
       shut && hand.length ? btn('Show cards', show, { id: 'showhand' }) : null,
       !hand.length && !lib.length ? btn('Import a deck…', () => importDialog(i), { class: 'add' }) : null),
     zoneGrid(list, x => shut ? show() : zoneCard(i, 'hand', x.at, () => handView(i)), null, { src: 'hand', i, ...(shut ? { back: 1 } : {}) })));
@@ -491,6 +496,7 @@ function pileToLibrary(zone, owner) {
     S.zones.lib[owner] = shuffled([...S.zones.lib[owner], ...list.flatMap(r => Array(r.count).fill(r.o))]);
     S.piles[zone][owner] = S.piles[zone][owner].filter(r => r.o === UNKNOWN.o);
   }, `${S.fields[owner].name} shuffles ${n} from ${ZONES[zone].toLowerCase()} into the library`);
+  shimmy(owner);
   pileView(zone, owner);
   toast(`${n} shuffled into the library`);
 }
@@ -595,6 +601,7 @@ function useDeck(i, list, lead, text) {
       c.commander = true; c.section = 'Commander'; c.group = newGroup();
     }
   }, `${S.fields[i].name} imports a deck of ${list.length + lead.length}`);
+  shimmy(i);
   plainArt(lead);
   handView(i);
   toast(left ? 'Deck ready. The commander on the field was kept, so the new one was not added.' : `${list.length} cards shuffled into the library`);

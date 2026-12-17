@@ -75,7 +75,9 @@ Along the bottom of every field, from left to right: the hand, the library, the 
 
 - **Drop a card on a pile** to send it there. From the field, the graveyard means *destroy* (indestructible cards ask first). From the hand it is a *discard*. A card always goes to its owner's pile, and that pile lights up.
 - **Drag a card out** of the hand, off the top of a pile, or out of an open pile window. Drop an Aura from the hand on a permanent to attach it.
-- **Click** a pile or a hand card to open it. **Right-click** a hand card, or the library, for a menu: draw X, look at or move the top X, random card, play with the top card revealed, and more.
+- **Point at** a hand card to see it twice as large. Its mana cost is shown above it.
+- **Click the library** to draw a card. **Hold** it for half a second to open it.
+- **Click** any other pile or a hand card to open it. **Right-click** a hand card, or the library, for a menu: draw X, look at or move the top X, random card, play with the top card revealed, and more.
 - The lower part of the library means the *bottom*.
 - **Your seat** (under Features) decides whose hand is face up. Pick *Everyone* to see them all.
 - While the library is off, a **Remove** slot appears in the strip during a drag.
@@ -141,7 +143,7 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 | Feature | What it adds |
 |---|---|
 | **Life totals** | Starts at 40. − / + on each field, or tap the number for larger amounts. |
-| **Commander damage** | Counted per commander, red at 21. It also lowers life while Life totals is on. |
+| **Commander damage** | Listed by player (a player with two commanders gets a row for each), red at 21. It also lowers life while Life totals is on. |
 | **Player counters** | Poison (red at 10), energy, experience, rad and tickets. |
 | **Mana tracker** | Tap a color to add, or switch the button to *Spend*. Empties when the turn ends. Not part of Undo. |
 | **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat, Main 2, End, with a *Next* button. |

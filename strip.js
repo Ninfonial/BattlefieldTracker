@@ -21,21 +21,47 @@ const topShown = i => !!S.opts.topUp?.[i];
 const pileTop = (zone, i) => S.piles[zone][i].reduce((best, r) => !best || (r.z || 0) >= (best.z || 0) ? r : best, null);
 const asked = new Set();   // cards whose normal picture was asked for while on top of a library
 function zpile(i, zone, label, count, content, props = {}) {
+  const slot = el('div', { class: 'zslot' + (count > 1 ? ' many' : '') + (count ? '' : ' bare') }, content);
+  if (zone === 'lib' && shimmyAge(i) < SHIMMY) { slot.classList.add('shimmy'); slot.style.setProperty('--since', `-${shimmyAge(i)}ms`); }
   return el('div', { class: `zpile z-${zone}`, ...props, data: { drop: zone, ...(props.data || {}) } },
     el('small', { class: 'zlabel' }, el('span', { class: 'long' }, label), el('span', { class: 'short' }, label[0]), el('b', {}, String(count))),
-    el('div', { class: 'zslot' + (count > 1 ? ' many' : '') + (count ? '' : ' bare') }, content));
+    slot);
+}
+/* The library pile wiggles when it was shuffled. The time is kept, so a redraw in between does not cut it short. */
+const SHIMMY = 620, shuffledAt = {};
+const shimmyAge = i => Date.now() - (shuffledAt[i] || 0);
+function shimmy(i) {
+  shuffledAt[i] = Date.now();
+  document.querySelector(`#board .field[data-field="${i}"] .z-lib .zslot`)?.classList.add('shimmy');
+  setTimeout(() => { if (shimmyAge(i) >= SHIMMY) document.querySelector(`#board .field[data-field="${i}"] .z-lib .zslot`)?.classList.remove('shimmy'); }, SHIMMY + 20);
+}
+/* What a card costs, as the round symbols above it in the hand. Lands have none. */
+const MANA_ART = { W: '#eda834', U: '#1d7fd0', B: '#4b4152', R: '#e8482e', G: '#2f9a4c', C: '#8f8a86', S: '#7fb2c9' };
+function costPips(o) {
+  const cost = CardDB.info(o)?.f.map(f => f.mc).find(Boolean) || '';
+  const list = [...cost.split('//')[0].matchAll(/\{([^}]+)\}/g)].map(m => m[1]);
+  if (!list.length) return null;
+  const box = el('div', { class: 'pips', 'aria-hidden': 'true' }, ...list.map(x => {
+    const parts = x.split('/'), cols = parts.filter(k => k !== 'P').map(k => MANA_ART[k] || '#8d8a92');
+    const n = el('i', {}, parts.includes('P') ? 'Φ' : parts.length > 1 ? '' : x === 'S' ? '❄' : x);
+    n.style.background = cols.length > 1 ? `linear-gradient(135deg, ${cols[0]} 50%, ${cols[1]} 50%)` : cols[0];
+    if (x.length > 1) n.title = x;
+    return n;
+  }));
+  box.style.setProperty('--n', list.length);
+  return box;
 }
 const openOn = fn => ({ role: 'button', tabindex: '-1', onclick: fn });
 function handFan(i) {
   const hand = S.zones.hand[i], n = hand.length, open = seesHand(i), turn = Math.min(4, 36 / Math.max(n, 1));
   return el('div', { class: 'fan' + (open ? ' open' : ''), data: { drop: 'hand', n } }, ...(n ? hand.map((o, at) => {
     const off = at - (n - 1) / 2;
-    const node = el('div', { class: 'hcard', data: { src: 'hand', i, at } }, el('div', { class: 'hface' }, open ? cardImage(stub(o)) : cardBack()));
+    const node = el('div', { class: 'hcard', data: { src: 'hand', i, at } }, el('div', { class: 'hface' }, open ? cardImage(stub(o)) : cardBack(), open ? costPips(o) : null));
     if (open) node.setAttribute('aria-label', stub(o).n);
     node.style.setProperty('--r', `${(off * turn).toFixed(2)}deg`);
     node.style.setProperty('--y', `${(Math.abs(off * turn) * .22).toFixed(2)}px`);
     return node;
-  }) : [el('span', { class: 'fanempty' }, S.zones.lib[i].length ? 'No cards in hand' : 'Right-click the library to import a deck')]));
+  }) : [el('span', { class: 'fanempty' }, S.zones.lib[i].length ? 'No cards in hand' : 'Tap the library to import a deck')]));
 }
 /* A commander in the command zone, its tax above it; an empty slot while it is out on the field. */
 function commandZone(i) {
@@ -66,7 +92,7 @@ function stripNode(i) {
         btn(el('span', {}, 'Untap', el('span', { class: 'long' }, ' all')), () => untapField(i), { class: 'untapbtn', 'aria-label': `Untap all on ${S.fields[i].name}'s field` })),
       on ? handFan(i) : el('div', { class: 'zremove', data: { drop: 'remove' } }, 'Remove')),
     on ? zpile(i, 'lib', 'Library', lib.length, lib.length ? top ? cardImage(stub(top)) : cardBack() : null,
-      { ...openOn(() => libraryView(i)), title: 'Library. Right-click for more', 'aria-label': `Library: ${lib.length}`, data: lib.length ? { src: 'lib', i, at: 0 } : { i } }) : null,
+      { ...openOn(() => tapLibrary(i)), title: 'Click to draw, hold to open, right-click for more', 'aria-label': `Library: ${lib.length}`, data: lib.length ? { src: 'lib', i, at: 0 } : { i } }) : null,
     pile('grave', 'Grave'), pile('exile', 'Exile'), commandZone(i));
 }
 
@@ -78,7 +104,13 @@ function fanAt(fan, x) {
 }
 function raise(fan, node) {
   for (const n of fan.querySelectorAll('.hcard.up')) if (n !== node) n.classList.remove('up');
-  node?.classList.add('up');
+  if (!node || node.classList.contains('up')) return;
+  node.classList.add('up');
+  // Twice the size, half out of the fan; moved just enough to stay inside the field, which would cut it off.
+  const f = node.querySelector('.hface'), w = f.offsetWidth, h = f.offsetHeight, at = node.getBoundingClientRect(), box = node.closest('.field').getBoundingClientRect();
+  const left = at.left - w / 2, top = at.bottom - h * 2.5 - 26;
+  f.style.setProperty('--dx', `${Math.max(0, box.left + 4 - left) - Math.max(0, left + 2 * w - box.right + 4)}px`);
+  f.style.setProperty('--dy', `${Math.min(h / 2, Math.max(0, box.top + 4 - top))}px`);
 }
 function hoverFan(e) {
   if (e.pointerType !== 'mouse') return;
@@ -204,12 +236,17 @@ function dropSrc(s, t) {
   } else srcMove(s, t.dest, { ...(t.field === undefined ? {} : { field: t.field }), ...(t.host ? { host: t.host } : {}) });
 }
 
+/* A quick tap draws; holding opens the library window (holdLibrary in app.js). An empty library opens at once, to import a deck. */
+function tapLibrary(i) {
+  if (attaching || exiling) return;
+  if (S.zones.lib[i].length) drawCards(i, 1); else libraryView(i);
+}
 /* What a tap on it opens. */
 function openSrc(s) {
   if (!srcThere(s)) return;
   if (s.node.matches('.pilecard')) { swallowClick = false; s.node.click(); }
   else if (s.zone === 'hand') s.back ? handView(s.i) : zoneCard(s.i, 'hand', s.at, closeOverlay);
-  else if (s.zone === 'lib') libraryView(s.i);
+  else if (s.zone === 'lib') tapLibrary(s.i);
   else pileView(s.zone, s.i);
 }
 

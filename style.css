@@ -224,7 +224,7 @@ body.dragging .nocards { display:none; }
 .confirmrow { display:flex; flex-direction:row; gap:10px; } .confirmrow button { flex:1; }
 /* Narrow fields: keep the buttons on one row, full-screen button beside the name */
 .field { container-type:inline-size; }
-@container (max-width:420px) {
+@container (max-width:600px) {
   .field header button.endturn { order:1; }
   .field header .zoom { order:1; }
   .field header div.ident { flex:1 1 0; }
@@ -496,9 +496,12 @@ textarea { font:inherit; color:var(--ink); background:#252a34; border:1px solid 
 /* ---------- v20: the card strip (strip.js) ---------- */
 #dock { position:fixed; left:0; right:0; top:0; z-index:20; display:flex; gap:4px; padding:6px; padding-top:max(6px, env(safe-area-inset-top)); background:#000d; }
 .field header .tools .morebtn { font-weight:800; }
+/* Worked out once, on the strip: inside a hand card a share of the width would mean that card's width. */
+@property --sw { syntax:"<length>"; inherits:true; initial-value:50px; }
+@property --sh { syntax:"<length>"; inherits:true; initial-value:70px; }
 .strip { --sw:clamp(32px, min(calc(var(--basecw) * .82), 9.6cqw), 104px); --sh:calc(var(--sw) * 1.396); position:relative; z-index:3; flex:none; display:flex; align-items:flex-end; gap:5px; padding:3px 5px 5px; border-top:1px solid var(--line); background:#12151b; }
-.stripleft { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:2px; }
-.striptools { display:flex; gap:4px; }
+.stripleft { flex:1 1 0; min-width:0; display:flex; align-items:flex-end; gap:4px; }
+.striptools { display:flex; flex-direction:column; align-items:stretch; gap:4px; flex:none; align-self:flex-start; }
 .striptools button { min-height:22px; padding:0 7px; font-size:12px; white-space:nowrap; border-radius:6px; }
 .handbtn.ask { background:var(--accent); color:#171204; font-weight:800; }
 .zpile { flex:none; width:var(--sw); display:flex; flex-direction:column; gap:2px; align-items:center; cursor:pointer; }
@@ -522,11 +525,20 @@ textarea { font:inherit; color:var(--ink); background:#252a34; border:1px solid 
 .zremove { display:flex; align-items:center; justify-content:center; width:min(150px, 100%); height:var(--sh); border:2px dashed #6b7386; border-radius:8px; font-weight:800; color:var(--dim); visibility:hidden; }
 body.dragging .zremove { visibility:visible; } .zremove.over { background:#4a505e; color:#fff; border-color:var(--accent); }
 /* The fan: each slot shrinks as the hand grows, the card in it keeps its size. The last slot is always whole. */
-.fan { display:flex; justify-content:center; height:var(--sh); padding:0 8px; }
-.hcard { position:relative; flex:0 1 calc(var(--sw) * .74); min-width:0; height:100%; touch-action:manipulation; cursor:pointer; }
+.fan { --pip:15px; flex:1 1 0; min-width:0; display:flex; align-items:flex-end; justify-content:center; height:calc(var(--sh) + var(--pip) - 3px); padding:0 8px; }
+.hcard { position:relative; flex:0 1 calc(var(--sw) * .74); min-width:0; height:var(--sh); container-type:inline-size; touch-action:manipulation; cursor:pointer; }
 .hcard:last-child { flex:0 0 var(--sw); }
 .hface { position:absolute; left:0; top:0; width:var(--sw); height:var(--sh); transform:translateY(var(--y)) rotate(var(--r)); transform-origin:50% 100%; transition:transform .09s; box-shadow:-1px 0 4px #000a; border-radius:5% / 3.6%; }
-.hcard.up { z-index:5; } .hcard.up .hface { transform:translateY(-50%) scale(1.2); box-shadow:0 4px 16px #000; }
+.hcard.up { z-index:5; } .hcard.up .hface { transform:translate(var(--dx, 0px), calc(-50% + var(--dy, 0px))) scale(2); box-shadow:0 2px 10px #000; }
+/* The cost above a card: as large as fits over the part of the card that shows, full size on the raised one */
+.pips { --ps:clamp(7px, calc((100cqw - 1px) / var(--n)), var(--pip)); position:absolute; left:0; bottom:calc(100% - 4px); display:flex; pointer-events:none; } .hcard.up .pips { --ps:min(var(--pip), calc(var(--sw) / var(--n))); }
+.pips i { flex:none; width:var(--ps); height:var(--ps); border-radius:50%; display:flex; align-items:center; justify-content:center; font-style:normal; font-weight:800; font-size:calc(var(--ps) * .68); line-height:1; color:#fff; box-shadow:0 0 0 1px #0009, 0 1px 2px #000b; text-shadow:0 0 2px #0009; }
+/* The library was just shuffled */
+.zslot.shimmy { animation:shimmy .62s ease-in-out var(--since, 0ms) both; }
+@keyframes shimmy { 0%, 100% { transform:none; } 12% { transform:translate(-4px, -1px) rotate(-5deg); } 28% { transform:translate(4px, -3px) rotate(5deg); } 44% { transform:translate(-4px, -2px) rotate(-4deg); } 60% { transform:translate(3px, -1px) rotate(4deg); } 78% { transform:translate(-2px, 0) rotate(-2deg); } }
+@media (prefers-reduced-motion:reduce) { .zslot.shimmy { animation:none; } }
+/* Narrow fields: the buttons go back above the fan */
+@container (max-width:440px) { .stripleft { flex-direction:column; align-items:stretch; } .striptools { flex-direction:row; } .fan { --pip:11px; flex:none; } }
 .fanempty { align-self:center; text-align:center; font-size:11px; color:var(--dim); }
 @container (max-width:360px) { .striptools button { padding:0 4px; font-size:11px; letter-spacing:-.02em; } .strip { gap:4px; padding:3px 4px 4px; } .zpile .long, .untapbtn .long { display:none; } .zpile .short { display:inline; } .field header .tools .morebtn { flex:0 0 18px; } }
 /* A thin yellow halo: this card has a reminder for the step that is going on */
