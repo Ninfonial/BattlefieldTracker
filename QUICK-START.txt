@@ -100,6 +100,8 @@ counter and graveyard. Life, mana, library and more are optional: see
    turn. Tap them, or ignore them and end the turn.
  - "Features" in the top bar switches on life, commander damage, player
    counters, mana, phases, library and hand, and the stack.
+ - Point at a card with a mouse (or hold a stylus just above it) to see it
+   large on the other side of the screen.
  - Undo goes back 10 steps.
  - Keyboard: Space = end turn, T = tap, G = graveyard, E = exile,
    K = to the stack, W = draw lines, Ctrl+Z = undo. Press I for the list.

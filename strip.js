@@ -88,8 +88,8 @@ function stripNode(i) {
   return el('footer', { class: 'strip' },
     el('div', { class: 'stripleft' },
       el('div', { class: 'striptools' },
-        on ? btn(S.mull[i] !== null && hand.length ? `Hand ${hand.length}: keep?` : `Hand ${hand.length}`, () => handView(i), { class: 'zonebtn handbtn' + (S.mull[i] !== null && hand.length ? ' ask' : '') }) : null,
-        btn(el('span', {}, 'Untap', el('span', { class: 'long' }, ' all')), () => untapField(i), { class: 'untapbtn', 'aria-label': `Untap all on ${S.fields[i].name}'s field` })),
+        on ? btn(S.mull[i] !== null && hand.length ? `Keep ${hand.length}?` : `Hand ${hand.length}`, () => handView(i), { class: 'zonebtn handbtn' + (S.mull[i] !== null && hand.length ? ' ask' : '') }) : null,
+        btn(el('span', {}, 'Untap', el('span', { class: 'long' }, ' all')), () => untapField(i), { class: 'untapbtn', title: 'Untap all', 'aria-label': `Untap all on ${S.fields[i].name}'s field` })),
       on ? handFan(i) : el('div', { class: 'zremove', data: { drop: 'remove' } }, 'Remove')),
     on ? zpile(i, 'lib', 'Library', lib.length, lib.length ? top ? cardImage(stub(top)) : cardBack() : null,
       { ...openOn(() => tapLibrary(i)), title: 'Click to draw, hold to open, right-click for more', 'aria-label': `Library: ${lib.length}`, data: lib.length ? { src: 'lib', i, at: 0 } : { i } }) : null,
@@ -106,14 +106,11 @@ function raise(fan, node) {
   for (const n of fan.querySelectorAll('.hcard.up')) if (n !== node) n.classList.remove('up');
   if (!node || node.classList.contains('up')) return;
   node.classList.add('up');
-  // Twice the size, half out of the fan; moved just enough to stay inside the field, which would cut it off.
-  const f = node.querySelector('.hface'), w = f.offsetWidth, h = f.offsetHeight, at = node.getBoundingClientRect(), box = node.closest('.field').getBoundingClientRect();
-  const left = at.left - w / 2, top = at.bottom - h * 2.5 - 26;
-  f.style.setProperty('--dx', `${Math.max(0, box.left + 4 - left) - Math.max(0, left + 2 * w - box.right + 4)}px`);
-  f.style.setProperty('--dy', `${Math.min(h / 2, Math.max(0, box.top + 4 - top))}px`);
 }
+/* A mouse, or a stylus held just above the screen. */
+const hovers = e => e.pointerType === 'mouse' || e.pointerType === 'pen' && !e.buttons;
 function hoverFan(e) {
-  if (e.pointerType !== 'mouse') return;
+  if (!hovers(e)) return;
   const fan = e.target.closest?.('.fan');
   for (const f of document.querySelectorAll('.fan')) if (f !== fan && f.querySelector('.up')) raise(f, null);
   if (!fan || drag || !fan.classList.contains('open')) return;
@@ -182,8 +179,8 @@ function stripAt(n) {
 }
 /* The same part on the owner's own field lights up: that is where the card goes. */
 const ownPart = (at, owner) => document.querySelector(`#board .field[data-field="${owner}"] [data-drop="${at.zone}"]`) || at.node;
-/* The lower third of a library means the bottom. */
-const libEnd = at => { const r = at.node.querySelector('.zslot').getBoundingClientRect(); return drag.y > r.top + r.height * .67 ? 'bottom' : 'top'; };
+/* The lower third of a library, of the part that shows, means the bottom. */
+const libEnd = at => { const r = at.node.querySelector('.zslot').getBoundingClientRect(), low = Math.min(r.bottom, at.node.closest('.field').getBoundingClientRect().bottom); return drag.y > r.top + (low - r.top) * .67 ? 'bottom' : 'top'; };
 function stripDrop(at, c) {
   let [dest, label] = at.zone === 'lib' ? (d => [d, `To ${HIDDEN_DEST[d]}`])(libEnd(at)) : DROPS[at.zone];
   const list = drag.ids.map(id => S.cards[id]);
@@ -357,7 +354,9 @@ function paintDue() {
 /* ---------- start ---------- */
 function initStrip() {
   document.addEventListener('pointermove', hoverFan);
-  document.documentElement.addEventListener('pointerleave', () => document.querySelectorAll('.hcard.up').forEach(n => n.classList.remove('up')));
+  const lower = () => document.querySelectorAll('.hcard.up').forEach(n => n.classList.remove('up'));
+  document.documentElement.addEventListener('pointerleave', lower);
+  document.addEventListener('pointerout', e => { if (e.pointerType === 'pen' && !e.relatedTarget) lower(); });
   $('#board').addEventListener('click', e => {
     const fan = e.target.closest('.fan');
     if (!fan) return;

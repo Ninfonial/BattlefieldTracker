@@ -19,7 +19,7 @@ button:disabled { opacity:.35; }
   #board.p7, #board.p8 { grid-template-columns:repeat(4, minmax(0,1fr)); }
 }
 @media (max-width:599px) { #board { grid-template-columns:minmax(0,1fr); } }
-.field { display:flex; flex-direction:column; min-height:0; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+.field { position:relative; display:flex; flex-direction:column; min-height:0; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; overflow:clip; }
 .field.over { outline:3px solid var(--accent); outline-offset:-3px; }
 .field header { display:grid; grid-template-columns:1fr auto; gap:4px; padding:5px; border-bottom:1px solid var(--line); }
 .field header .name { text-align:left; font-weight:700; background:transparent; border:0; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
@@ -222,11 +222,14 @@ body.dragging .nocards { display:none; }
 .fieldpick { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
 .fieldpick button { text-align:left; overflow:hidden; } .fieldpick button[aria-pressed="true"] { outline:3px solid var(--accent); }
 .confirmrow { display:flex; flex-direction:row; gap:10px; } .confirmrow button { flex:1; }
-/* Narrow fields: keep the buttons on one row, full-screen button beside the name */
+/* Fields where the header does not fit on one row: the name, End turn and full size above, the other buttons below.
+   Wider ones keep it on one row; a long name gives way first. */
+.field header { flex-wrap:nowrap; } .field header .ident { flex:0 1 auto; } .field header .tools, .field header .endturn, .field header .zoom { flex:none; }
 .field { container-type:inline-size; }
-@container (max-width:600px) {
+@container (max-width:760px) {
   .field header button.endturn { order:1; }
   .field header .zoom { order:1; }
+  .field header { flex-wrap:wrap; }
   .field header div.ident { flex:1 1 0; }
   .field header .tools { order:2; flex:1 0 100%; flex-wrap:nowrap; }
   .field header .tools button { flex:1 1 auto; min-width:0; padding:1px 2px; font-size:12px; white-space:nowrap; }
@@ -499,15 +502,24 @@ textarea { font:inherit; color:var(--ink); background:#252a34; border:1px solid 
 /* Worked out once, on the strip: inside a hand card a share of the width would mean that card's width. */
 @property --sw { syntax:"<length>"; inherits:true; initial-value:50px; }
 @property --sh { syntax:"<length>"; inherits:true; initial-value:70px; }
-.strip { --sw:clamp(32px, min(calc(var(--basecw) * .82), 9.6cqw), 104px); --sh:calc(var(--sw) * 1.396); position:relative; z-index:3; flex:none; display:flex; align-items:flex-end; gap:5px; padding:3px 5px 5px; border-top:1px solid var(--line); background:#12151b; }
+/* The strip lies over the bottom of the field, which runs on behind it. --cut: how much of its cards is below the field's edge.
+   Its empty parts let the mouse through to the field. The field scrolls far enough for its last cards to clear the strip. */
+.strip, .field .body { --sw:clamp(32px, min(calc(var(--basecw) * .82), 9.6cqw), 104px); --sh:calc(var(--sw) * 1.396); --cut:calc(var(--sh) * .45); }
+.strip { position:absolute; left:0; right:0; bottom:calc(var(--cut) * -1); z-index:3; display:flex; align-items:flex-end; gap:5px; padding:3px 5px 0; pointer-events:none; }
+.strip button, .strip .zpile, .strip .zcmd, .hcard, .fanempty { pointer-events:auto; }
+.field .body { padding-bottom:calc(var(--sh) - var(--cut) + 32px); }
 .stripleft { flex:1 1 0; min-width:0; display:flex; align-items:flex-end; gap:4px; }
-.striptools { display:flex; flex-direction:column; align-items:stretch; gap:4px; flex:none; align-self:flex-start; }
-.striptools button { min-height:22px; padding:0 7px; font-size:12px; white-space:nowrap; border-radius:6px; }
+.striptools { order:2; display:flex; flex-direction:column; align-items:stretch; gap:3px; flex:none; margin-bottom:calc(var(--cut) + 4px); }
+.striptools button { min-height:21px; padding:0 7px; font-size:12px; white-space:nowrap; border-radius:6px; }
+.untapbtn .long { display:none; }
 .handbtn.ask { background:var(--accent); color:#171204; font-weight:800; }
 .zpile { flex:none; width:var(--sw); display:flex; flex-direction:column; gap:2px; align-items:center; cursor:pointer; }
 .zlabel, .ztax { height:20px; display:flex; align-items:center; justify-content:center; gap:3px; font-size:11px; letter-spacing:-.02em; color:var(--dim); white-space:nowrap; } .zlabel b { color:var(--ink); } .zlabel .short { display:none; }
+.strip .zlabel, .strip .ztax output { background:#0f1115d9; border-radius:8px; padding:0 6px; } .strip .zlabel { height:18px; margin-bottom:2px; }
 .zslot { --cw:var(--sw); position:relative; width:var(--sw); height:var(--sh); flex:none; }
-.zslot.bare { border:1px dashed #4a5162; border-radius:5px; display:flex; align-items:center; justify-content:center; }
+.zslot.bare { border:1px dashed #4a5162; border-radius:5px; background:#12151b; display:flex; align-items:center; justify-content:center; padding-bottom:var(--cut); }
+/* What a commander wears stays in the part of the card that shows. */
+.strip .zslot .badges { bottom:var(--cut); } .strip .zslot .fxb { bottom:calc(var(--cut) + 2px); } .strip .zslot .card.sel::after { top:8%; }
 .zslot.many > .art { box-shadow:1px -1px 0 #0b0d11, 2px -2px 0 #6b7386, 3px -3px 0 #0b0d11, 4px -4px 0 #6b7386; }
 .zpile.over .zslot, .fan.over, .zcmd.over { outline:3px solid var(--accent); outline-offset:1px; border-radius:5px; }
 .zslot.lifted > *, .hcard.lifted { opacity:.35; }
@@ -519,17 +531,19 @@ textarea { font:inherit; color:var(--ink); background:#252a34; border:1px solid 
 .zcmd .cmdslot.waiting { width:max(var(--sw), 46px); }
 .ztax { width:100%; gap:1px; justify-content:space-between; } .ztax output { color:var(--ink); font-weight:800; }
 .ztax button { min-height:20px; width:17px; padding:0; font-size:13px; line-height:1; font-weight:800; border-radius:5px; }
-.cmdadd { background:var(--add); min-height:0; padding:0; width:100%; height:100%; font-size:20px; } .cmdadd.slim { width:15px; height:var(--sh); font-size:14px; }
+.cmdadd { background:var(--add); min-height:0; padding:0; width:100%; height:100%; font-size:20px; } .cmdadd.slim { width:15px; height:var(--sh); padding-bottom:var(--cut); font-size:14px; }
 .cmdout { color:var(--accent); opacity:.5; font-size:20px; }
 .cmdslot .badges .taxchip { display:none; }
-.zremove { display:flex; align-items:center; justify-content:center; width:min(150px, 100%); height:var(--sh); border:2px dashed #6b7386; border-radius:8px; font-weight:800; color:var(--dim); visibility:hidden; }
-body.dragging .zremove { visibility:visible; } .zremove.over { background:#4a505e; color:#fff; border-color:var(--accent); }
+.zremove { display:flex; align-items:center; justify-content:center; width:min(150px, 100%); margin-right:auto; height:var(--sh); padding-bottom:var(--cut); border:2px dashed #6b7386; border-radius:8px; font-weight:800; color:var(--dim); visibility:hidden; }
+body.dragging .zremove { visibility:visible; pointer-events:auto; } .zremove.over { background:#4a505e; color:#fff; border-color:var(--accent); }
 /* The fan: each slot shrinks as the hand grows, the card in it keeps its size. The last slot is always whole. */
-.fan { --pip:15px; flex:1 1 0; min-width:0; display:flex; align-items:flex-end; justify-content:center; height:calc(var(--sh) + var(--pip) - 3px); padding:0 8px; }
+.fan { --pip:15px; position:relative; flex:1 1 0; min-width:0; display:flex; align-items:flex-end; justify-content:center; height:calc(var(--sh) + var(--pip) - 3px); padding:0 8px 0 24px; }
+/* While something is dragged, the middle of the fan is a place to drop it, however few cards it holds. */
+body.dragging .fan::before { content:""; position:absolute; left:50%; top:0; bottom:0; width:min(100%, 260px); transform:translateX(-50%); pointer-events:auto; }
 .hcard { position:relative; flex:0 1 calc(var(--sw) * .74); min-width:0; height:var(--sh); container-type:inline-size; touch-action:manipulation; cursor:pointer; }
 .hcard:last-child { flex:0 0 var(--sw); }
 .hface { position:absolute; left:0; top:0; width:var(--sw); height:var(--sh); transform:translateY(var(--y)) rotate(var(--r)); transform-origin:50% 100%; transition:transform .09s; box-shadow:-1px 0 4px #000a; border-radius:5% / 3.6%; }
-.hcard.up { z-index:5; } .hcard.up .hface { transform:translate(var(--dx, 0px), calc(-50% + var(--dy, 0px))) scale(2); box-shadow:0 2px 10px #000; }
+.hcard.up { z-index:5; } .hcard.up .hface { transform:translateY(calc(var(--y) - 16%)) rotate(var(--r)); box-shadow:0 2px 10px #000; }
 /* The cost above a card: as large as fits over the part of the card that shows, full size on the raised one */
 .pips { --ps:clamp(7px, calc((100cqw - 1px) / var(--n)), var(--pip)); position:absolute; left:0; bottom:calc(100% - 4px); display:flex; pointer-events:none; } .hcard.up .pips { --ps:min(var(--pip), calc(var(--sw) / var(--n))); }
 .pips i { flex:none; width:var(--ps); height:var(--ps); border-radius:50%; display:flex; align-items:center; justify-content:center; font-style:normal; font-weight:800; font-size:calc(var(--ps) * .68); line-height:1; color:#fff; box-shadow:0 0 0 1px #0009, 0 1px 2px #000b; text-shadow:0 0 2px #0009; }
@@ -538,9 +552,9 @@ body.dragging .zremove { visibility:visible; } .zremove.over { background:#4a505
 @keyframes shimmy { 0%, 100% { transform:none; } 12% { transform:translate(-4px, -1px) rotate(-5deg); } 28% { transform:translate(4px, -3px) rotate(5deg); } 44% { transform:translate(-4px, -2px) rotate(-4deg); } 60% { transform:translate(3px, -1px) rotate(4deg); } 78% { transform:translate(-2px, 0) rotate(-2deg); } }
 @media (prefers-reduced-motion:reduce) { .zslot.shimmy { animation:none; } }
 /* Narrow fields: the buttons go back above the fan */
-@container (max-width:440px) { .stripleft { flex-direction:column; align-items:stretch; } .striptools { flex-direction:row; } .fan { --pip:11px; flex:none; } }
-.fanempty { align-self:center; text-align:center; font-size:11px; color:var(--dim); }
-@container (max-width:360px) { .striptools button { padding:0 4px; font-size:11px; letter-spacing:-.02em; } .strip { gap:4px; padding:3px 4px 4px; } .zpile .long, .untapbtn .long { display:none; } .zpile .short { display:inline; } .field header .tools .morebtn { flex:0 0 18px; } }
+@container (max-width:440px) { .stripleft { flex-direction:column; align-items:stretch; } .striptools { order:0; flex-direction:row; margin-bottom:0; } .untapbtn .long { display:inline; } .fan { --pip:11px; flex:none; padding:0 8px 0 12px; } .zpile .long { display:none; } .zpile .short { display:inline; } .strip .zlabel, .strip .ztax output { padding:0 3px; } .field .body { padding-bottom:calc(var(--sh) - var(--cut) + 48px); } }
+.fanempty { align-self:flex-start; margin-top:14px; padding:1px 6px; border-radius:8px; background:#0f1115d9; text-align:center; font-size:11px; color:var(--dim); }
+@container (max-width:360px) { .striptools button { padding:0 4px; font-size:11px; letter-spacing:-.02em; } .strip { gap:4px; padding:3px 4px 4px; } .untapbtn .long { display:none; } .field header .tools .morebtn { flex:0 0 18px; } }
 /* A thin yellow halo: this card has a reminder for the step that is going on */
 #board .card.due .art { box-shadow:0 0 0 2px #ffe14d, 0 0 9px 3px #ffe14dbb; }
 /* The stack */
@@ -556,3 +570,18 @@ body.dragging .zremove { visibility:visible; } .zremove.over { background:#4a505
 #arrows .hit { pointer-events:stroke; cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26'%3E%3Cpath d='M5 5L21 21M21 5L5 21' stroke='%23000' stroke-width='7' stroke-linecap='round'/%3E%3Cpath d='M5 5L21 21M21 5L5 21' stroke='%23ff5547' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E") 13 13, not-allowed; }
 #arrows .arrow:hover .ink { stroke:#ff5547; } #arrows .arrow:hover .tip { fill:#ff5547; }
 body.targeting #arrows .hit { pointer-events:none; } body.targeting .field { cursor:crosshair; }
+
+/* ---------- v21 ---------- */
+/* Life, counters and mana between Exile and End turn, when all of it fits there (fitHeaders in extras.js). Otherwise the row under the header. */
+.field header .pbar { order:2; flex:none; flex-wrap:nowrap; margin-left:4px; padding:0; border:0; border-radius:6px; }
+.field header .pbar .prow, .field header .manabar, .field header .lifebox, .field header .pmore { flex:none; }
+.field header .pbar button { min-height:32px; }
+.field header .lifebox button { min-width:30px; } .field header .lifebox .lifenum { min-width:58px; font-size:17px; padding:0 5px; }
+.field header .pmore { flex-wrap:nowrap; white-space:nowrap; }
+.field header .manabar button { flex:none; min-width:30px; padding:0 4px; } .field header .manabar .toggle { min-width:56px; }
+.field.fitting header { flex-wrap:nowrap; } .field.fitting header .ident { flex:none; }
+/* The large picture of the card under the mouse (preview.js). Never in the way: it takes no clicks. */
+#peek { --ph:min(92dvh, max(52dvh, 520px), calc(46vw * 1.396)); position:fixed; z-index:45; top:50%; height:var(--ph); width:calc(var(--ph) / 1.396); transform:translateY(-50%); pointer-events:none; border-radius:4.6% / 3.3%; box-shadow:0 8px 34px #000d; }
+#peek.left { left:14px; } #peek.right { right:14px; }
+#peek .art { position:absolute; inset:0; } #peek .fallback { font-size:20px; padding:18px; }
+.slowlog p { display:flex; flex-wrap:wrap; gap:2px 8px; margin:0; padding:5px 0; border-bottom:1px solid var(--line); } .slowlog time { color:var(--dim); } .slowlog small { color:var(--dim); flex-basis:100%; }

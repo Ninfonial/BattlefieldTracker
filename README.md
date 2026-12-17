@@ -16,6 +16,7 @@ Out of the box it tracks the **battlefield only**. Life, commander damage, playe
 - **Automatic effects.** Anthems, keyword grants and tribal bonuses (*"Other Elves you control get +1/+1"*) are applied for you and removed when the source leaves.
 - **Color-coded effect badge.** One color per effect: solid for one, half and half for two, color-wheel slices for more.
 - **A card strip on every field**: graveyard, exile and command zone as piles you drag cards to and from, plus a hand fan and a library when you switch them on.
+- **Large card preview** while you point at a card with a mouse or a stylus.
 - **Commander zone** for up to two commanders, with commander tax.
 - **Rules helpers**: zero-toughness deaths, the legend rule (LEG badge), planeswalker loyalty, devotion gods, phasing, monarch.
 - **Face-down cards** for morphs and manifests you can't see yet.
@@ -61,9 +62,10 @@ Every field has its own buttons:
 | **Counters** | Add counters to every creature on that field. |
 | **Phase** | Phase everything on that field out, or back in. |
 | **Destroy / Exile** | Send the whole field to graveyards or exile. |
-| **Untap all** | In the strip at the bottom. Untaps that player's cards. |
+| **Untap** | In the strip at the bottom. Untaps all of that player's cards. |
 
 ### Work with a card
+- **Point at a card** with a mouse, or hold a stylus just above it, to see it large on the other side of the screen. Works in windows too. Card backs and face-down cards stay hidden.
 - **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Remove.
 - **Press, hold a moment, then drag** to move a card to another field or section, or onto a pile in the strip.
 - **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind.
@@ -71,14 +73,15 @@ Every field has its own buttons:
 - Small colored dots show **who owns** a card on someone else's field.
 
 ### The card strip
-Along the bottom of every field, from left to right: the hand, the library, the graveyard, exile and the command zone. Hand and library show while **Library and hand** is switched on.
+Along the bottom of every field, from left to right: the hand, the library, the graveyard, exile and the command zone. Hand and library show while **Library and hand** is switched on. The strip lies over the field and shows the top part of its cards; scroll the field to bring its last cards clear of it.
 
 - **Drop a card on a pile** to send it there. From the field, the graveyard means *destroy* (indestructible cards ask first). From the hand it is a *discard*. A card always goes to its owner's pile, and that pile lights up.
 - **Drag a card out** of the hand, off the top of a pile, or out of an open pile window. Drop an Aura from the hand on a permanent to attach it.
-- **Point at** a hand card to see it twice as large. Its mana cost is shown above it.
+- **Point at** a hand card to lift it and see it large. Its mana cost is shown above it.
+- **Hand** and **Untap** sit left of the library: the hand count opens the hand.
 - **Click the library** to draw a card. **Hold** it for half a second to open it.
 - **Click** any other pile or a hand card to open it. **Right-click** a hand card, or the library, for a menu: draw X, look at or move the top X, random card, play with the top card revealed, and more.
-- The lower part of the library means the *bottom*.
+- The lower part of the library card that shows means the *bottom*.
 - **Your seat** (under Features) decides whose hand is face up. Pick *Everyone* to see them all.
 - While the library is off, a **Remove** slot appears in the strip during a drag.
 
@@ -150,12 +153,14 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 | **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work), then draw, search, shuffle, look at the top or bottom, and mulligan. Pick the mulligan rule when you reset the game or before an opening hand: *first free, then one fewer card each*; *unlimited free*; or *unlimited free, draw 10, return 3* (the 3 are shuffled in). |
 | **The stack** | **K** sends the card under the mouse: a spell from the hand, a commander, or an ability of a card on the field. For anyone else's spell use *+ Card → To the stack*. A small window opens; *Resolve* takes the newest one: a permanent goes to the field, anything else to the graveyard. Close the window and the *Stack* button brings it back. Both go away when the stack is empty. |
 
-In the same menu: **Flip a coin**, **Match history** (games are saved when you reset), **Keyboard shortcuts** and **Clear lines**.
+Life, counters and mana sit in the field's header when there is room for all of it, otherwise in a row below it.
+
+In the same menu: **Flip a coin**, **Match history** (games are saved when you reset), **Keyboard shortcuts**, **Scryfall log** (each time Scryfall asked the app to slow down) and **Clear lines**.
 
 Always there:
 
-- **Untap all** on every field. Cards noted *Doesn't untap*, and cards whose text says so, stay tapped. A stun counter comes off instead.
-- **Card text** and **Rulings** on the enlarged card. Rulings need internet.
+- **Untap** on every field. Cards noted *Doesn't untap*, and cards whose text says so, stay tapped. A stun counter comes off instead.
+- **Card text** and **Rulings** on the enlarged card. Rulings need internet the first time; after that they are kept on the device.
 - **More → Choose printing…** picks another picture from Scryfall for every copy of that card. Needs internet.
 - **Lines** (**W**) go from every selected card, or the one under the mouse, to the card you click next. Click a player's field to point at that player. Click a line to remove it; *Clear lines* removes them all. They go when the turn ends.
 
@@ -204,6 +209,7 @@ Always there:
 
 - Vanilla JavaScript, no frameworks, no dependencies.
 - Card data comes from the [Scryfall](https://scryfall.com) bulk data and is stored on your device in IndexedDB. Card images are loaded from Scryfall as needed and kept for offline use once shown.
+- Lookups on Scryfall (art, printings, rulings, tokens) go out one at a time, about one a second, and their answers are kept on the device.
 - Rules text is parsed once at import into compact rules; effects are recomputed every time the board is drawn, so they can never go stale.
 
 ## Credits and legal

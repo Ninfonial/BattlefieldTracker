@@ -29,7 +29,7 @@ function featuresDialog() {
     el('h4', {}, 'Tools'),
     el('div', { class: 'actions' },
       btn('Flip a coin', () => coinDialog()), btn('Match history', matchesDialog),
-      btn('Keyboard shortcuts', shortcutsDialog), btn('Clear lines', () => { closeOverlay(); clearArrows(); }, { disabled: S.arrows.length ? false : '' })),
+      btn('Keyboard shortcuts', shortcutsDialog), btn('Scryfall log', scryfallDialog), btn('Clear lines', () => { closeOverlay(); clearArrows(); }, { disabled: S.arrows.length ? false : '' })),
     btn('Done', closeOverlay, { class: 'add' })));
 }
 
@@ -145,6 +145,14 @@ function playerBar(i) {
     btn('✕', () => { f.mana = {}; persist(); render(); }, { 'aria-label': `${f.name}: empty mana` })) : null;
   return row.length || mana ? el('div', { class: 'pbar' + (lost ? ' lost' : '') }, row.length ? el('div', { class: 'prow' }, ...row) : null, mana) : null;
 }
+/* The row moves up into the header, between Exile and End turn, on every field where all of it fits there. Measured, because
+   the width needed depends on the features that are on, the name and the counters. */
+function fitHeaders() {
+  const list = [...document.querySelectorAll('#board .field')].map(field => ({ field, head: field.querySelector('header'), bar: field.querySelector('.pbar') })).filter(x => x.bar);
+  for (const { field, head, bar } of list) { head.append(bar); field.classList.add('fitting'); }
+  for (const x of list) x.fits = x.head.scrollWidth <= x.head.clientWidth && getComputedStyle(x.head).flexWrap === 'nowrap';
+  for (const { field, head, bar, fits } of list) { field.classList.remove('fitting'); if (!fits) head.after(bar); }
+}
 let lifeBy = 5;
 function playerDialog(i) {
   const f = S.fields[i], y = $('#overlay .dialog.player')?.scrollTop || 0;
@@ -243,13 +251,7 @@ function stash(dest, owner, card) { if (!card.fd) putZone(dest, owner, card.o); 
 function plainArt(list) {
   for (const o of new Set(list)) {
     const e = CardDB.info(o);
-    if (!e?.s || ART[o] || PICKED[o]) continue;
-    CardDB.plainPrinting(e).then(better => {
-      if (!better) return;
-      ART[o] = better;
-      try { localStorage.setItem(ART_STORE, JSON.stringify(ART)); } catch {}
-      if (!drag) render();
-    });
+    if (e) findPlainArt(e).then(found => { if (found && !drag) render(); });
   }
 }
 function drawCards(i, n) {
@@ -813,9 +815,9 @@ function textPanel(o, faceIndex) {
   const load = async () => {
     rulingsOf = o;
     box.replaceChildren(el('p', { class: 'where' }, 'Looking up rulings…'));
-    let list = null;
-    try { list = await CardDB.rulings(o); } catch {}
-    box.replaceChildren(...(list === null ? [el('p', { class: 'where' }, 'Could not load the rulings. They need an internet connection.'), btn('Try again', load)]
+    let list = null, why = 'Could not load the rulings. They need an internet connection.';
+    try { list = await CardDB.rulings(o); } catch (e) { if (e.wait) why = waitText(e); }
+    box.replaceChildren(...(list === null ? [el('p', { class: 'where' }, why), btn('Try again', load)]
       : list.length ? list.map(r => el('p', {}, el('small', {}, r.d), ' ', r.t)) : [el('p', { class: 'where' }, 'No rulings for this card.')]));
   };
   if (rulingsOf === o) load(); else box.append(btn('Rulings', load));
@@ -847,11 +849,15 @@ function printingDialog(o, back) {
     try {
       const page = await CardDB.printings(o, next);
       next = page.next; shown += page.list.length;
-      grid.append(...page.list.map(p => el('button', { type: 'button', class: 'print' + (PICKED[o]?.[0].img === p.f[0].img ? ' chosen' : ''), onclick: () => use(p.f) },
-        el('img', { src: p.f[0].img, alt: '', loading: 'lazy' }), el('small', {}, `${p.set} · ${p.code} ${p.no} · ${p.year}`))));
+      grid.append(...page.list.map(p => {
+        const node = el('button', { type: 'button', class: 'print' + (PICKED[o]?.[0].img === p.f[0].img ? ' chosen' : ''), onclick: () => use(p.f) },
+          el('img', { src: p.f[0].img, alt: '', loading: 'lazy' }), el('small', {}, `${p.set} · ${p.code} ${p.no} · ${p.year}`));
+        node.peek = p.f[0];
+        return node;
+      }));
       status.textContent = shown ? `${shown}${next ? '+' : ''} printing${shown === 1 ? '' : 's'}, newest first. The choice counts for every copy of this card.` : 'Scryfall lists no printings for this card.';
       more.hidden = !next;
-    } catch { status.textContent = 'Could not load the printings. They need an internet connection.'; more.textContent = 'Try again'; more.hidden = false; }
+    } catch (e) { status.textContent = e.wait ? waitText(e) : 'Could not load the printings. They need an internet connection.'; more.textContent = 'Try again'; more.hidden = false; }
   }
   openId = null;
   overlay('center', el('div', { class: 'pileview', role: 'dialog', 'aria-label': 'Choose a printing' },
@@ -859,6 +865,19 @@ function printingDialog(o, back) {
     PICKED[o] ? btn('Use the normal picture', () => use(null)) : null,
     el('div', { class: 'pilebody' }, grid, more)), back);
   load();
+}
+
+/* ---------- Scryfall log ----------
+   Every time Scryfall told the app to slow down, and how many lookups were made. Kept on the device by cards.js, outside the board. */
+const waitText = e => `Lookups are paused: Scryfall asked the app to slow down, or did not answer. Try again in ${e.wait} seconds.`;
+function scryfallDialog() {
+  const { n, since, log } = CardDB.traffic(), day = t => new Date(t).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
+  layerDialog(featuresDialog, 'Scryfall log',
+    el('p', { class: 'status' }, n ? `${n} lookup${n === 1 ? '' : 's'} since ${day(since)}. Slow-downs: ${log.length || 'none so far'}.` : 'No lookups yet.'),
+    log.length ? el('div', { class: 'copylist tall slowlog' }, ...log.map(x => el('p', {}, el('time', {}, new Date(x.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })),
+      el('b', {}, x.what), x.name ? el('span', {}, x.name) : null, x.sure ? null : el('small', {}, 'Possible slow-down: the lookup failed without a reason. It can also be a bad connection.')))) : null,
+    el('small', { class: 'hint' }, 'After a slow-down the app waits 30 seconds. Card pictures are not counted; Scryfall sets no limit for them.'),
+    n || log.length ? btn('Clear', () => { CardDB.clearTraffic(); scryfallDialog(); }, { class: 'danger' }) : null);
 }
 
 /* ---------- match history ----------
@@ -968,7 +987,8 @@ function initExtras() {
   $('#features').addEventListener('click', featuresDialog);
   $('#cleararrows').addEventListener('click', clearArrows);
   document.addEventListener('scroll', moveArrows, true);
-  window.addEventListener('resize', () => { placeStack(); moveArrows(); });
+  window.addEventListener('resize', () => { fitHeaders(); placeStack(); moveArrows(); });
+  document.addEventListener('scryfall-slow', () => toast('Scryfall asked the app to slow down. Lookups go on in 30 seconds.', 4000));
   $('#stackbtn').addEventListener('click', () => stackOpen ? closeStack() : openStack());
   $('#stackpop').addEventListener('pointerdown', moveStack);
 }

@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 20.1;
+const VERSION = 21;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -288,7 +288,7 @@ function describe(prev, ev) {
 /* ---------- card helpers ---------- */
 // Plain-art replacements are kept outside the board so Undo never brings special art back.
 const ART_STORE = 'battlefield-art-v1';
-let ART = {};
+let ART = {};   // oracle id → faces of the normal printing. Once found it is not asked for again.
 try { ART = JSON.parse(localStorage.getItem(ART_STORE)) || {}; } catch {}
 const face = c => { const list = (!c.fd && artOf(c.o)) || c.faces; return list[c.face] || list[0]; };
 // A face-down permanent is a 2/2 creature with no name, colour, subtypes or abilities.
@@ -797,6 +797,15 @@ function newCard(data, field) {
   S.cards[id] = c;
   return c;
 }
+/* Normal art for a card whose listed picture is a special one. True when a new picture was found. */
+async function findPlainArt(entry) {
+  if (!entry.s || artOf(entry.o)) return false;
+  const better = await CardDB.plainPrinting(entry);
+  if (!better) return false;
+  ART[entry.o] = better;
+  try { localStorage.setItem(ART_STORE, JSON.stringify(ART)); } catch {}
+  return true;
+}
 async function addFromSearch(entry, field, amount = 1, asCommander = false) {
   let made;
   const madeIds = [];
@@ -814,10 +823,7 @@ async function addFromSearch(entry, field, amount = 1, asCommander = false) {
   });
   toast(`${amount > 1 ? `${amount} × ` : ''}${entry.n} added to ${S.fields[field].name}`);
   if (!entry.k && !asCommander && madeIds.length && chooserRule(S.cards[madeIds[0]])) askType(madeIds);
-  const better = await CardDB.plainPrinting(entry);
-  if (!better) return;
-  ART[entry.o] = better;
-  try { localStorage.setItem(ART_STORE, JSON.stringify(ART)); } catch {}
+  if (!await findPlainArt(entry)) return;
   if (drag) return; // the end of the drag redraws
   render();
   if (openId === made) showCard(made);
@@ -1216,10 +1222,7 @@ async function turnFaceUp(id, entry) {
     if (!c.host && c.section !== 'Commander') c.section = naturalSection(c);
   });
   toast(`Turned face up: ${entry.n}`);
-  const better = await CardDB.plainPrinting(entry);
-  if (!better) return;
-  ART[entry.o] = better;
-  try { localStorage.setItem(ART_STORE, JSON.stringify(ART)); } catch {}
+  if (!await findPlainArt(entry)) return;
   if (drag) return;
   render();
   if (openId === id) showCard(id);
@@ -1759,13 +1762,14 @@ function drawSelbar() {
   $('#selectmode').setAttribute('aria-pressed', String(selecting));
   bar.hidden = !(selecting || sel.size && !handleSel);
   if (bar.hidden) return bar.replaceChildren();
-  if (picking) return bar.replaceChildren(
+  const fill = (...parts) => bar.replaceChildren(...parts.filter(Boolean));   // replaceChildren would write "null"
+  if (picking) return fill(
     el('strong', {}, sel.size ? `${sel.size} attacking` : `Tap ${S.fields[S.active].name}'s attackers`),
     btn('All creatures', () => setSel(Object.values(S.cards).filter(mayAttack).map(c => c.id))),
     sel.size ? btn('Clear', clearSel) : null,
     btn('Cancel', () => { stopPicking(); render(); }, { class: 'cancel' }),
     btn('Done', finishPicking, { class: 'add', id: 'pickdone' }));
-  bar.replaceChildren(
+  fill(
     el('strong', {}, sel.size ? `${sel.size} selected` : 'Tap cards, or a section heading'),
     ...(sel.size ? selActions(() => {}) : []),
     selecting ? btn('Box', () => { boxMode = !boxMode; render(); }, { class: 'toggle', 'aria-pressed': String(boxMode), title: 'Draw a box with one finger. Switch off to scroll.' }) : null,
@@ -1927,6 +1931,7 @@ function cardImage(c, big) {
   const f = face(c);
   const box = el('div', { class: 'art' }, el('div', { class: 'fallback' }, el('b', {}, f.n), el('small', {}, f.t)));
   const src = big ? f.big : f.img;
+  box.peek = f;   // what the large preview shows (preview.js)
   if (src) box.append(el('img', { src, alt: f.n, draggable: 'false', onerror: e => e.target.remove() }));
   return box;
 }
@@ -2117,6 +2122,7 @@ function render() {
     board.style.setProperty('--rows', `repeat(${seats.rows}, minmax(300px, 1fr))`);
   }
   board.replaceChildren(...list.map(i => fieldNode(i, seats?.seats[i])));
+  fitHeaders();
   syncBack();
   for (const [i, y] of scrolls) { const n = board.querySelector(`.field[data-field="${i}"] .body`); if (n) n.scrollTop = y; }
   board.scrollTop = top;
@@ -2132,6 +2138,7 @@ function render() {
   drawPhases();
   renderExtras();
   paintFind();
+  peekSoon();
   drawSelbar();
   const bar = $('#banner');
   if (attaching && !S.cards[attaching]) attaching = null;
@@ -2215,9 +2222,10 @@ function overlay(cls, content, back = null) {
   o.className = cls; o.hidden = false;
   o.replaceChildren(content);
   syncBack();
+  peekSoon();
 }
 let bareId = null;   // the enlarged card whose badges are hidden
-function closeOverlay() { layerBack = null; openId = null; bareId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); }
+function closeOverlay() { layerBack = null; openId = null; bareId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); peekSoon(); }
 let toastTimer;
 function toast(msg, ms = 2200) {
   const t = $('#toast');
@@ -2855,9 +2863,11 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
       const detail = [emblemMode ? null : colors,
         !tokenMode && h.m !== undefined ? `MV ${h.m}` : null,
         f.p != null ? `${f.p}/${f.h}` : null, f.t].filter(Boolean).join(' · ');
-      return el('li', {}, el('button', { type: 'button', role: 'option', onclick: () => pick(h) },
+      const node = el('button', { type: 'button', role: 'option', onclick: () => pick(h) },
         tokenMode && f.img ? el('img', { src: f.img, alt: '', loading: 'lazy' }) : null,
-        el('span', {}, el('b', {}, h.n), el('small', {}, detail), h.x ? el('small', { class: 'rules' }, h.x) : null)));
+        el('span', {}, el('b', {}, h.n), el('small', {}, detail), h.x ? el('small', { class: 'rules' }, h.x) : null));
+      node.peek = artOf(h.o)?.[0] || f;
+      return el('li', {}, node);
     };
     list.replaceChildren(...hits.map(row));
     // Before anything is typed, the token search offers this game's recent tokens.
@@ -3382,7 +3392,9 @@ function autoScroll() {
     for (const box of [under?.closest('.body'), $('#board')]) {
       if (!box) continue;
       const r = box.getBoundingClientRect();
-      const step = drag.y < r.top + 36 ? -8 : drag.y > r.bottom - 36 ? 8 : 0;
+      // A field ends for the eye where its strip begins.
+      const low = box.matches('.body') ? box.parentElement.querySelector('.strip').getBoundingClientRect().top : r.bottom;
+      const step = drag.y < r.top + 36 ? -8 : drag.y > low - 36 ? 8 : 0;
       const before = box.scrollTop;
       box.scrollTop += step;
       if (box.scrollTop !== before) { moveDrag(); break; }
@@ -3497,8 +3509,9 @@ document.addEventListener('pointermove', e => { mouseAt = e.pointerType === 'mou
 document.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') mouseAt = null; }, true);
 document.documentElement.addEventListener('pointerleave', () => { mouseAt = null; });
 function keyTargets() {
-  const node = mouseAt && document.elementsFromPoint(mouseAt.x, mouseAt.y).map(n => n.closest('#board .card')).find(Boolean);
-  const under = node ? tileIds(node) || [node.dataset.id] : [];
+  // The first card from the top. A card that lies behind the strip there is not meant.
+  const top = mouseAt && document.elementsFromPoint(mouseAt.x, mouseAt.y).map(n => n.closest('#board .card, #board .strip')).find(Boolean);
+  const node = top?.matches('.card') ? top : null, under = node ? tileIds(node) || [node.dataset.id] : [];
   const ids = !under.length || under.some(id => sel.has(id)) ? [...sel] : [under.at(-1)];
   return ids.map(id => S.cards[id]).filter(c => c && !isEmblem(c) && !waiting(c));
 }
@@ -3571,6 +3584,7 @@ $('#selectmode').addEventListener('click', () => { if (selecting) leaveSelect();
 
 initExtras();
 initStrip();
+initPreview();
 normalize();
 render();
 undoStore.load();

@@ -800,7 +800,7 @@ const CardDB = (() => {
   async function download(onProgress) {
     const url = await step('contacting Scryfall', async () => {
       onProgress('Contacting Scryfall…');
-      const meta = JSON.parse(await (await fetchWhole(`${API}/bulk-data`, { headers: { Accept: 'application/json' } })).text());
+      const meta = await ask({ url: `${API}/bulk-data`, what: 'Card data', urgent: true, limit: timing.network });
       const entry = meta.data.find(d => d.type === 'oracle_cards');
       const found = entry && (entry.jsonl_download_uri || entry.download_uri);
       if (!found) throw new Error('Scryfall did not list the Oracle Cards file.');
@@ -954,27 +954,105 @@ const CardDB = (() => {
       .slice(0, limit).map(([e]) => e.card);
   }
 
+  /* ---------- asking Scryfall ----------
+     Every call to api.scryfall.com waits in one line, about one a second (Scryfall allows two searches a second). What the person
+     tapped for (`urgent`) goes ahead of art the app looks up on its own. Pictures come from another server without a limit. */
+  const GAP = 1000, HOLD = 30000, TRAFFIC = 'battlefield-scryfall-v1', MAX_SLOW = 200;
+  timing.gap = GAP; timing.hold = HOLD;
+  const line = [];
+  let asking = false, holdUntil = 0;
+  const readTraffic = () => { try { const t = JSON.parse(localStorage.getItem(TRAFFIC)); if (Array.isArray(t?.log)) return t; } catch {} return { n: 0, since: Date.now(), log: [] }; };
+  const writeTraffic = t => { try { localStorage.setItem(TRAFFIC, JSON.stringify(t)); } catch {} };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const waiting = () => Math.ceil((holdUntil - Date.now()) / 1000);
+  const waitError = () => Object.assign(new Error(`Scryfall asked the app to slow down. Try again in ${waiting()} seconds.`), { wait: waiting() });
+  function slowDown(job, sure, seconds = 0) {
+    holdUntil = Date.now() + Math.max(timing.hold, Math.min(seconds, 300) * 1000);
+    const t = readTraffic();
+    t.log = [{ t: Date.now(), what: job.what, name: job.name || '', sure }, ...t.log].slice(0, MAX_SLOW);
+    writeTraffic(t);
+    if (sure) document.dispatchEvent(new CustomEvent('scryfall-slow'));
+    // Nobody should sit and wait for these: they are told when to try again.
+    for (let i = line.length - 1; i >= 0; i--) if (line[i].urgent) line.splice(i, 1)[0].reject(waitError());
+  }
+  /* job: { url, what, name, urgent, options, limit (ms) }. Gives the answer as data; a card Scryfall does not know gives { data: [], missing: true }. */
+  function ask(job) {
+    if (job.urgent && waiting() > 0) return Promise.reject(waitError());
+    return new Promise((resolve, reject) => {
+      const item = { ...job, resolve, reject, tries: 0 }, at = job.urgent ? line.findIndex(x => !x.urgent) : -1;
+      line.splice(at < 0 ? line.length : at, 0, item);
+      if (!asking) work();
+    });
+  }
+  async function work() {
+    asking = true;
+    while (line.length) {
+      if (waiting() > 0) { await sleep(Math.min(1000, holdUntil - Date.now())); continue; }
+      const job = line.shift(), began = Date.now();
+      const t = readTraffic(); t.n++; writeTraffic(t);
+      try {
+        const limit = job.limit || 12000;
+        const res = await fetch(job.url, { ...job.options, headers: { Accept: 'application/json', ...job.options?.headers }, signal: AbortSignal.timeout(limit) });
+        if (res.status === 429) {
+          slowDown(job, true, Number(res.headers.get('Retry-After')) || 0);
+          if (job.urgent || ++job.tries > 2) job.reject(waitError()); else line.unshift(job);
+        } else if (res.status === 404) job.resolve({ data: [], missing: true });
+        else if (!res.ok) job.reject(new Error(`Scryfall answered ${res.status}.`));
+        else job.resolve(await res.json());
+      } catch (e) {
+        // A refusal the browser may not show to the app looks like this too. Offline there is nothing to wait for.
+        if (e.name === 'TypeError' && navigator.onLine) slowDown(job, false);
+        job.reject(e.name === 'TimeoutError' ? new Error(`No data arrived for ${Math.round((job.limit || 12000) / 1000)} seconds.`) : e);
+      }
+      if (navigator.onLine) await sleep(Math.max(0, timing.gap - (Date.now() - began)));
+    }
+    asking = false;
+  }
+
+  /* ---------- lookups kept on the device ----------
+     Rulings, printings, tokens and "this card has no normal picture". In a database of their own: a card data update leaves them alone. */
+  const DAY = 86400000, KEEP = { rulings: 30 * DAY, printings: 7 * DAY, plain: 30 * DAY, tokens: Infinity };
+  async function saved(mode, fn) {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('battlefield-lookups', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    try {
+      return await new Promise((res, rej) => {
+        const t = db.transaction('kv', mode), out = fn(t.objectStore('kv'));
+        t.oncomplete = () => res(out?.result); t.onabort = t.onerror = () => rej(t.error);
+      });
+    } finally { db.close(); }
+  }
+  const recall = key => saved('readonly', s => s.get(key)).catch(() => undefined);
+  const keep = (key, v, more = {}) => saved('readwrite', s => s.put({ t: Date.now(), v, ...more }, key)).catch(() => {});
+  /* The saved answer while it is fresh; otherwise a new one; if that fails, the saved one however old. */
+  async function remember(kind, key, look) {
+    const id = `${kind}:${key}`, old = await recall(id);
+    if (old && Date.now() - old.t < KEEP[kind]) return old.v;
+    try {
+      const { v, store = true } = await look();
+      if (store) keep(id, v);
+      return v;
+    } catch (e) { if (old) return old.v; throw e; }
+  }
+  const nameOf = oracle => infoBy.get(oracle)?.n || '';
+  const printsUrl = oracle => `${API}/cards/search?order=released&dir=desc&unique=prints&include_extras=true&q=${encodeURIComponent(`oracleid:${oracle} lang:en`)}`;
+
   /* ---------- plain printing lookup, only for cards whose listed printing is special art ---------- */
   const printCache = new Map();
-  let queue = Promise.resolve();
   function plainPrinting(card) {
     if (!card.s) return Promise.resolve(null);
     if (printCache.has(card.o)) return printCache.get(card.o);
-    const job = queue.then(async () => {
-      const url = `${API}/cards/search?order=released&dir=desc&unique=prints&include_extras=true&q=` +
-        encodeURIComponent(`oracleid:${card.o} lang:en`);
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
-      await new Promise(r => setTimeout(r, 550)); // Scryfall allows 2 searches a second
-      if (!res.ok) throw new Error(res.status);
-      const list = (await res.json()).data || [];
-      const good = list.filter(c => !isSpecial(c) && c.set_type !== 'memorabilia' && (c.image_uris || c.card_faces?.[0]?.image_uris));
+    const job = remember('plain', card.o, async () => {
+      const answer = await ask({ url: printsUrl(card.o), what: 'Art', name: card.n });
+      const good = (answer.data || []).filter(c => !isSpecial(c) && c.set_type !== 'memorabilia' && (c.image_uris || c.card_faces?.[0]?.image_uris));
       const best = good.find(c => !c.digital && c.highres_image !== false) || good.find(c => !c.digital) || good[0];
-      return best ? faces(best) : null;
-    });
-    const safe = job.catch(() => { printCache.delete(card.o); return null; });
-    queue = safe;
-    printCache.set(card.o, safe);
-    return safe;
+      return { v: best ? faces(best) : null, store: !answer.missing };
+    }).catch(() => { printCache.delete(card.o); return null; });
+    printCache.set(card.o, job);
+    return job;
   }
 
   /* ---------- names, text, rulings and printings ---------- */
@@ -991,45 +1069,47 @@ const CardDB = (() => {
     return nameMap.get(norm(name)) || null;
   }
   const textOf = (oracle, faceIndex = 0) => { const t = infoBy.get(oracle)?.ot; return t ? t[faceIndex] ?? t[0] ?? '' : null; };
-  async function ask(url) {
-    const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
-    if (res.status === 404) return { data: [] };
-    if (!res.ok) throw new Error(`Scryfall answered ${res.status}.`);
-    return res.json();
-  }
   const rulingCache = new Map();
   async function rulings(oracle) {
     if (rulingCache.has(oracle)) return rulingCache.get(oracle);
     const id = infoBy.get(oracle)?.id;
     if (!id) return [];
-    const list = ((await ask(`${API}/cards/${id}/rulings`)).data || []).map(r => ({ d: r.published_at, t: r.comment }));
+    const list = await remember('rulings', oracle, async () => {
+      const answer = await ask({ url: `${API}/cards/${id}/rulings`, what: 'Rulings', name: nameOf(oracle), urgent: true });
+      return { v: (answer.data || []).map(r => ({ d: r.published_at, t: r.comment })), store: !answer.missing };
+    });
     rulingCache.set(oracle, list);
     return list;
   }
   /* Every English printing, newest first, a page at a time. */
-  async function printings(oracle, next = null) {
-    const page = await ask(next || `${API}/cards/search?order=released&dir=desc&unique=prints&include_extras=true&q=${encodeURIComponent(`oracleid:${oracle} lang:en`)}`);
-    const list = (page.data || []).filter(c => c.image_uris || c.card_faces?.[0]?.image_uris)
-      .map(c => ({ id: c.id, set: c.set_name, code: (c.set || '').toUpperCase(), no: c.collector_number, year: (c.released_at || '').slice(0, 4), f: faces(c) }));
-    return { list, next: page.has_more ? page.next_page : null };
+  function printings(oracle, next = null) {
+    const url = next || printsUrl(oracle);
+    return remember('printings', url, async () => {
+      const page = await ask({ url, what: 'Printings', name: nameOf(oracle), urgent: true });
+      const list = (page.data || []).filter(c => c.image_uris || c.card_faces?.[0]?.image_uris)
+        .map(c => ({ id: c.id, set: c.set_name, code: (c.set || '').toUpperCase(), no: c.collector_number, year: (c.released_at || '').slice(0, 4), f: faces(c) }));
+      return { v: { list, next: page.has_more ? page.next_page : null }, store: !page.missing };
+    });
   }
 
   /* ---------- tokens made by a card ---------- */
   const makesTokens = oracle => !!byOracle.get(oracle)?.tk?.length;
   async function tokensFor(oracle) {
     const links = byOracle.get(oracle)?.tk || [];
+    // Looked up before on this device. A newer rules reader asks again.
+    await Promise.all(links.filter(([id]) => !tokenById.has(id)).map(async ([id]) => { const old = await recall(`tokens:${id}`); if (old?.schema === SCHEMA) tokenById.set(id, old.v); }));
     const missing = links.filter(([id]) => !tokenById.has(id));
     let approximate = false;
     // The saved list holds one printing of each token, so others are looked up once on Scryfall.
     if (missing.length) {
       try {
-        const res = await fetch(`${API}/cards/collection`, { method: 'POST', signal: AbortSignal.timeout(8000),
-          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifiers: missing.slice(0, 75).map(([id]) => ({ id })) }) });
-        if (!res.ok) throw new Error(res.status);
-        for (const raw of (await res.json()).data) {
+        const answer = await ask({ url: `${API}/cards/collection`, what: 'Tokens', name: nameOf(oracle), urgent: true, limit: 8000,
+          options: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifiers: missing.slice(0, 75).map(([id]) => ({ id })) }) } });
+        for (const raw of answer.data || []) {
           const found = slim(raw);
-          if (found) tokenById.set(raw.id, { ...found, k: 1 });
+          if (!found) continue;
+          tokenById.set(raw.id, { ...found, k: 1 });
+          keep(`tokens:${raw.id}`, { ...found, k: 1 }, { schema: SCHEMA });
         }
       } catch { approximate = true; }
     }
@@ -1059,6 +1139,7 @@ const CardDB = (() => {
   const rulesFor = (oracle, faceIndex = 0) => schema < MIN_RULES ? [] : (ruleBy.get(oracle) || []).filter(r => r.fi === faceIndex);
 
   return { load, download, importFile, search, creatureTypes, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics, byName, textOf, rulings, printings,
+    traffic: readTraffic, clearTraffic: () => { try { localStorage.removeItem(TRAFFIC); } catch {} },
     get hasText() { return cards.length > 0 && schema >= 14; },
     get hasRules() { return cards.length > 0 && schema >= MIN_RULES; },
     get hasLoyalty() { return cards.length > 0 && schema >= 4; },
