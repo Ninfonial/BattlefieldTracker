@@ -35,13 +35,14 @@ counter and graveyard. Life, mana, library and more are optional: see
 ------------
  - On a player's field tap "+ Card", type a name (typos are fine), tap it.
  - "+ Token" for tokens (use the Quantity box for several).
- - The "..." button beside it adds emblems.
+ - The "..." button beside it adds emblems and phases the whole field.
  - "Face down" (next to Filters) adds a face-down 2/2 for a morph or
    manifest you can't see yet.
 
 
 5. MOVE AND CHANGE CARDS
 ------------------------
+ - DOUBLE-TAP a card to tap or untap it.
  - TAP a card to enlarge it. Buttons there: Tap/Untap, Counters, Add copy,
    Attach to..., Phase, Destroy, Exile, Remove.
  - PRESS, HOLD a moment, then DRAG to move a card to another field,
@@ -85,7 +86,7 @@ counter and graveyard. Life, mana, library and more are optional: see
  - Duplicate legendary permanents get a red "LEG" badge. Tick "Not a
    legendary" for copies, or tap "Keep this one".
  - Planeswalkers and battles start at their printed loyalty/defense.
- - Phase button (card or field): dims cards and removes their effects.
+ - Phase (card, or the field's ... menu): dims cards and removes their effects.
  - Monarch: tick the crown next to a player's name (one at a time).
  - Helm of the Host and similar cards have a "Token copy of..." button.
 

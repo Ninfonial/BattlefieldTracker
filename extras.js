@@ -123,8 +123,15 @@ function bumpCommander(i, who, d) {
   }, null, `cd${i}${who.key}`);
 }
 const worstCommander = f => Object.values(f.cd).filter(x => x.n > 0).sort((a, b) => b.n - a.n)[0] || null;
-let spending = false;   // mana: taps take away instead of adding
-const bumpMana = (i, k) => { const m = S.fields[i].mana; m[k] = Math.max(0, (m[k] || 0) + (spending ? -1 : 1)); persist(); render(); };
+/* Mana: a click or tap adds one, a right click (or holding a finger, which opens the same menu) takes one away. */
+let manaHeld = 0;   // when a right click or hold last took mana away; the click that may follow it is ignored
+const bumpMana = (i, k, d) => { const m = S.fields[i].mana; m[k] = Math.max(0, (m[k] || 0) + d); persist(); render(); };
+function manaPip(f, i, k) {
+  const b = btn(String(f.mana[k] || 0), () => { if (Date.now() - manaHeld > 700) bumpMana(i, k, 1); },
+    { class: `pip pip${k}`, title: 'Click: add one. Right click or hold: take one away.', 'aria-label': `${f.name}: ${k} mana, ${f.mana[k] || 0} now. Click to add, right click to take away.` });
+  b.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); manaHeld = Date.now(); bumpMana(i, k, -1); });
+  return b;
+}
 function playerBar(i) {
   const f = S.fields[i], row = [];
   const worst = uses('cmdr') ? worstCommander(f) : null;
@@ -140,8 +147,7 @@ function playerBar(i) {
       ...(chips.length ? chips : [uses('pcount') ? uses('cmdr') ? 'Counters, cmdr dmg' : 'Player counters' : 'Commander damage'])));
   }
   const mana = uses('mana') ? el('div', { class: 'manabar' },
-    ...MANA.map(k => btn(String(f.mana[k] || 0), () => bumpMana(i, k), { class: `pip pip${k}`, 'aria-label': `${f.name}: ${spending ? 'spend' : 'add'} ${k} mana, ${f.mana[k] || 0} now` })),
-    btn(spending ? 'Spend −' : 'Add +', () => { spending = !spending; render(); }, { class: 'toggle', 'aria-pressed': String(spending), title: 'What a tap on a mana symbol does' }),
+    ...MANA.map(k => manaPip(f, i, k)),
     btn('✕', () => { f.mana = {}; persist(); render(); }, { 'aria-label': `${f.name}: empty mana` })) : null;
   return row.length || mana ? el('div', { class: 'pbar' + (lost ? ' lost' : '') }, row.length ? el('div', { class: 'prow' }, ...row) : null, mana) : null;
 }

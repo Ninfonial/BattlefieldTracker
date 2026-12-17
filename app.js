@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 21;
+const VERSION = 22;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -2076,7 +2076,6 @@ function fieldNode(i, seat) {
   mon.addEventListener('change', () => setMonarch(i, mon.checked));
   const t = totals(i);
   const active = S.active === i;
-  const phasing = phaseable(i), allOut = phasing.length > 0 && phasing.every(c => c.phased);
   return el('article', { class: 'field' + (S.monarch === i ? ' monarch' : '') + (active ? ' active' : ''), data: { field: i }, style: seat ? `grid-column:${seat.col};grid-row:${seat.row}` : false },
     el('header', {},
       el('div', { class: 'ident' }, dot(i),
@@ -2095,11 +2094,9 @@ function fieldNode(i, seat) {
       el('div', { class: 'tools' },
         btn('+ Card', () => openSearch(i, false), { class: 'add' }),
         btn('+ Token', () => openSearch(i, true), { class: 'token' }),
-        btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Emblem, rename', 'aria-label': `More for ${f.name}` }),
+        btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Emblem, phase all, rename', 'aria-label': `More for ${f.name}` }),
         btn('Counters', () => counterDialog({ field: i }), { class: 'counterbtn' }),
         btn('Boost', () => fieldBoost(i), { class: 'boostbtn', 'aria-label': 'Boost all creatures until end of turn' }),
-        btn(allOut ? 'Phase in' : 'Phase', () => phaseField(i), { class: 'phasebtn', 'aria-pressed': String(allOut),
-          'aria-label': allOut ? 'Phase everything in' : 'Phase everything out' }),
         btn('Destroy', () => destroyDialog([i], f.name), { class: 'danger' }),
         btn('Exile', () => destroyDialog([i], f.name, 'exile'), { class: 'exilebtn' }))),
     playerBar(i), body, stripNode(i));
@@ -2716,7 +2713,7 @@ function showCard(id) {
     c.commander || emblem ? null : btn('Attach to…', () => { attaching = id; exiling = null; closeOverlay(); render(); }),
     host ? btn('Detach', redo(() => detach(id))) : null].filter(Boolean);
   const more = moreKids.length ? el('details', { class: 'more', ...(moreFor === id || flagsNow.u || flagsNow.c || flagsNow.e || c.holds.length || c.setpt ? { open: '' } : {}) },
-    el('summary', {}, 'More'), ...moreKids) : null;
+    el('summary', {}, 'More'), el('div', { class: 'moregrid' }, ...moreKids)) : null;
   more?.addEventListener('toggle', () => { moreFor = more.open ? id : (moreFor === id ? null : moreFor); });
   const panel = el('div', { class: 'panel' },
     el('h2', {}, face(c).n),
@@ -3176,7 +3173,7 @@ function closeFind() { if ($('#findbar').hidden) return; $('#findbar').hidden = 
    A finger picks the card up as soon as the hold is over. A mouse only arms it: the card comes along once the mouse moves,
    so a slow click is still a click. */
 let press = null, drag = null, swallowClick = false;
-const HOLD = 150, SLOP = 10, NUDGE = 4, SLOW_TAP = 500, LONG = 500;
+const HOLD = 150, SLOP = 10, NUDGE = 4, SLOW_TAP = 500, LONG = 500, DOUBLE_TAP = 250;
 
 document.addEventListener('pointerdown', e => {
   if (!e.isPrimary || e.button > 0) return;
@@ -3248,7 +3245,23 @@ function tapCard({ tile, id }, add = false) {
     if (src !== id && canAttach(src, id)) { attaching = null; attach(src, id); render(); }
     else toast('Pick a different card.');
   } else if (selecting || add) setTimeout(() => toggleSel(tile || [id]), 0);
-  else setTimeout(() => tile ? compactDialog(tile) : showCard(id), 0);
+  else {
+    // A second tap on the same card soon after taps or untaps it; one tap alone opens it once the wait is over.
+    const key = tile ? tile.join() : id;
+    if (!tappable(tile || [id]).length) return setTimeout(() => tile ? compactDialog(tile) : showCard(id), 0);
+    if (lastTap && lastTap.key === key) { clearTimeout(lastTap.timer); lastTap = null; return doubleTap(tile || [id]); }
+    if (lastTap) clearTimeout(lastTap.timer);   // a different card: only the newest tap counts
+    const open = () => { lastTap = null; if (S.cards[id] && $('#overlay').hidden) tile ? compactDialog(tile) : showCard(id); };
+    lastTap = { key, open, timer: setTimeout(open, DOUBLE_TAP) };
+  }
+}
+let lastTap = null;
+const tappable = ids => ids.map(x => S.cards[x]).filter(c => c && inPlay(c) && !isEmblem(c));
+function doubleTap(ids) {
+  const l = tappable(ids);
+  if (!l.length) return;
+  const to = l.some(c => !c.tapped);
+  change(() => l.forEach(c => { S.cards[c.id].tapped = to; }));
 }
 document.addEventListener('pointercancel', () => { cancelPress(); if (drag) endDrag(false); });
 // The click that follows a tap or drag must not press whatever is now under the finger.

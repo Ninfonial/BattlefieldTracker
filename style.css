@@ -75,7 +75,7 @@ button:disabled { opacity:.35; }
 .big { position:relative; flex:none; width:min(52vw, calc((100dvh - 80px) / 1.396), 520px); aspect-ratio:5 / 6.98; touch-action:none; }
 .big .badges { padding:8px; gap:5px; } .big .chip { font-size:18px; padding:2px 8px; } .big .pt { font-size:34px; padding:2px 12px; }
 .big .fallback { font-size:18px; padding:14px; }
-.panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; width:260px; max-height:100%; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; width:380px; max-height:100%; overflow:auto; display:flex; flex-direction:column; gap:8px; }
 .panel p { margin:0; } .where { color:var(--dim); } .now { font-size:22px; font-weight:800; } .now small { display:block; font-size:12px; font-weight:400; color:var(--dim); }
 .stepper { display:grid; grid-template-columns:1fr 48px 52px 48px; align-items:center; text-align:center; gap:4px; } .stepper span { text-align:left; }
 .stepper button { min-height:44px; font-size:20px; }
@@ -88,7 +88,7 @@ button:disabled { opacity:.35; }
   .panel { width:min(460px, 100%); max-height:none; flex:none; }
 }
 @media (max-width:699px) and (orientation:portrait) { .big { width:min(66vw, calc(46dvh / 1.396)); } }
-@media (orientation:landscape) and (max-height:500px) { .panel { width:240px; padding:8px; gap:5px; } .stepper button, .actions button { min-height:36px; } }
+@media (orientation:landscape) and (max-height:500px) { .panel { width:340px; padding:8px; gap:5px; } .stepper button, .actions button { min-height:36px; } }
 
 .search { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:10px; width:min(560px, 100%); max-height:100%; display:flex; flex-direction:column; gap:8px; }
 .searchhead { display:flex; justify-content:space-between; align-items:center; }
@@ -396,6 +396,9 @@ body.boxing .field .body { touch-action:none; }
 .typerow button { min-height:44px; font-size:13px; }
 .actions.row3 { grid-template-columns:repeat(auto-fit, minmax(0, 1fr)); } .actions.row3 button { padding:0 4px; font-size:14px; }
 details.more { border:1px solid var(--line); border-radius:10px; padding:4px 8px 8px; display:flex; flex-direction:column; gap:8px; }
+.moregrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.moregrid > :not(button) { grid-column:1 / -1; }   /* buttons two to a row, everything else full width */
+.moregrid > button { min-width:0; padding:4px 6px; }
 details.more > summary { cursor:pointer; min-height:36px; display:flex; align-items:center; font-weight:700; color:var(--accent); }
 details.more[open] > summary { margin-bottom:2px; }
 .typepick { max-height:100%; overflow:auto; } .typepick h4 { margin:6px 0 0; color:var(--accent); }

@@ -58,14 +58,14 @@ Every field has its own buttons:
 |---|---|
 | **+ Card** | Search any card. **Face down** (next to Filters) adds a face-down 2/2. |
 | **+ Token** | Search tokens, with a quantity box. |
-| **⋯** | Add an emblem, or rename the field. |
+| **⋯** | Add an emblem, phase everything on the field out (or back in), or rename the field. |
 | **Counters** | Add counters to every creature on that field. |
-| **Phase** | Phase everything on that field out, or back in. |
 | **Destroy / Exile** | Send the whole field to graveyards or exile. |
 | **Untap** | In the strip at the bottom. Untaps all of that player's cards. |
 
 ### Work with a card
 - **Point at a card** with a mouse, or hold a stylus just above it, to see it large on the other side of the screen. Works in windows too. Card backs and face-down cards stay hidden.
+- **Double-tap a card** (or double-click) to tap or untap it.
 - **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Remove.
 - **Press, hold a moment, then drag** to move a card to another field or section, or onto a pile in the strip.
 - **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind.
@@ -148,7 +148,7 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 | **Life totals** | Starts at 40. − / + on each field, or tap the number for larger amounts. |
 | **Commander damage** | Listed by player (a player with two commanders gets a row for each), red at 21. It also lowers life while Life totals is on. |
 | **Player counters** | Poison (red at 10), energy, experience, rad and tickets. |
-| **Mana tracker** | Tap a color to add, or switch the button to *Spend*. Empties when the turn ends. Not part of Undo. |
+| **Mana tracker** | Click or tap a color to add one; right-click it (or hold a finger on it) to take one away. Empties when the turn ends. Not part of Undo. |
 | **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat, Main 2, End, with a *Next* button. |
 | **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work), then draw, search, shuffle, look at the top or bottom, and mulligan. Pick the mulligan rule when you reset the game or before an opening hand: *first free, then one fewer card each*; *unlimited free*; or *unlimited free, draw 10, return 3* (the 3 are shuffled in). |
 | **The stack** | **K** sends the card under the mouse: a spell from the hand, a commander, or an ability of a card on the field. For anyone else's spell use *+ Card → To the stack*. A small window opens; *Resolve* takes the newest one: a permanent goes to the field, anything else to the graveyard. Close the window and the *Stack* button brings it back. Both go away when the stack is empty. |

@@ -308,7 +308,10 @@ function stripMenu(e) {
 }
 function moreMenu(i, node) {
   const r = node.getBoundingClientRect();
-  menuAt(r.left, r.bottom + 4, S.fields[i].name, btn('+ Emblem', inMenu(() => openSearch(i, 'emblem')), { class: 'emblembtn' }), btn('Rename…', inMenu(() => rename(i))));
+  const phasing = phaseable(i), allOut = phasing.length > 0 && phasing.every(c => c.phased);
+  menuAt(r.left, r.bottom + 4, S.fields[i].name, btn('+ Emblem', inMenu(() => openSearch(i, 'emblem')), { class: 'emblembtn' }),
+    btn(allOut ? 'Phase all in' : 'Phase all out', inMenu(() => phaseField(i)), { class: 'phasebtn', 'aria-label': allOut ? 'Phase everything in' : 'Phase everything out' }),
+    btn('Rename…', inMenu(() => rename(i))));
 }
 
 /* ---------- keys ----------
