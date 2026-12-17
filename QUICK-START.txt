@@ -35,7 +35,7 @@ counter and graveyard. Life, mana, library and more are optional: see
 ------------
  - On a player's field tap "+ Card", type a name (typos are fine), tap it.
  - "+ Token" for tokens (use the Quantity box for several).
- - "+ Emblem" for emblems.
+ - The "..." button beside it adds emblems.
  - "Face down" (next to Filters) adds a face-down 2/2 for a morph or
    manifest you can't see yet.
 
@@ -44,7 +44,8 @@ counter and graveyard. Life, mana, library and more are optional: see
 ------------------------
  - TAP a card to enlarge it. Buttons there: Tap/Untap, Counters, Add copy,
    Attach to..., Phase, Destroy, Exile, Remove.
- - PRESS, HOLD, then DRAG to move a card to another field or section.
+ - PRESS, HOLD a moment, then DRAG to move a card to another field,
+   section or pile.
  - Drop a card on a creature to attach an aura or equipment.
  - Identical tokens stack. Drag the handle (x N) to move the whole stack.
 
@@ -52,7 +53,9 @@ counter and graveyard. Life, mana, library and more are optional: see
 6. WHEN THINGS DIE
 ------------------
  - Destroy = graveyard. Exile = exile pile. Remove = gone, no pile.
- - Open "Graveyard" or "Exiled" on a field to return cards to play.
+ - Or drag a card onto the graveyard or exile pile at the bottom of a
+   field. Drag the top card off a pile to bring it back, or click the
+   pile to see all of it.
  - Made a mistake? Tap "Undo" at the top.
 
 
@@ -99,7 +102,7 @@ counter and graveyard. Life, mana, library and more are optional: see
    counters, mana, phases, library and hand, and the stack.
  - Undo goes back 10 steps.
  - Keyboard: Space = end turn, T = tap, G = graveyard, E = exile,
-   Ctrl+Z = undo. Press I for the full list.
+   K = to the stack, W = draw lines, Ctrl+Z = undo. Press I for the list.
  - Unofficial fan tool. Card data and images from Scryfall.
    Magic: The Gathering is property of Wizards of the Coast.
 

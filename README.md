@@ -15,7 +15,7 @@ Out of the box it tracks the **battlefield only**. Life, commander damage, playe
 - **Drag and drop** cards between fields and sections, attach auras and equipment, and stack identical tokens.
 - **Automatic effects.** Anthems, keyword grants and tribal bonuses (*"Other Elves you control get +1/+1"*) are applied for you and removed when the source leaves.
 - **Color-coded effect badge.** One color per effect: solid for one, half and half for two, color-wheel slices for more.
-- **Graveyard and exile piles** per player, with counters, quantities and "return to any field".
+- **A card strip on every field**: graveyard, exile and command zone as piles you drag cards to and from, plus a hand fan and a library when you switch them on.
 - **Commander zone** for up to two commanders, with commander tax.
 - **Rules helpers**: zero-toughness deaths, the legend rule (LEG badge), planeswalker loyalty, devotion gods, phasing, monarch.
 - **Face-down cards** for morphs and manifests you can't see yet.
@@ -57,21 +57,31 @@ Every field has its own buttons:
 |---|---|
 | **+ Card** | Search any card. **Face down** (next to Filters) adds a face-down 2/2. |
 | **+ Token** | Search tokens, with a quantity box. |
-| **+ Emblem** | Add an emblem. |
+| **⋯** | Add an emblem, or rename the field. |
 | **Counters** | Add counters to every creature on that field. |
 | **Phase** | Phase everything on that field out, or back in. |
 | **Destroy / Exile** | Send the whole field to graveyards or exile. |
-| **Graveyard / Exiled** | Open that player's piles. |
+| **Untap all** | In the strip at the bottom. Untaps that player's cards. |
 
 ### Work with a card
 - **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Remove.
-- **Press, hold, then drag** to move a card to another field or section.
+- **Press, hold a moment, then drag** to move a card to another field or section, or onto a pile in the strip.
 - **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind.
 - Identical tokens **stack**. Drag the **⠿ ×N** handle to move the whole stack.
 - Small colored dots show **who owns** a card on someone else's field.
 
+### The card strip
+Along the bottom of every field, from left to right: the hand, the library, the graveyard, exile and the command zone. Hand and library show while **Library and hand** is switched on.
+
+- **Drop a card on a pile** to send it there. From the field, the graveyard means *destroy* (indestructible cards ask first). From the hand it is a *discard*. A card always goes to its owner's pile, and that pile lights up.
+- **Drag a card out** of the hand, off the top of a pile, or out of an open pile window. Drop an Aura from the hand on a permanent to attach it.
+- **Click** a pile or a hand card to open it. **Right-click** a hand card, or the library, for a menu: draw X, look at or move the top X, random card, play with the top card revealed, and more.
+- The lower part of the library means the *bottom*.
+- **Your seat** (under Features) decides whose hand is face up. Pick *Everyone* to see them all.
+- While the library is off, a **Remove** slot appears in the strip during a drag.
+
 ### Commanders
-Each field has a **Commander** area. Switch a commander between the command zone and the battlefield, and use **− / +** for commander tax.
+The last place in the strip is the command zone. Drag a commander out to the field and back, and use **− / +** above it for commander tax.
 
 ### When things die
 - **Destroy** sends cards to the owner's graveyard; **Exile** to their exile pile. Both work per card, per field and for the whole table. Emblems are never affected.
@@ -110,15 +120,17 @@ Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even 
 | **E** | To exile | **Alt+1 / Alt+3** | Power up / down |
 | **R** | Remove | **Alt+2 / Alt+4** | Toughness up / down |
 | **Z** | Turn face down / up | **Ctrl+Z / Ctrl+Y** | Undo / Redo |
-| **F** | Flip a double-faced card | **W** | Draw an arrow |
+| **F** | Flip a double-faced card | **W** | Draw lines |
 | **U** | Untap all, active player | **Ctrl+A** | Select all |
 | **N** | Create a token | **O** | Flip a coin |
 | **1 – 8 / 0** | One player full size / all | **[ / ]** | Smaller / bigger cards |
 | **Shift+G / Shift+E** | View graveyard / exile | **I** | List of shortcuts |
-| **Q** | Next phase ¹ | **K** | Ability to the stack ¹ |
+| **Q** | Next phase ¹ | **K** | Send to the stack ¹ |
 | **D / S / V / P** | Draw, shuffle, view library, look at the top ¹ | **H / L / B** | To hand, library top, library bottom ¹ |
 
 ¹ Only while that feature is switched on.
+
+G, E, H, L, B and K also work over a card in your hand and over the top card of a graveyard or exile pile.
 
 ---
 
@@ -134,16 +146,16 @@ Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even 
 | **Mana tracker** | Tap a color to add, or switch the button to *Spend*. Empties when the turn ends. Not part of Undo. |
 | **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat, Main 2, End, with a *Next* button. |
 | **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work), then draw, search, shuffle, look at the top or bottom, and mulligan. Pick the mulligan rule when you reset the game or before an opening hand: *first free, then one fewer card each*; *unlimited free*; or *unlimited free, draw 10, return 3* (the 3 are shuffled in). |
-| **The stack** | Spells and abilities in order. *Resolve top* puts a permanent on the field and anything else in the graveyard. |
+| **The stack** | **K** sends the card under the mouse: a spell from the hand, a commander, or an ability of a card on the field. For anyone else's spell use *+ Card → To the stack*. A small window opens; *Resolve* takes the newest one: a permanent goes to the field, anything else to the graveyard. Close the window and the *Stack* button brings it back. Both go away when the stack is empty. |
 
-In the same menu: **Flip a coin**, **Match history** (games are saved when you reset), **Keyboard shortcuts** and **Clear arrows**.
+In the same menu: **Flip a coin**, **Match history** (games are saved when you reset), **Keyboard shortcuts** and **Clear lines**.
 
 Always there:
 
 - **Untap all** on every field. Cards noted *Doesn't untap*, and cards whose text says so, stay tapped. A stun counter comes off instead.
 - **Card text** and **Rulings** on the enlarged card. Rulings need internet.
 - **More → Choose printing…** picks another picture from Scryfall for every copy of that card. Needs internet.
-- **More → Draw arrow…** points one card at another. Arrows go when the turn ends.
+- **Lines** (**W**) go from every selected card, or the one under the mouse, to the card you click next. Click a player's field to point at that player. Click a line to remove it; *Clear lines* removes them all. They go when the turn ends.
 
 ---
 
@@ -151,6 +163,7 @@ Always there:
 
 - **End turn** on the active player's field passes the turn. The arrow beside the turn counter reverses the turn order.
 - **UP / COM / END** chips appear only when a card has something for that player's upkeep, combat or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once.
+- Cards with a reminder get a **yellow halo** when that step is reached. With the phase tracker off, that is: upkeep as the turn starts, combat when you open **COM**, the end step when its reminders are shown.
 - **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
 - **Boosts** and **notes** can last until end of turn or until a player's next turn.
 - A card moved to another field can be set to go back **at end of turn**.

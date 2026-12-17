@@ -30,6 +30,7 @@
   <span id="phases"></span>
   <span id="turn">Turn 1</span>
   <button type="button" id="dir" aria-label="Turn order: clockwise. Tap to reverse">↻</button>
+  <button type="button" id="stackbtn" class="stackbtn" hidden></button>
   <button type="button" id="cleararrows" hidden></button>
   <button type="button" id="features">Features</button>
   <button type="button" id="reset">Reset game</button>
@@ -37,10 +38,10 @@
   <button type="button" id="full" aria-label="Full screen">⛶</button>
 </nav>
 <div id="steps" hidden></div>
-<div id="stackbar" hidden></div>
 <div id="banner" hidden></div>
 <div id="findbar" hidden><input type="search" id="findinput" placeholder="Find: name, keyword or type" autocomplete="off" spellcheck="false" aria-label="Find on board"><span id="findcount"></span><button type="button" id="findclose" aria-label="Close find">✕</button></div>
 <main id="board"></main>
+<div id="stackpop" role="region" aria-label="The stack" hidden></div>
 <svg id="arrows" aria-hidden="true"></svg>
 <div id="selbar" hidden></div>
 <div id="overlay" hidden></div>
@@ -48,6 +49,7 @@
 <div id="toast" role="status"></div>
 <script src="cards.js"></script>
 <script src="extras.js"></script>
+<script src="strip.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

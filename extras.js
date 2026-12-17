@@ -1,4 +1,4 @@
-/* Battlefield tracker, optional features: life and counters, mana, phases, library and hand, the stack, arrows, printings, match history.
+/* Battlefield tracker, optional features: life and counters, mana, phases, library and hand, the stack, lines, printings, match history.
    Loaded before app.js: nothing here may run before initExtras(), which app.js calls once at the start.
    Switched on and off in one place, the Features menu. Off hides a feature; what it holds is kept. */
 'use strict';
@@ -10,8 +10,8 @@ const OPTIONS = [
   ['pcount', 'Player counters', 'Poison, energy, experience, rad and tickets.'],
   ['mana', 'Mana tracker', 'Empties when the turn ends. Not part of Undo.'],
   ['phases', 'Full phase tracker', 'Untap to End step, under the top bar.'],
-  ['library', 'Library and hand', 'Import a deck, draw, search, shuffle and mulligan.'],
-  ['stack', 'The stack', 'Spells and abilities waiting to resolve.']
+  ['library', 'Library and hand', 'A hand and a library on every field. Right-click the library for its menu.'],
+  ['stack', 'The stack', 'K sends the card under the mouse. A small window shows what is waiting.']
 ];
 const uses = k => !!S.opts?.[k];
 function featuresDialog() {
@@ -24,19 +24,19 @@ function featuresDialog() {
   };
   overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Features' },
     el('h2', {}, 'Features'),
-    ...OPTIONS.map(row),
+    ...OPTIONS.map(row), seatSelect(),
     el('small', { class: 'hint' }, 'Switching one off hides it. Its numbers and cards are kept.'),
     el('h4', {}, 'Tools'),
     el('div', { class: 'actions' },
       btn('Flip a coin', () => coinDialog()), btn('Match history', matchesDialog),
-      btn('Keyboard shortcuts', shortcutsDialog), btn('Clear arrows', () => { closeOverlay(); clearArrows(); }, { disabled: S.arrows.length ? false : '' })),
+      btn('Keyboard shortcuts', shortcutsDialog), btn('Clear lines', () => { closeOverlay(); clearArrows(); }, { disabled: S.arrows.length ? false : '' })),
     btn('Done', closeOverlay, { class: 'add' })));
 }
 
 /* ---------- state ----------
    S.opts: what is switched on. S.fields[i]: life, pc (player counters), cd (commander damage), mana.
    S.zones.lib / .hand: oracle ids only, first is the top card. S.mull[i]: mulligans taken, null once a hand is kept.
-   S.stack: bottom first. S.phase: { seq, i }, counts only for the turn it was set in. S.arrows: [{ a, b }].
+   S.stack: bottom first. S.phase: { seq, i }, counts only for the turn it was set in. S.arrows: [{ a, b }], lines from a card or stack item a to a card, a stack item or a player ('p0').
    Options, mana, phase and arrows are not part of Undo. */
 const COUNTERS = [['poison', '☠', 'Poison'], ['energy', '⚡', 'Energy'], ['experience', '✪', 'Experience'], ['rad', '☢', 'Rad'], ['tickets', '🎟', 'Tickets']];
 const MANA = ['W', 'U', 'B', 'R', 'G', 'C'];
@@ -212,7 +212,7 @@ const STEPS = [['Untap', null], ['Upkeep', 'u'], ['Draw', null], ['Main 1', null
 const stepNow = () => S.phase.seq === S.seq ? S.phase.i : 0;
 function setStep(i) {
   S.phase = { seq: S.seq, i };
-  persist(); drawSteps(); clearNotices();
+  persist(); drawSteps(); clearNotices(); paintDue();
   const key = STEPS[i][1];
   if (key && phaseCount(key) && !phaseDone(key)) addNotice(`${PHASES[key][1]}: ${itemNames(phaseItems(key)) || 'the monarch draws a card'}`, { label: 'Open', run: () => phaseDialog(key) });
 }
@@ -237,9 +237,6 @@ function putZone(dest, i, o) {
 }
 /* A card leaving the field. One nobody has identified cannot be kept: there is nothing to look it up by. */
 function stash(dest, owner, card) { if (!card.fd) putZone(dest, owner, card.o); }
-const zoneButtons = i => uses('library') ? [
-  btn(`Library (${S.zones.lib[i].length})`, () => libraryView(i), { class: 'zonebtn libbtn' }),
-  btn(`Hand (${S.zones.hand[i].length})`, () => handView(i), { class: 'zonebtn handbtn' })] : [];
 /* Looks up normal art for cards whose listed picture is a special one. */
 function plainArt(list) {
   for (const o of new Set(list)) {
@@ -266,14 +263,14 @@ function shuffleLibrary(i) {
   toast(`${S.fields[i].name}'s library shuffled`);
 }
 /* One card out of the library or hand. `at` is its place in that list. */
-function zoneMove(i, zone, at, dest, { field = i, tapped = false } = {}) {
+function zoneMove(i, zone, at, dest, { field = i, tapped = false, host = null } = {}) {
   const o = S.zones[zone][i][at];
   if (o === undefined) return;
   const s = stub(o), from = zone === 'hand' ? 'hand' : 'library', who = S.fields[i].name;
   if (['field', 'stack'].includes(dest) && !CardDB.info(o)) return toast('This card is not in the saved card list.');
   let made = null;
   const label = dest === 'field' ? null : dest === 'stack' ? `${who} puts ${s.n} on the stack from ${from}`
-    : `${who}: ${s.n} from ${from} to ${dest === 'grave' ? 'graveyard' : HIDDEN_DEST[dest] || dest}`;
+    : dest === 'grave' && zone === 'hand' ? `${who} discards ${s.n}` : `${who}: ${s.n} from ${from} to ${dest === 'grave' ? 'graveyard' : HIDDEN_DEST[dest] || dest}`;
   change(() => {
     EV.quiet = true;
     S.zones[zone][i].splice(at, 1);
@@ -282,20 +279,22 @@ function zoneMove(i, zone, at, dest, { field = i, tapped = false } = {}) {
       c.owner = i; c.tapped = tapped; c.group = newGroup();
       (EV.from = new Map()).set(c.id, `From ${from}`);
       normalize();
-      if (field === i) joinPile(c);
+      if (host) hostInner(c, host);
+      else if (field === i) joinPile(c);
       made = c.id;
     } else if (dest === 'stack') S.stack.push({ id: newStackId(), o, n: s.n, by: i, owner: i, kind: 'spell', fi: 0 });
     else if (dest === 'grave' || dest === 'exile') addToPile(dest, i, s);
     else putZone(dest, i, o);
   }, label);
   if (made) plainArt([o]);
+  if (dest === 'stack') openStack();
   return made;
 }
 /* A grid of cards; each is { o, at, n } and a tap calls pick. */
-const zoneGrid = (list, pick, chosen = null) => el('div', { class: 'pilebody' }, list.length ? el('div', { class: 'pilegrid' }, ...list.map(x => {
+const zoneGrid = (list, pick, chosen = null, src = null) => el('div', { class: 'pilebody' }, list.length ? el('div', { class: 'pilegrid' }, ...list.map(x => {
   const s = stub(x.o);
-  return el('button', { type: 'button', class: 'pilecard' + (chosen?.has(x.at) ? ' chosen' : ''), data: { at: x.at }, 'aria-label': s.n, onclick: () => pick(x) },
-    cardImage(s), x.n > 1 ? el('span', { class: 'times' }, `×${x.n}`) : null);
+  return el('button', { type: 'button', class: 'pilecard' + (chosen?.has(x.at) ? ' chosen' : ''), data: { at: x.at, ...(src || {}) }, 'aria-label': src?.back ? 'Card in hand' : s.n, onclick: () => pick(x) },
+    src?.back ? cardBack() : cardImage(s), x.n > 1 ? el('span', { class: 'times' }, `×${x.n}`) : null);
 })) : el('p', { class: 'nocards' }, 'Empty'));
 function zoneShell(label, title, i, ...content) {
   return el('div', { class: 'pileview', role: 'dialog', 'aria-label': label },
@@ -346,7 +345,11 @@ function finishBottom() {
   }, `${S.fields[i].name} keeps ${S.zones.hand[i].length - need}`);
   handView(i);
 }
+/* Another player's hand opens as card backs, until Show cards is pressed. It closes again with the window. */
+let shown = null;
 function handView(i) {
+  if (shown !== i || $('#overlay').hidden) shown = null;
+  const shut = !seesHand(i) && shown !== i, show = () => { shown = i; handView(i); };
   if (bottoming && bottoming.i !== i) bottoming = null;
   const hand = S.zones.hand[i], lib = S.zones.lib[i], list = hand.map((o, at) => ({ o, at, n: 1 }));
   const opening = S.mull[i] !== null;
@@ -371,8 +374,9 @@ function handView(i) {
       !opening && hand.length ? btn('Discard at random', () => { zoneMove(i, 'hand', rand(S.zones.hand[i].length), 'grave'); handView(i); }) : null,
       !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o))); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
       !opening && hand.length ? btn('Shuffle into library', () => { change(() => { EV.quiet = true; S.zones.lib[i] = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]); S.zones.hand[i] = []; }, `${S.fields[i].name} shuffles their hand into the library`); handView(i); }) : null,
+      shut && hand.length ? btn('Show cards', show, { id: 'showhand' }) : null,
       !hand.length && !lib.length ? btn('Import a deck…', () => importDialog(i), { class: 'add' }) : null),
-    zoneGrid(list, x => zoneCard(i, 'hand', x.at, () => handView(i)))));
+    zoneGrid(list, x => shut ? show() : zoneCard(i, 'hand', x.at, () => handView(i)), null, { src: 'hand', i, ...(shut ? { back: 1 } : {}) })));
 }
 
 /* ---------- library ---------- */
@@ -392,7 +396,7 @@ function libraryView(i) {
       btn('Draw', () => { drawCards(i, x()); libraryView(i); }, { class: 'add' }), btn('Shuffle', () => { shuffleLibrary(i); libraryView(i); }, { class: 'zonebtn' }),
       btn('Look at top', () => peekView(i, 'top', x())), btn('Look at bottom', () => peekView(i, 'bottom', x())),
       btn('Top to graveyard', mill('grave', 'graveyard'), { class: 'danger' }), btn('Top to exile', mill('exile', 'exile'), { class: 'exilebtn' }),
-      btn('Search library', () => searchLibrary(i), { class: 'add' }), btn('Hand', () => handView(i), { class: 'zonebtn' }))
+      btn('Search library', () => searchLibrary(i), { class: 'add' }), btn(topShown(i) ? 'Hide the top card' : 'Play with top revealed', () => { S.opts.topUp = { ...S.opts.topUp, [i]: !topShown(i) }; persist(); render(); libraryView(i); }, { 'aria-pressed': String(topShown(i)) }), btn('Hand', () => handView(i), { class: 'zonebtn' }))
       : el('p', { class: 'where' }, 'The library is empty. Build the deck anywhere you like, then paste its list here.'),
     n > 1 ? el('small', { class: 'hint' }, 'Quantity counts for Draw, Look at and Top to.') : null,
     btn(n ? 'Import another deck…' : 'Import a deck…', () => importDialog(i), { class: n ? '' : 'add' }),
@@ -417,7 +421,7 @@ function peekView(i, end, n) {
   overlay('center', zoneShell('Library', `${end === 'top' ? 'Top' : 'Bottom'} ${n}`, i,
     el('p', { class: 'where' }, end === 'top' ? 'First is the top card. Tap a card to move it.' : 'First is the bottom card. Tap a card to move it.'),
     el('div', { class: 'pileactions' }, btn('Back', () => libraryView(i)), btn('All to bottom, random order', rest('bottom'), { class: 'zonebtn' }), btn('Shuffle library', () => { shuffleLibrary(i); libraryView(i); }, { class: 'zonebtn' })),
-    zoneGrid(list, x => zoneCard(i, 'lib', x.at, dest => peekView(i, end, n - (dest && dest !== end ? 1 : 0))))), () => libraryView(i));
+    zoneGrid(list, x => zoneCard(i, 'lib', x.at, dest => peekView(i, end, n - (dest && dest !== end ? 1 : 0))), null, { src: 'lib', i })), () => libraryView(i));
 }
 let libQuery = '';
 function searchLibrary(i, keep = false) {
@@ -430,7 +434,7 @@ function searchLibrary(i, keep = false) {
     S.zones.lib[i].forEach((o, at) => { if (seen.has(o)) seen.get(o).n++; else seen.set(o, { o, at, n: 1 }); });
     const list = [...seen.values()].map(x => ({ ...x, s: stub(x.o) })).filter(x => !q || x.s.n.toLowerCase().includes(q) || x.s.faces.some(f => f.t.toLowerCase().includes(q)))
       .sort((a, b) => a.s.n.localeCompare(b.s.n));
-    box.replaceChildren(zoneGrid(list, x => zoneCard(i, 'lib', S.zones.lib[i].indexOf(x.o), () => searchLibrary(i, true))));
+    box.replaceChildren(zoneGrid(list, x => zoneCard(i, 'lib', S.zones.lib[i].indexOf(x.o), () => searchLibrary(i, true)), null, { src: 'lib', i }));
   };
   input.addEventListener('input', fill);
   openId = null;
@@ -604,13 +608,27 @@ const stackName = x => x.kind === 'ability' ? `${x.n} (ability)` : x.kind === 'c
 const stackStub = x => ({ ...stub(x.o), n: x.n, face: x.fi || 0, ...(CardDB.info(x.o) || !x.faces ? {} : { faces: x.faces }) });
 function addToStack(entry, by) {
   change(() => { S.stack.push({ id: newStackId(), o: entry.o, n: entry.n, by, owner: by, kind: 'spell', fi: 0 }); }, `${S.fields[by].name} casts ${entry.n}`);
+  openStack();
   plainArt([entry.o]);
 }
-function abilityToStack(id) {
-  const c = S.cards[id], f = face(c);
-  // A token looked up online is not in the saved list, so its picture is kept with the item.
-  change(() => { S.stack.push({ id: newStackId(), o: c.o, n: f.n, by: sideOf(c), owner: c.owner, kind: 'ability', fi: c.face, ...(CardDB.info(c.o) ? {} : { faces: structuredClone(c.faces) }) }); }, `${S.fields[sideOf(c)].name}: ability of ${f.n} on the stack`);
-  toast(`Ability of ${f.n} on the stack`);
+function abilityToStack(ids) {
+  if (!ids.length) return;
+  const first = S.cards[ids[0]], who = S.fields[sideOf(first)].name, what = ids.length > 1 ? `${ids.length} abilities` : `Ability of ${face(first).n}`;
+  change(() => {
+    for (const id of ids) {
+      const c = S.cards[id], f = face(c);
+      // A token looked up online is not in the saved list, so its picture is kept with the item.
+      S.stack.push({ id: newStackId(), o: c.o, n: f.n, by: sideOf(c), owner: c.owner, kind: 'ability', fi: c.face, ...(CardDB.info(c.o) ? {} : { faces: structuredClone(c.faces) }) });
+    }
+  }, `${who}: ${what.toLowerCase().replace(face(first).n.toLowerCase(), face(first).n)} on the stack`);
+  openStack();
+}
+/* A commander stays in the command zone until it resolves; cid says which card it is. */
+function castCommander(id) {
+  const c = S.cards[id];
+  if (S.stack.some(x => x.cid === id)) return toast(`${face(c).n} is already on the stack.`);
+  change(() => { S.stack.push({ id: newStackId(), o: c.o, n: face(c).n, by: c.owner, owner: c.owner, kind: 'cmd', fi: 0, cid: id }); }, `${S.fields[c.owner].name} casts ${face(c).n}`);
+  openStack();
 }
 /* Leaves the stack. dest: 'resolve', 'grave', 'exile', 'hand' or null. Copies and abilities just go away, except a copy of a permanent spell, which becomes a token. */
 function offStack(id, dest) {
@@ -623,6 +641,11 @@ function offStack(id, dest) {
     EV.quiet = true;
     S.stack = S.stack.filter(y => y.id !== id);
     if (x.kind === 'ability') return;
+    if (x.kind === 'cmd') {
+      const c = S.cards[x.cid];
+      if (dest === 'resolve' && c && waiting(c)) { c.onField = true; c.field = x.by; c.section = naturalSection(c); c.order = S.nextId++; made = c.id; }
+      return;
+    }
     if (dest === 'resolve' && permanent) {
       const c = newCard({ o: x.o, n: s.n, faces: s.faces, token: x.kind === 'copy' }, x.by);
       c.owner = x.owner; c.tcopy = x.kind === 'copy'; c.group = newGroup();
@@ -637,16 +660,46 @@ function offStack(id, dest) {
   toast(`${stackName(x)}: ${how}`);
   if (made && chooserRule(S.cards[made])) askType([made]);
 }
+/* A small window over the board, and a button in the top bar that opens it again. Both are there only while something is on the stack.
+   Whether it is open belongs to this screen, not to the game. */
+let stackOpen = false, stackPos = null;
+function openStack() { stackOpen = true; drawStack(); drawArrows(); }
+function closeStack() { stackOpen = false; drawStack(); drawArrows(); }
 function drawStack() {
-  const bar = $('#stackbar');
-  bar.hidden = !uses('stack');
-  if (bar.hidden) return bar.replaceChildren();
-  const list = [...S.stack].reverse();
-  bar.replaceChildren(el('strong', {}, `Stack (${list.length})`),
-    el('div', { class: 'stackrow' }, ...list.map((x, at) => el('button', { type: 'button', class: 'stackitem' + (at ? '' : ' top'), data: { item: x.id }, onclick: () => stackDialog(x.id), 'aria-label': `${stackName(x)}, ${at ? `${at + 1} from the top` : 'top of the stack'}` },
-      cardImage(stackStub(x)), dot(x.by, 'owner'), x.kind === 'spell' ? null : el('span', { class: 'kind' }, x.kind === 'copy' ? 'COPY' : 'ABILITY')))),
-    list.length ? btn('Resolve top', () => offStack(S.stack.at(-1).id, 'resolve'), { class: 'add', id: 'resolvetop' }) : null,
-    btn('+ Stack', () => openSearch(S.active, false, false, { title: 'Add to the stack', onPick: entry => addToStack(entry, S.active) }), { class: 'stackbtn' }));
+  const list = uses('stack') ? [...S.stack].reverse() : [], button = $('#stackbtn'), pop = $('#stackpop');
+  if (!list.length) stackOpen = false;
+  button.hidden = !list.length;
+  button.textContent = `Stack (${list.length})`;
+  button.setAttribute('aria-pressed', String(stackOpen));
+  pop.hidden = !stackOpen;
+  if (!stackOpen) return pop.replaceChildren();
+  const kind = { ability: 'ABILITY', copy: 'COPY' };
+  pop.replaceChildren(
+    el('div', { class: 'stackhead', title: 'Drag to move' }, el('strong', {}, `Stack (${list.length})`), btn('✕', closeStack, { 'aria-label': 'Close the stack' })),
+    el('div', { class: 'stackrow' }, ...list.map((x, at) => el('button', { type: 'button', class: 'stackitem' + (at ? '' : ' top'), data: { item: x.id }, title: stackName(x),
+      onclick: () => arrowing ? finishArrow(x.id) : stackDialog(x.id), 'aria-label': `${stackName(x)}, ${at ? `${at + 1} from the top` : 'top of the stack'}` },
+      cardImage(stackStub(x)), dot(x.by, 'owner'), kind[x.kind] ? el('span', { class: 'kind' }, kind[x.kind]) : null))),
+    el('small', { class: 'where' }, `Next: ${stackName(list[0])}`),
+    btn('Resolve', () => offStack(S.stack.at(-1).id, 'resolve'), { class: 'add', id: 'resolvetop', title: 'Resolves the newest one' }));
+  placeStack();
+}
+function placeStack() {
+  const pop = $('#stackpop');
+  if (pop.hidden) return;
+  const top = $('#board').getBoundingClientRect().top, r = pop.getBoundingClientRect();
+  const at = stackPos || { x: innerWidth - r.width - 14, y: top + 84 };
+  pop.style.left = Math.max(4, Math.min(at.x, innerWidth - r.width - 4)) + 'px';
+  pop.style.top = Math.max(4, Math.min(at.y, innerHeight - r.height - 4)) + 'px';
+}
+/* The window is moved by its title. */
+function moveStack(e) {
+  const pop = $('#stackpop');
+  if (e.button > 0 || !e.target.closest('.stackhead') || e.target.closest('button')) return;
+  const r = pop.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+  pop.setPointerCapture(e.pointerId);
+  const go = m => { stackPos = { x: m.clientX - dx, y: m.clientY - dy }; placeStack(); drawArrows(); };
+  const stop = () => { pop.removeEventListener('pointermove', go); pop.removeEventListener('pointerup', stop); pop.removeEventListener('pointercancel', stop); };
+  pop.addEventListener('pointermove', go); pop.addEventListener('pointerup', stop); pop.addEventListener('pointercancel', stop);
 }
 function stackDialog(id) {
   const x = stackItem(id);
@@ -668,34 +721,51 @@ function stackDialog(id) {
       btn('Countered', act('grave'), { class: 'danger' }),
       real ? btn('Exile it', act('exile'), { class: 'exilebtn' }) : null,
       real && uses('library') ? btn('To hand', act('hand'), { class: 'zonebtn' }) : null,
-      btn('Copy it', () => { closeOverlay(); change(() => { S.stack.push({ ...structuredClone(x), id: newStackId(), kind: x.kind === 'ability' ? 'ability' : 'copy' }); }, `${x.n} copied on the stack`); }, { class: 'stackbtn' }),
-      btn('Draw arrow…', () => { closeOverlay(); startArrow(id); }),
+      btn('Copy it', () => { closeOverlay(); change(() => { S.stack.push({ ...structuredClone(x), cid: undefined, id: newStackId(), kind: x.kind === 'ability' ? 'ability' : 'copy' }); }, `${x.n} copied on the stack`); }, { class: 'stackbtn' }),
+      btn('Draw line…', () => { closeOverlay(); stackOpen = true; startArrow([id]); }),
       btn('Take off the stack', act(null)),
       textPanel(x.o, x.fi || 0),
       btn('Close', closeOverlay, { class: 'cancel' }))));
 }
 
-/* ---------- arrows ----------
-   Drawn over the board between two cards, or from something on the stack. They follow the cards and go when the turn ends. */
-let arrowing = null;   // where the new arrow starts
-const arrowName = id => S.cards[id] ? face(S.cards[id]).n : stackItem(id)?.n || null;
-function startArrow(id) { attaching = null; exiling = null; arrowing = id; render(); }
-function addArrow(a, b) {
-  if (!S.arrows.some(x => x.a === a && x.b === b)) S.arrows.push({ a, b });
+/* ---------- lines ----------
+   Drawn over the board from a card (or something on the stack) to another card, something on the stack, or a player's name.
+   They follow the cards and go when the turn ends. Clicking one removes it. */
+let arrowing = null;   // where the new lines start: a list of ids
+const playerOf = id => /^p\d$/.test(id) && Number(id[1]) < S.players ? Number(id[1]) : null;
+const arrowName = id => S.cards[id] ? face(S.cards[id]).n : stackItem(id)?.n || (playerOf(id) !== null ? S.fields[playerOf(id)].name : null);
+function startArrow(ids) { attaching = null; exiling = null; arrowing = [...ids]; render(); }
+function addArrows(from, b) {
+  const seen = new Set();
+  for (const a of from) {
+    // Tokens drawn as one tile get one line.
+    const node = arrowNode(a) || a;
+    if (a === b || seen.has(node)) continue;
+    seen.add(node);
+    if (!S.arrows.some(x => x.a === a && x.b === b)) S.arrows.push({ a, b });
+  }
   persist(); render();
 }
+function finishArrow(b) {
+  const from = arrowing.filter(a => a !== b);
+  if (!from.length) return toast('Pick a different card.');
+  arrowing = null;
+  addArrows(from, b);
+}
+function removeArrow(x) { S.arrows = S.arrows.filter(y => y !== x); persist(); drawArrows(); }
 function clearArrows() { S.arrows = []; persist(); render(); }
-const arrowNode = id => document.querySelector(`#board .card[data-id="${id}"], #stackbar [data-item="${id}"]`)
+const arrowNode = id => playerOf(id) !== null ? document.querySelector(`#board .field[data-field="${playerOf(id)}"] .name`)
+  : document.querySelector(`#board .card[data-id="${id}"], #stackpop [data-item="${id}"]`)
   || [...document.querySelectorAll('#board .stack.compact')].find(n => n.dataset.ids.split(',').includes(id))?.querySelector('.card') || null;
 /* The part of a card that shows: behind a fan only its name strip. Null when it is scrolled out of sight. */
 function arrowSpot(id) {
   const n = arrowNode(id);
   if (!n) return null;
-  const r = n.getBoundingClientRect(), strip = n.matches('.attached, .piled');
-  const x = r.left + r.width / 2, y = strip ? r.top + 8 : r.top + r.height / 2;
-  const boxes = n.closest('#stackbar') ? [n.closest('.stackrow')] : [n.closest('.body'), $('#board')];
+  const r = n.getBoundingClientRect(), strip = n.matches('.attached, .piled'), player = playerOf(id) !== null;
+  const x = r.left + r.width / 2, y = player ? r.bottom - 4 : strip ? r.top + 8 : r.top + r.height / 2;
+  const boxes = n.closest('#stackpop') ? [n.closest('.stackrow')] : [n.closest('.body'), $('#board')].filter(Boolean);
   if (boxes.some(b => { const q = b.getBoundingClientRect(); return x < q.left || x > q.right || y < q.top || y > q.bottom; })) return null;
-  return { x, y, r: strip ? 8 : Math.min(r.width, r.height) * .3 };
+  return { x, y, r: player ? 4 : strip ? 8 : Math.min(r.width, r.height) * .3 };
 }
 function drawArrows() {
   const svg = $('#arrows'), before = S.arrows.length;
@@ -703,18 +773,23 @@ function drawArrows() {
   if (S.arrows.length !== before) persist();
   const clear = $('#cleararrows');
   clear.hidden = !S.arrows.length;
-  clear.textContent = `Clear arrows (${S.arrows.length})`;
-  const make = (tag, props) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) n.setAttribute(k, v); return n; };
+  clear.textContent = `Clear lines (${S.arrows.length})`;
+  const make = (tag, props, ...kids) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) n.setAttribute(k, v); n.append(...kids); return n; };
   const out = [];
-  for (const { a, b } of drag ? [] : S.arrows) {
-    const p = arrowSpot(a), q = arrowSpot(b);
+  for (const arrow of drag ? [] : S.arrows) {
+    const { a, b } = arrow, p = arrowSpot(a), q = arrowSpot(b);
     if (!p || !q) continue;
     const len = Math.hypot(q.x - p.x, q.y - p.y) || 1, ux = (q.x - p.x) / len, uy = (q.y - p.y) / len;
     const sx = p.x + ux * Math.min(p.r, len * .2), sy = p.y + uy * Math.min(p.r, len * .2), ex = q.x - ux * Math.min(q.r, len * .2), ey = q.y - uy * Math.min(q.r, len * .2);
     const colour = COLORS[S.cards[a] ? sideOf(S.cards[a]) : stackItem(a).by][1], bx = ex - ux * 16, by = ey - uy * 16;
     const line = { x1: sx, y1: sy, x2: bx, y2: by, 'stroke-linecap': 'round' }, head = `${ex},${ey} ${bx - uy * 10},${by + ux * 10} ${bx + uy * 10},${by - ux * 10}`;
-    out.push(make('line', { ...line, stroke: '#000', 'stroke-width': 9 }), make('polygon', { points: head, fill: colour, stroke: '#000', 'stroke-width': 4, 'stroke-linejoin': 'round' }),
-      make('line', { ...line, stroke: colour, 'stroke-width': 5 }), make('polygon', { points: head, fill: colour }));
+    // The last one is not seen: it makes the line easy to hit.
+    const g = make('g', { class: 'arrow' }, make('title', {}), make('line', { ...line, stroke: '#000', 'stroke-width': 9 }), make('polygon', { points: head, fill: colour, stroke: '#000', 'stroke-width': 4, 'stroke-linejoin': 'round' }),
+      make('line', { ...line, class: 'ink', stroke: colour, 'stroke-width': 5 }), make('polygon', { points: head, class: 'tip', fill: colour }),
+      make('line', { ...line, x2: ex, y2: ey, class: 'hit', stroke: 'transparent', 'stroke-width': 18 }));
+    g.firstChild.textContent = `${arrowName(a)} → ${arrowName(b)}. Click to remove`;
+    g.addEventListener('click', () => removeArrow(arrow));
+    out.push(g);
   }
   svg.replaceChildren(...out);
 }
@@ -817,7 +892,7 @@ function resetExtras() {
       if (uses('library')) S.opts.mull = mull.value;
       const keep = uses('library') && again.checked;
       S.zones = { lib: perPlayer((_, i) => keep && have.includes(i) ? shuffled(decks[i].list) : []), hand: perPlayer(() => []) };
-      S.mull = perPlayer(() => null); S.stack = []; S.arrows = []; S.phase = { seq: 0, i: 0 }; S.started = null;
+      S.mull = perPlayer(() => null); S.stack = []; delete S.opts.topUp; S.arrows = []; S.phase = { seq: 0, i: 0 }; S.started = null;
       for (const f of S.fields) Object.assign(f, { life: START_LIFE, pc: {}, cd: {}, mana: {} });
     }
   };
@@ -827,7 +902,7 @@ function resetExtras() {
 const SHORTCUTS = [
   ['Turn and view', [['Space', 'End turn'], ['Q', 'Next phase', 'phases'], ['U', 'Untap all, active player'], ['1 – 8', 'Show one player full size'], ['0', 'Show all players'], ['[  ]', 'Smaller / bigger cards'],
     ['Shift+G', 'View graveyard *'], ['Shift+E', 'View exile *'], ['N', 'Create a token *'], ['O', 'Flip a coin'], ['I', 'This list'], ['Esc', 'Close, or clear the selection']]],
-  ['Cards under the mouse, or selected', [['T', 'Tap / untap'], ['F', 'Flip a double-faced card'], ['Z', 'Turn face down / up'], ['X', 'Make a token copy'], ['W', 'Draw an arrow'], ['K', 'Ability to the stack', 'stack'],
+  ['Cards under the mouse, or selected', [['T', 'Tap / untap'], ['F', 'Flip a double-faced card'], ['Z', 'Turn face down / up'], ['X', 'Make a token copy'], ['W', 'Draw lines, then click a card or a player’s field'], ['K', 'To the stack (also from the hand)', 'stack'],
     ['G', 'To graveyard'], ['E', 'To exile'], ['R', 'Remove'], ['H', 'To hand', 'library'], ['L', 'To library top', 'library'], ['B', 'To library bottom', 'library'], ['Ctrl+A', 'Select all *']]],
   ['Counters, power and toughness', [['J', 'Counters window'], ['+  −', '+1/+1 or -1/-1 counter'], ['Ctrl+1 / 3', 'All counters up / down'], ['Ctrl+2', 'Double all counters'], ['Alt+1 / 3', 'Power up / down'], ['Alt+2 / 4', 'Toughness up / down']]],
   ['Library', [['D', 'Draw *', 'library'], ['S', 'Shuffle *', 'library'], ['V', 'View library *', 'library'], ['P', 'Look at the top cards *', 'library']]],
@@ -880,11 +955,13 @@ function topDialog(i) {
 }
 
 /* ---------- start ---------- */
-function renderExtras() { drawSteps(); drawStack(); drawArrows(); }
+function renderExtras() { drawSteps(); drawStack(); drawArrows(); paintDue(); }
 function initExtras() {
   PICKED = readStore(PICKED_STORE, {});
   $('#features').addEventListener('click', featuresDialog);
   $('#cleararrows').addEventListener('click', clearArrows);
   document.addEventListener('scroll', moveArrows, true);
-  window.addEventListener('resize', moveArrows);
+  window.addEventListener('resize', () => { placeStack(); moveArrows(); });
+  $('#stackbtn').addEventListener('click', () => stackOpen ? closeStack() : openStack());
+  $('#stackpop').addEventListener('pointerdown', moveStack);
 }

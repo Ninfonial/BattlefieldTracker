@@ -5,7 +5,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 19.1;
+const VERSION = 20;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -953,9 +953,10 @@ const findRec = (zone, owner, key) => S.piles[zone][owner].find(r => recKey(r) =
 function addToPile(zone, owner, card, amount = 1) {
   const pile = S.piles[zone][owner];
   if (card.fd) card = UNKNOWN; // a face-down card nobody has identified
-  const found = pile.find(r => recKey(r) === `${card.o}|[]`);
+  let found = pile.find(r => recKey(r) === `${card.o}|[]`);
   if (found) found.count += amount;
-  else pile.push({ o: card.o, n: card.n, faces: structuredClone(card.faces), count: amount });
+  else pile.push(found = { o: card.o, n: card.n, faces: structuredClone(card.faces), count: amount });
+  found.z = S.pz = (S.pz || 0) + 1;   // the newest lies on top
 }
 function takeFromPile(zone, owner, key, amount) {
   const pile = S.piles[zone][owner];
@@ -1334,6 +1335,7 @@ function endTurn() {
   }, `End turn: ${S.fields[from].name} → ${S.fields[next].name}`);
   toast(`${S.fields[next].name}'s turn${boosted.length ? `. Boosts cleared from ${boosted.length}` : ''}${back.length ? `. ${back.length} back to ${back.length > 1 ? 'their owners' : 'its owner'}` : ''}`);
   const up = phaseItems('u');
+  setDue('u');
   if (up.length) addNotice(`Upkeep: ${itemNames(up)}`, { label: 'Open', run: () => phaseDialog('u') });
 }
 /* End turn as the buttons and the space bar do it: end step reminders come first, once. */
@@ -1421,6 +1423,7 @@ function drawPhases() {
 function phaseDialog(key, ending = false) {
   const items = phaseItems(key);
   if (!phaseDone(key)) { (S.done[S.seq] ??= {})[key] = 1; persist(); drawPhases(); }
+  setDue(key);
   const who = S.fields[S.active].name;
   const row = x => {
     const go = x.ap ? btn('Apply', () => { if (applyCombat(x)) { go.textContent = 'Applied ✓'; go.disabled = true; } }, { class: 'boostbtn', 'aria-label': `Apply ${face(x.c).n}` }) : null;
@@ -1740,10 +1743,11 @@ function selActions(done, after) {
     b.push(btn('Remove', go(() => selRemove(null))));
   }
   if (one && !one.commander && !isEmblem(one)) b.push(btn('Attach to…', go(() => { attaching = one.id; exiling = null; render(); })));
-  if (one && !waiting(one)) b.push(btn('Draw arrow…', go(() => startArrow(one.id))));
-  if (one && uses('stack') && !waiting(one) && !one.fd) b.push(btn('Ability to stack', go(() => abilityToStack(one.id))));
+  if (perm.length) b.push(btn(perm.length > 1 ? `Draw ${perm.length} lines…` : 'Draw line…', go(() => startArrow(perm.map(c => c.id)))));
+  if (one && uses('stack') && !waiting(one) && !one.fd) b.push(btn('Ability to stack', go(() => abilityToStack([one.id]))));
   if (one?.host) b.push(btn('Detach', go(() => detach(one.id))));
-  if (one?.commander && !waiting(one)) b.push(btn('To command zone', go(() => toggleCommander(one.id))));
+  if (one?.commander) b.push(btn(waiting(one) ? 'To field' : 'To command zone', go(() => toggleCommander(one.id)), waiting(one) ? { class: 'add' } : {}));
+  if (one && waiting(one) && uses('stack')) b.push(btn('To the stack', go(() => castCommander(one.id)), { class: 'stackbtn' }));
   if (one && !one.fd && !isEmblem(one)) b.push(btn('Add copy', go(() => copyDialog(one.id)), { class: 'add' }));
   return b;
 }
@@ -1790,13 +1794,15 @@ function openCtx(x, y, id, tile = null, handle = false) {
     if (!S.cards[top].fd) buttons.push(btn('Add copy', () => { closeCtx(); copyDialog(top); }, { class: 'add' }));
     buttons.push(btn('Open front card', () => { closeCtx(); showCard(top); }));
   }
-  const menu = el('div', { id: 'ctx', role: 'menu' },
-    el('div', { class: 'ctxhead' }, sel.size > 1 ? `${sel.size} selected` : face(S.cards[id]).n), ...buttons);
+  ctx = placeMenu(x, y, sel.size > 1 ? `${sel.size} selected` : face(S.cards[id]).n, buttons);
+}
+function placeMenu(x, y, title, buttons) {
+  const menu = el('div', { id: 'ctx', role: 'menu' }, el('div', { class: 'ctxhead' }, title), ...buttons);
   document.body.append(menu);
   const r = menu.getBoundingClientRect();
   menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
   menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
-  ctx = menu;
+  return menu;
 }
 function handleMenu(node) {
   const ids = members(node.dataset.group).map(c => c.id);
@@ -1833,7 +1839,7 @@ document.addEventListener('pointerdown', e => {
   if (ctx && !e.target.closest('#ctx')) closeCtx();
   if (!e.isPrimary || e.button > 0) return;
   if (!(e.pointerType === 'mouse' || (selecting && boxMode))) return;
-  if (!e.target.closest('#board .field .body') || e.target.closest('.card, .handle, button, input, select, label, h3')) return;
+  if (arrowing || !e.target.closest('#board .field .body') || e.target.closest('.card, .handle, button, input, select, label, h3')) return;
   box = { x: e.clientX, y: e.clientY, x2: e.clientX, y2: e.clientY, add: e.ctrlKey || e.metaKey || e.shiftKey, started: false, pointer: e.pointerId };
 }, true);
 document.addEventListener('pointermove', e => {
@@ -2024,25 +2030,8 @@ function pileNode(list) {
   });
   return pile;
 }
-/* The command zone: shown while no commander is chosen or one is waiting in it. A commander on the field sits with the other cards.
-   It is still built (hidden) when its commanders are out, so it can be a drop target while one is dragged. */
+/* The command zone itself is drawn in the strip (strip.js). */
 const commandersOf = i => Object.values(S.cards).filter(c => c.commander && c.owner === i).sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }));
-function commandZone(i) {
-  const mine = commandersOf(i);
-  const home = mine.filter(waiting);
-  const slots = home.map(c => el('div', { class: 'cmdslot waiting' }, stackNode(c),
-    btn('To field', () => toggleCommander(c.id), { class: 'cmdtoggle', 'aria-label': `Put ${face(c).n} on the field` }),
-    el('div', { class: 'tax' },
-      btn('−', () => bumpTax(c.id, -2), { 'aria-label': `Lower tax for ${face(c).n}` }),
-      el('output', {}, `Tax ${c.tax}`),
-      btn('+', () => bumpTax(c.id, 2), { 'aria-label': `Raise tax for ${face(c).n}` }))));
-  const hidden = mine.length && !home.length;
-  const size = home.length > 1 ? 'two' : home.length ? 'one' : 'none';
-  return el('section', { class: `sec cmd ${size}${hidden ? ' away' : ''}`, data: { section: 'Commander' } },
-    el('h3', {}, 'Commander'),
-    el('div', { class: 'cmdrow' }, ...slots,
-      mine.length < MAX_COMMANDERS ? btn('+', () => openSearch(i, false, true), { class: 'cmdadd add', 'aria-label': 'Add a commander' }) : null));
-}
 function sectionNodes(field, section, list) {
   const sets = compactSets(field, section);
   const drawn = new Set(), out = [];
@@ -2074,7 +2063,7 @@ function fieldNode(i, seat) {
     body.append(el('section', { class: total ? 'sec' : 'sec empty', data: { section: name } },
       el('h3', {}, name, total ? el('span', {}, String(total)) : null),
       el('div', { class: 'row' }, ...sectionNodes(i, name, list))));
-    if (name === 'Creatures') body.append(commandZone(i), el('div', { class: 'rowbreak' }));
+    if (name === 'Creatures') body.append(el('div', { class: 'rowbreak' }));
   }
   if (!Object.values(S.cards).some(c => c.field === i)) body.append(el('p', { class: 'nocards' }, 'No cards yet'));
   const mon = el('input', { type: 'checkbox', 'aria-label': `${f.name} is the monarch` });
@@ -2101,19 +2090,14 @@ function fieldNode(i, seat) {
       el('div', { class: 'tools' },
         btn('+ Card', () => openSearch(i, false), { class: 'add' }),
         btn('+ Token', () => openSearch(i, true), { class: 'token' }),
+        btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Emblem, rename', 'aria-label': `More for ${f.name}` }),
         btn('Counters', () => counterDialog({ field: i }), { class: 'counterbtn' }),
         btn('Boost', () => fieldBoost(i), { class: 'boostbtn', 'aria-label': 'Boost all creatures until end of turn' }),
         btn(allOut ? 'Phase in' : 'Phase', () => phaseField(i), { class: 'phasebtn', 'aria-pressed': String(allOut),
           'aria-label': allOut ? 'Phase everything in' : 'Phase everything out' }),
         btn('Destroy', () => destroyDialog([i], f.name), { class: 'danger' }),
-        btn('Exile', () => destroyDialog([i], f.name, 'exile'), { class: 'exilebtn' })),
-      el('div', { class: 'zonebtns' },
-        btn(`Graveyard (${pileTotal('grave', i)})`, () => pileView('grave', i), { class: 'gravepile' }),
-        btn(`Exiled (${pileTotal('exile', i)})`, () => pileView('exile', i), { class: 'exilepile' }),
-        ...zoneButtons(i),
-        btn('Untap all', () => untapField(i), { class: 'untapbtn', 'aria-label': `Untap all on ${f.name}'s field` }),
-        btn('+ Emblem', () => openSearch(i, 'emblem'), { class: 'emblembtn' }))),
-    playerBar(i), body);
+        btn('Exile', () => destroyDialog([i], f.name, 'exile'), { class: 'exilebtn' }))),
+    playerBar(i), body, stripNode(i));
 }
 function render() {
   dropFx();
@@ -2152,9 +2136,10 @@ function render() {
   const bar = $('#banner');
   if (attaching && !S.cards[attaching]) attaching = null;
   if (exiling && !S.cards[exiling]) exiling = null;
-  if (arrowing && !arrowName(arrowing)) arrowing = null;
+  if (arrowing && !(arrowing = arrowing.filter(arrowName)).length) arrowing = null;
+  document.body.classList.toggle('targeting', !!(attaching || exiling || arrowing));
   bar.hidden = !attaching && !exiling && !arrowing;
-  if (arrowing) bar.replaceChildren(el('span', {}, `Tap the card ${arrowName(arrowing)} points at`),
+  if (arrowing) bar.replaceChildren(el('span', {}, `Tap what ${arrowing.length > 1 ? `the ${arrowing.length} cards point` : `${arrowName(arrowing[0])} points`} at: a card, or a player's field`),
     btn('Cancel', () => { arrowing = null; render(); }));
   if (attaching) bar.replaceChildren(el('span', {}, `Tap the card to attach ${face(S.cards[attaching]).n} to`),
     btn('Cancel', () => { attaching = null; render(); }));
@@ -2277,7 +2262,7 @@ function pileView(zone, owner) {
       el('h3', {}, `${name} (${list.reduce((n, r) => n + r.count, 0)})`),
       el('div', { class: 'pilegrid' }, ...list.map(r => {
         const chips = counterChips(r);
-        return el('button', { type: 'button', class: 'pilecard', 'aria-label': `${r.n}, ${r.count}${chips.length ? `, ${chips.join(', ')}` : ''}`,
+        return el('button', { type: 'button', class: 'pilecard', data: { src: zone, i: owner, key: recKey(r) }, 'aria-label': `${r.n}, ${r.count}${chips.length ? `, ${chips.join(', ')}` : ''}`,
           onclick: () => pileCard(zone, owner, recKey(r)) },
           cardImage({ o: r.o, faces: r.faces, face: 0 }), r.count > 1 ? el('span', { class: 'times' }, `×${r.count}`) : null,
           chips.length ? el('span', { class: 'pilechips' }, ...chips.map(t => el('b', {}, t))) : null);
@@ -2433,7 +2418,7 @@ function pileCounters(zone, owner, key, n = 1) {
       takeFromPile(zone, owner, key, amount);
       const dest = findRec(zone, owner, newKey);
       if (dest) dest.count += amount;
-      else S.piles[zone][owner].push({ o: r.o, n: r.n, faces: r.faces, count: amount, ...(Object.keys(ct).length ? { ct } : {}) });
+      else S.piles[zone][owner].push({ o: r.o, n: r.n, faces: r.faces, count: amount, z: r.z, ...(Object.keys(ct).length ? { ct } : {}) });
       next = newKey;
     });
     pileCounters(zone, owner, next, amount);
@@ -2717,8 +2702,8 @@ function showCard(id) {
     solid && !c.fd ? btn('Turn face down', redo(() => change(() => faceDown(S.cards[id])))) : null,
     solid && !c.fd ? btn('Becomes a copy of…', () => becomeDialog(id)) : null,
     c.fd ? null : btn('Choose printing…', () => printingDialog(c.o, () => showCard(id))),
-    idle ? null : btn('Draw arrow…', () => { closeOverlay(); startArrow(id); }),
-    uses('stack') && !idle && !c.fd ? btn('Ability to stack', () => { closeOverlay(); abilityToStack(id); }) : null,
+    idle ? null : btn('Draw line…', () => { closeOverlay(); startArrow([id]); }),
+    uses('stack') && !idle && !c.fd ? btn('Ability to stack', () => { closeOverlay(); abilityToStack([id]); }) : null,
     solid && (hasPT(c) || isCreature(c) || c.setpt) ? btn('Set base P/T…', () => baseDialog(id)) : null,
     c.commander || emblem ? null : btn('Attach to…', () => { attaching = id; exiling = null; closeOverlay(); render(); }),
     host ? btn('Detach', redo(() => detach(id))) : null].filter(Boolean);
@@ -2749,7 +2734,8 @@ function showCard(id) {
     })() : null,
     ...c.notes.map(x => el('p', { class: 'where' }, el('b', {}, `✎ ${x.t}`), x.till === undefined ? '' : ` ${until(x.till).replace('Until', 'until')}`)),
     c.commander ? el('p', { class: 'where' }, `Commander · ${idle ? 'in command zone' : 'on field'} · tax +${c.tax}`) : null,
-    c.commander && !idle ? btn('To command zone', redo(() => toggleCommander(id))) : null,
+    c.commander ? btn(idle ? 'To field' : 'To command zone', redo(() => toggleCommander(id)), idle ? { class: 'add' } : {}) : null,
+    c.commander && idle && uses('stack') ? btn('To the stack', () => { closeOverlay(); castCommander(id); }, { class: 'stackbtn' }) : null,
     c.commander && commandersOf(c.owner).length < MAX_COMMANDERS ? btn('Add partner', () => openSearch(c.owner, false, true), { class: 'add' }) : null,
     counterRow,
     stationRow,
@@ -2852,11 +2838,12 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
   const emblemMode = tokenMode === 'emblem';
   const input = el('input', { type: 'search', placeholder: emblemMode ? 'Emblem, e.g. elspeth' : tokenMode ? 'Token name, e.g. soldier' : 'Card name', autocomplete: 'off',
     autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', 'aria-label': 'Search' });
-  let hits = [], timer;
+  let hits = [], timer, toStack = false;
   const filters = { type: '', subtype: '', mv: '', colors: [], multi: false, exact: false };
   const qty = quantity();
   const pick = h => {
     if (opts.onPick) { closeOverlay(); return opts.onPick(h); }
+    if (toStack) { closeOverlay(); return addToStack(h, field); }
     const n = commander ? 1 : qty.value(); closeOverlay(); addFromSearch(h, field, n, commander);
   };
   const LIMIT = tokenMode ? 60 : 40;
@@ -2915,9 +2902,12 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
   // Face down: for a permanent nobody can see, such as an opponent's morph. It is turned face up when revealed.
   const faceDown = !tokenMode && !commander && !opts.onPick
     ? btn('Face down', () => { const n = qty.value(); closeOverlay(); addFaceDown(field, n); }, { class: 'fdbtn' }) : null;
+  // With the stack in use a card can be cast instead of put on the field.
+  const cast = !tokenMode && !commander && !opts.onPick && uses('stack')
+    ? btn('To the stack', () => { toStack = !toStack; cast.setAttribute('aria-pressed', String(toStack)); qty.node.hidden = toStack; input.focus(); }, { class: 'toggle caststack', 'aria-pressed': 'false' }) : null;
   overlay('top', el('div', { class: 'search' },
     el('div', { class: 'searchhead' }, el('strong', {}, opts.title ?? `${commander ? 'Commander' : emblemMode ? 'Emblem' : tokenMode ? 'Token' : 'Card'} → ${S.fields[field].name}`),
-      el('span', { class: 'searchbtns' }, faceDown, emblemMode ? null : showFilters,
+      el('span', { class: 'searchbtns' }, cast, faceDown, emblemMode ? null : showFilters,
         opts.skip ? btn('Skip', () => { closeOverlay(); opts.skip(); }) : null),
       btn('Close', closeOverlay)),
     input, commander || opts.onPick ? null : qty.node, emblemMode ? null : panel, list));
@@ -3171,16 +3161,25 @@ function paintFind() {
 function openFind() { $('#findbar').hidden = false; $('#findinput').value = ''; paintFind(); $('#findinput').focus(); syncBack(); }
 function closeFind() { if ($('#findbar').hidden) return; $('#findbar').hidden = true; paintFind(); syncBack(); }
 
-/* ---------- touch: tap to enlarge, hold to drag ---------- */
+/* ---------- tap to enlarge, hold to drag ----------
+   press.src / drag.src: a card from a hand, library or pile (strip.js) instead of cards on the field.
+   A finger picks the card up as soon as the hold is over. A mouse only arms it: the card comes along once the mouse moves,
+   so a slow click is still a click. */
 let press = null, drag = null, swallowClick = false;
-const HOLD = 280, SLOP = 10;
+const HOLD = 150, SLOP = 10, NUDGE = 4, SLOW_TAP = 500;
 
 document.addEventListener('pointerdown', e => {
   if (!e.isPrimary || e.button > 0) return;
   swallowClick = false;
   const handle = e.target.closest('.handle');
   const node = handle || e.target.closest('.card, .big');
-  if (!node) return;
+  const mouse = e.pointerType === 'mouse', at = { x: e.clientX, y: e.clientY, nx: e.clientX, ny: e.clientY, t: Date.now(), mouse, pointer: e.pointerId };
+  const ready = () => { if (!press) return; if (!mouse || press.far) startDrag(); else press.armed = true; };
+  if (!node) {
+    const src = attaching || exiling || arrowing ? null : srcOf(e.target, e.clientX);
+    if (src) { press = { ...at, src, ids: [], id: null, node: src.node, timer: setTimeout(ready, HOLD) }; }
+    return;
+  }
   let ids = handle ? members(handle.dataset.group).map(c => c.id) : [node.dataset.id];
   const tile = handle ? null : tileIds(node);
   const picked = (tile || ids).some(id => sel.has(id));
@@ -3190,18 +3189,27 @@ document.addEventListener('pointerdown', e => {
     const lead = ids.find(id => sel.has(id));
     ids = [lead, ...[...sel].filter(id => id !== lead && S.cards[id])];
   }
-  press = { id: ids[0], ids, tile, wholeTile: !!tile && ids === tile, handle: !!handle, x: e.clientX, y: e.clientY, node, big: node.classList.contains('big'), pointer: e.pointerId };
-  press.timer = setTimeout(startDrag, HOLD);
+  press = { ...at, id: ids[0], ids, tile, wholeTile: !!tile && ids === tile, handle: !!handle, node, big: node.classList.contains('big') };
+  press.timer = setTimeout(ready, HOLD);
 });
 document.addEventListener('pointermove', e => {
   if (drag && e.pointerId === drag.pointer) { drag.x = e.clientX; drag.y = e.clientY; moveDrag(); return; }
-  if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP) {
-    if (!press.handle) return cancelPress(); // it is a scroll
-    clearTimeout(press.timer); startDrag(); // the handle drags straight away
-  }
+  if (!press || e.pointerId !== press.pointer) return;
+  press.nx = e.clientX; press.ny = e.clientY;
+  const far = Math.hypot(press.nx - press.x, press.ny - press.y);
+  if (press.handle) { if (far > SLOP) { clearTimeout(press.timer); startDrag(); } return; }   // the handle drags straight away
+  if (press.mouse) { press.far ||= far > NUDGE; if (press.armed && press.far) startDrag(); }
+  else if (far > SLOP) cancelPress();   // a finger that moves first is scrolling
 });
 document.addEventListener('pointerup', e => {
   if (drag && e.pointerId === drag.pointer) { drag.x = e.clientX; drag.y = e.clientY; return endDrag(true); }
+  // While a line is being drawn, a player's field stands for that player.
+  if (arrowing && !press) {
+    const f = e.button <= 0 && e.target.closest?.('#board .field');
+    if (f) { swallowClick = true; finishArrow(`p${f.dataset.field}`); }
+    return;
+  }
+  if (press?.src) return cancelPress();   // the click that follows opens it
   if (press && press.handle) {
     if (selecting || e.ctrlKey || e.metaKey || e.shiftKey) { const ids = press.ids; cancelPress(); swallowClick = true; setTimeout(() => toggleSel(ids), 0); return; }
     const node = press.node;
@@ -3210,27 +3218,27 @@ document.addEventListener('pointerup', e => {
     if (attaching || exiling || arrowing) toast('Pick a card, not the handle.');
     else setTimeout(() => handleMenu(node), 0);
   } else if (press && !press.big) {
-    const tile = press.tile;
-    const id = tile ? tile[0] : press.id;
+    const p = press;
     cancelPress();
     swallowClick = true;
-    if (arrowing) {
-      const src = arrowing;
-      if (src !== id) { arrowing = null; addArrow(src, id); }
-      else toast('Pick a different card.');
-    } else if (exiling) {
-      const src = exiling;
-      if (canExileWith(src, id)) { exiling = null; render(); setTimeout(() => exileWith(src, id), 0); }
-      else toast('Pick a different card.');
-    } else if (attaching) {
-      const src = attaching;
-      if (src !== id && canAttach(src, id)) { attaching = null; attach(src, id); render(); }
-      else toast('Pick a different card.');
-    } else if (selecting || e.ctrlKey || e.metaKey || e.shiftKey) setTimeout(() => toggleSel(tile || [id]), 0);
-    else setTimeout(() => tile ? compactDialog(tile) : showCard(id), 0);
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) <= SLOP) tapCard(p, e.ctrlKey || e.metaKey || e.shiftKey);
   }
   cancelPress();
 });
+function tapCard({ tile, id }, add = false) {
+  if (tile) id = tile[0];
+  if (arrowing) finishArrow(id);
+  else if (exiling) {
+    const src = exiling;
+    if (canExileWith(src, id)) { exiling = null; render(); setTimeout(() => exileWith(src, id), 0); }
+    else toast('Pick a different card.');
+  } else if (attaching) {
+    const src = attaching;
+    if (src !== id && canAttach(src, id)) { attaching = null; attach(src, id); render(); }
+    else toast('Pick a different card.');
+  } else if (selecting || add) setTimeout(() => toggleSel(tile || [id]), 0);
+  else setTimeout(() => tile ? compactDialog(tile) : showCard(id), 0);
+}
 document.addEventListener('pointercancel', () => { cancelPress(); if (drag) endDrag(false); });
 // The click that follows a tap or drag must not press whatever is now under the finger.
 document.addEventListener('click', e => { if (swallowClick) { swallowClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
@@ -3238,7 +3246,7 @@ document.addEventListener('touchmove', e => { if (drag) e.preventDefault(); }, {
 document.addEventListener('contextmenu', e => {
   if (e.target.closest('input')) return;
   e.preventDefault();
-  if (lastPointer !== 'mouse') return;
+  if (lastPointer !== 'mouse' || stripMenu(e)) return;
   const handle = e.target.closest('#board .handle');
   if (handle) return handleMenu(handle);
   const card = e.target.closest('#board .card');
@@ -3248,24 +3256,22 @@ document.addEventListener('contextmenu', e => {
 function cancelPress() { if (press) clearTimeout(press.timer); press = null; }
 function startDrag() {
   const p = press; press = null;
-  const c = p && S.cards[p.id];
-  if (!c) return;
-  // Hide, don't remove, the enlarged view: removing the touched element makes Chrome drop the next tap.
-  if (p.big) $('#overlay').style.visibility = 'hidden';
-  navigator.vibrate?.(25);
-  const ghost = el('div', { id: 'ghost' }, cardImage(c), p.ids.length > 1 ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, c.owner !== c.field ? dot(c.owner, 'owner') : null, tokenBadge(c), creatureBadge(c), el('div', { class: 'hint' }));
+  const src = p?.src;
+  if (!p || (src ? !srcThere(src) : !S.cards[p.id])) return;
+  const c = src ? srcStub(src) : S.cards[p.id], home = src ? src.i : c.field;
+  // Hide, don't remove, the window: removing the touched element makes Chrome drop the next tap.
+  const inWindow = !!p.node.closest('#overlay');
+  if (inWindow) $('#overlay').style.visibility = 'hidden';
+  if (!p.mouse) navigator.vibrate?.(25);
+  const ghost = el('div', { id: 'ghost' }, src?.back ? cardBack() : cardImage(c), p.ids.length > 1 ? el('span', { class: 'qty' }, `×${p.ids.length}`) : null, !src && c.owner !== c.field ? dot(c.owner, 'owner') : null, tokenBadge(c), creatureBadge(c), el('div', { class: 'hint' }));
   const dock = el('div', { id: 'dock' }, ...[...Array(S.players).keys()].map(i =>
-    el('div', { class: 'drop' + (i === c.field ? ' own' : ''), data: { field: i } }, dot(i), S.fields[i].name)));
-  // Four circles over the Reset game corner of the top bar.
-  const bins = el('div', { id: 'bins' }, ...[['Destroy', 'grave', 'danger'], ['Sacrifice', 'sac', 'sacbtn'], ['Exile', 'exile', 'exilebtn'], ['Remove', '', 'plain']].map(([label, dest, cls]) =>
-    el('div', { class: `bin ${cls}`, data: { dest, label } }, label)));
-  document.body.append(ghost, dock, bins);
-  const at = $('#reset').getBoundingClientRect();
-  bins.style.top = Math.max(4, at.top + at.height / 2 - bins.offsetHeight / 2) + 'px';
+    el('div', { class: 'drop' + (i === home ? ' own' : ''), data: { field: i } }, dot(i), S.fields[i].name)));
+  document.body.append(ghost, dock);
   document.body.classList.add('dragging');
-  if (c.commander && !waiting(c)) document.querySelector(`#board .field[data-field="${c.owner}"] .sec.cmd`)?.classList.add('dropcmd');
+  document.querySelectorAll('.hcard.up').forEach(n => n.classList.remove('up'));
+  if (src) (p.node.querySelector('.zslot') || p.node).classList.add('lifted');
   p.ids.forEach(id => document.querySelector(`#board .card[data-id="${id}"]`)?.classList.add('lifted'));
-  drag = { big: p.big, tile: p.wholeTile, handle: p.handle, multi: p.ids.length > 1 && !p.handle, ids: p.ids, id: p.id, x: p.x, y: p.y, pointer: p.pointer, ghost, dock, bins, target: null, moved: false, sx: p.x, sy: p.y };
+  drag = { src, inWindow, node: p.node, t: p.t, big: p.big, tile: p.wholeTile, handle: p.handle, multi: p.ids.length > 1 && !p.handle, ids: p.ids, id: p.id, x: p.nx, y: p.ny, pointer: p.pointer, ghost, dock, target: null, moved: p.mouse, sx: p.x, sy: p.y };
   moveDrag();
   drag.raf = requestAnimationFrame(autoScroll);
 }
@@ -3298,8 +3304,11 @@ function placesInSection(t) {
   return dest === t.section && dest !== 'Commander';
 }
 function findTarget() {
+  if (drag.src) return srcTarget(drag.src);
   const c = S.cards[drag.id];
   for (const n of document.elementsFromPoint(drag.x, drag.y)) {
+    const part = stripAt(n);
+    if (part) return stripDrop(part, c);
     const card = n.closest('.card');
     if (card) {
       if (drag.multi) continue; // a selection is only moved, never piled or attached
@@ -3319,8 +3328,6 @@ function findTarget() {
       }
       continue;
     }
-    const bin = n.closest('.bin');
-    if (bin) return { kind: 'bin', node: bin, dest: bin.dataset.dest || null, label: drag.ids.every(id => waiting(S.cards[id])) ? '' : bin.dataset.label };
     const drop = n.closest('.drop');
     if (drop) {
       const i = Number(drop.dataset.field);
@@ -3330,10 +3337,12 @@ function findTarget() {
     const field = n.closest('.field');
     if (field) {
       const i = Number(field.dataset.field);
-      const sec = n.closest('.sec');
+      const sec = n.closest('.sec, .zcmd');
       let section = sec?.dataset.section ?? null;
       // Only the + button makes a commander; its own commanders can be dragged back to the zone.
       if (section === 'Commander' && !(c.commander && c.owner === i)) section = null;
+      // Out of the command zone: anywhere on the field will do.
+      if (!section && waiting(c) && i === c.field) return { kind: 'move', node: field, field: i, section: naturalSection(c), label: 'To the field', before: null };
       const label = section === 'Commander' ? (waiting(c) ? '' : 'To command zone') :
         i === c.field ? (section ? `Move to ${section}` : c.host ? 'Detach' : '') : `Move to ${S.fields[i].name}`;
       const ins = section && section !== 'Commander' ? insertion(sec) : null;
@@ -3352,7 +3361,7 @@ function moveDrag() {
   // The insertion line.
   const t = drag.target;
   let mark = $('#insline');
-  if (t?.line && placesInSection(t)) {
+  if (t?.line && (t.kind === 'sort' || placesInSection(t))) {
     if (!mark) { mark = el('div', { id: 'insline' }); document.body.append(mark); }
     Object.assign(mark.style, { left: t.line.x + 'px', top: t.line.y + 'px', height: Math.max(24, t.line.h) + 'px' });
   } else mark?.remove();
@@ -3375,19 +3384,27 @@ function autoScroll() {
 function endDrag(drop) {
   const d = drag; drag = null;
   cancelAnimationFrame(d.raf);
-  d.ghost.remove(); d.dock.remove(); d.bins.remove(); $('#insline')?.remove();
+  d.ghost.remove(); d.dock.remove(); $('#insline')?.remove();
   document.body.classList.remove('dragging');
-  document.querySelectorAll('.over, .lifted, .dropcmd').forEach(n => n.classList.remove('over', 'lifted', 'dropcmd'));
+  document.querySelectorAll('.over, .lifted').forEach(n => n.classList.remove('over', 'lifted'));
   swallowClick = true;
-  if (d.big) setTimeout(closeOverlay, 0);
+  const t = d.target, tapped = drop && !d.moved && Date.now() - d.t < SLOW_TAP;
+  // A window the card was dragged out of comes back when nothing happened.
+  if (d.inWindow) { if (d.moved && (d.big || drop && t)) setTimeout(closeOverlay, 0); else $('#overlay').style.visibility = ''; }
   render();
-  const t = d.target;
+  if (d.src) {
+    if (tapped) setTimeout(() => openSrc(d.src), 0);
+    else if (drop && d.moved && t) setTimeout(() => dropSrc(d.src, t), 0);
+    return;
+  }
   if (drop && d.handle && !d.moved) {
     const node = document.querySelector(`#board .handle[data-group="${S.cards[d.id]?.group}"]`);
     if (node) setTimeout(() => handleMenu(node), 0);
     return;
   }
-  if (!drop || !d.moved || !t || !S.cards[d.id]) return;
+  // A finger that rested a moment on a card still means to tap it.
+  if (tapped && !d.big && S.cards[d.id]) return tapCard({ tile: d.tile ? d.ids : null, id: d.id });
+  if (!drop || !d.moved || !t || t.kind === 'none' || !S.cards[d.id]) return;
   // After the enlarged view has closed, so a face-down card can still be asked about.
   if (t.kind === 'bin') { setTimeout(() => d.tile ? tileBin(d.ids, t) : binDrop(d.ids, t.dest), 0); return; }
   if (d.tile && t.kind === 'move' && (t.field !== S.cards[d.id].field || t.section && t.section !== S.cards[d.id].section)) tileDropDialog(d.ids, t);
@@ -3397,7 +3414,7 @@ function endDrag(drop) {
   else moveCards(d.ids, t.field, t.section, t.before);
 }
 
-/* Dropped on a circle. Commanders in the command zone stay; on the Remove circle a commander goes home instead of being deleted. */
+/* Dropped on a pile, hand, library or the Remove slot (dest null). Commanders in the command zone stay; on Remove a commander goes home instead of being deleted. */
 function binDrop(ids, dest, force = false) {
   ids = ids.filter(id => S.cards[id] && !waiting(S.cards[id]) && (dest === null || !isEmblem(S.cards[id])));
   if (!ids.length) return;
@@ -3416,7 +3433,7 @@ function binDrop(ids, dest, force = false) {
   const next = () => ask.length ? identifyThen(ask.shift(), next) : run();
   next();
 }
-/* A compact tile dropped on a circle: ask how many. */
+/* A compact tile dropped there: ask how many. */
 function tileBin(ids, t) {
   const many = howMany(ids.length, ids.length);
   dialog(`${t.label}: how many?`, many.node,
@@ -3489,8 +3506,8 @@ function stepCounters(c, d) {
 const KEYS = {
   t: l => { const to = l.some(c => !c.tapped); change(() => l.forEach(c => { c.tapped = to; })); },
   f: l => { const two = l.filter(c => !c.fd && c.faces.length > 1); if (two.length) change(() => two.forEach(flipCard)); else toast('No other side to flip to.'); },
-  w: l => startArrow(l[0].id),
-  k: l => abilityToStack(l[0].id),
+  w: l => startArrow(l.map(c => c.id)),
+  k: l => abilityToStack(l.filter(c => !c.fd).map(c => c.id)),
   h: l => binDrop(l.map(c => c.id), 'hand'),
   l: l => binDrop(l.map(c => c.id), 'top'),
   b: l => binDrop(l.map(c => c.id), 'bottom'),
@@ -3533,6 +3550,7 @@ document.addEventListener('keydown', e => {
   const name = ctrl && e.altKey ? null : ctrl ? (digit && digit !== '4' ? `ctrl${digit}` : null) : e.altKey ? (digit ? `alt${digit}` : null)
     : key === '=' ? '+' : key;
   if (!name || !Object.hasOwn(KEYS, name)) return;
+  if (!e.repeat && zoneKey(name)) { e.preventDefault(); return; }
   const list = keyTargets();
   if (!list.length || !keyAllowed(name, list)) return;
   e.preventDefault();
@@ -3542,6 +3560,7 @@ document.addEventListener('keydown', e => {
 $('#selectmode').addEventListener('click', () => { if (selecting) leaveSelect(); else { selecting = true; render(); } });
 
 initExtras();
+initStrip();
 normalize();
 render();
 undoStore.load();
