@@ -123,13 +123,13 @@ function bumpCommander(i, who, d) {
   }, null, `cd${i}${who.key}`);
 }
 const worstCommander = f => Object.values(f.cd).filter(x => x.n > 0).sort((a, b) => b.n - a.n)[0] || null;
-/* Mana: a click or tap adds one, a right click (or holding a finger, which opens the same menu) takes one away. */
-let manaHeld = 0;   // when a right click or hold last took mana away; the click that may follow it is ignored
+/* Mana: each color is split by a line down the middle. The left half takes one away, the right half adds one. */
 const bumpMana = (i, k, d) => { const m = S.fields[i].mana; m[k] = Math.max(0, (m[k] || 0) + d); persist(); render(); };
 function manaPip(f, i, k) {
-  const b = btn(String(f.mana[k] || 0), () => { if (Date.now() - manaHeld > 700) bumpMana(i, k, 1); },
-    { class: `pip pip${k}`, title: 'Click: add one. Right click or hold: take one away.', 'aria-label': `${f.name}: ${k} mana, ${f.mana[k] || 0} now. Click to add, right click to take away.` });
-  b.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); manaHeld = Date.now(); bumpMana(i, k, -1); });
+  const b = btn(el('span', {}, String(f.mana[k] || 0)), e => {
+    const r = b.getBoundingClientRect();
+    bumpMana(i, k, e.clientX < r.left + r.width / 2 ? -1 : 1);
+  }, { class: `pip pip${k}`, title: 'Left half: take one away. Right half: add one.', 'aria-label': `${f.name}: ${k} mana, ${f.mana[k] || 0} now. Left half takes one away, right half adds one.` });
   return b;
 }
 function playerBar(i) {

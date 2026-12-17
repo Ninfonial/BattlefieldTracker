@@ -484,7 +484,10 @@ body.dragging #alerts { display:none; }
 .pmore { display:flex; flex-wrap:wrap; gap:3px; align-items:center; justify-content:center; flex:1 1 auto; min-width:0; font-size:12px; color:var(--dim); padding:2px 6px; }
 .pchip { background:#3b4050; color:#fff; border-radius:5px; padding:1px 6px; font-weight:800; font-size:13px; white-space:nowrap; } .pchip.bad { background:#e0384a; }
 .manabar { display:flex; gap:3px; flex:1 1 230px; } .manabar button { flex:1 1 0; min-width:0; padding:0 2px; font-weight:800; white-space:nowrap; } .manabar .toggle { flex:2 1 0; font-size:12px; }
-.pip { color:#111; border-color:#0009; } .pipW { background:#f5efcf; } .pipU { background:#8ec6ee; } .pipB { background:#8d8592; } .pipR { background:#f09a7f; } .pipG { background:#8fce9c; } .pipC { background:#c9c5c0; }
+.pip { color:#111; border-color:#0009; }
+.manabar .pip { position:relative; }
+.manabar .pip::before { content:''; position:absolute; left:calc(50% - 1px); top:3px; bottom:3px; width:2px; background:#3d424c; pointer-events:none; }   /* left half −, right half + */
+.manabar .pip > span { position:relative; padding:0 2px; background:inherit; border-radius:3px; pointer-events:none; } .pipW { background:#f5efcf; } .pipU { background:#8ec6ee; } .pipB { background:#8d8592; } .pipR { background:#f09a7f; } .pipG { background:#8fce9c; } .pipC { background:#c9c5c0; }
 .setlife { font-size:15px !important; }
 .coin { margin:0; text-align:center; font-size:30px; } .coin b { display:block; } .coin small { font-size:14px; color:var(--dim); overflow-wrap:anywhere; }
 #steps { display:flex; gap:4px; align-items:center; padding:4px 6px; border-bottom:1px solid var(--line); }
@@ -581,7 +584,7 @@ body.targeting #arrows .hit { pointer-events:none; } body.targeting .field { cur
 .field header .pbar button { min-height:32px; }
 .field header .lifebox button { min-width:30px; } .field header .lifebox .lifenum { min-width:58px; font-size:17px; padding:0 5px; }
 .field header .pmore { flex-wrap:nowrap; white-space:nowrap; }
-.field header .manabar button { flex:none; min-width:30px; padding:0 4px; } .field header .manabar .toggle { min-width:56px; }
+.field header .manabar button { flex:none; min-width:40px; padding:0 4px; } .field header .manabar .toggle { min-width:56px; }
 .field.fitting header { flex-wrap:nowrap; } .field.fitting header .ident { flex:none; }
 /* The large picture of the card under the mouse (preview.js). Never in the way: it takes no clicks. */
 #peek { --ph:min(92dvh, max(52dvh, 520px), calc(46vw * 1.396)); position:fixed; z-index:45; top:50%; height:var(--ph); width:calc(var(--ph) / 1.396); transform:translateY(-50%); pointer-events:none; border-radius:4.6% / 3.3%; box-shadow:0 8px 34px #000d; }
