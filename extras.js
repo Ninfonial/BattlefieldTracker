@@ -897,11 +897,14 @@ const arrowNode = id => playerOf(id) !== null ? document.querySelector(`#board .
 function arrowSpot(id) {
   const n = arrowNode(id);
   if (!n) return null;
-  const r = n.getBoundingClientRect(), strip = n.matches('.attached, .piled'), player = playerOf(id) !== null;
+  const strip = n.matches('.attached, .piled'), player = playerOf(id) !== null;
+  // v26.1: a player is the text itself ("♥ 34" or the name), not the whole button, so the tip lands on the number.
+  let r = n.getBoundingClientRect();
+  if (player) { const t = document.createRange(); t.selectNodeContents(n); const q = t.getBoundingClientRect(); if (q.width && q.height) r = q; }
   const x = r.left + r.width / 2, y = strip ? r.top + 8 : r.top + r.height / 2;
   const boxes = n.closest('#stackpop') ? [n.closest('.stackrow')] : [n.closest('.body'), $('#board')].filter(Boolean);
   if (boxes.some(b => { const q = b.getBoundingClientRect(); return x < q.left || x > q.right || y < q.top || y > q.bottom; })) return null;
-  return { x, y, r: player ? Math.min(r.height / 2, 18) : strip ? 8 : Math.min(r.width, r.height) * .3 };
+  return { x, y, r: player ? 0 : strip ? 8 : Math.min(r.width, r.height) * .3, ...(player ? { hw: r.width / 2 + 3, hh: r.height / 2 + 3 } : {}) };
 }
 function drawArrows() {
   const svg = $('#arrows'), before = S.arrows.length;
@@ -925,7 +928,9 @@ function drawArrows() {
     const cx = (p.x + q.x) / 2 + uy * bend, cy = (p.y + q.y) / 2 - ux * bend;
     const unit = (x, y) => { const l = Math.hypot(x, y) || 1; return [x / l, y / l]; };
     const [sx0, sy0] = unit(cx - p.x, cy - p.y), [ex0, ey0] = unit(q.x - cx, q.y - cy);
-    const sx = p.x + sx0 * Math.min(p.r, len * .2), sy = p.y + sy0 * Math.min(p.r, len * .2), ex = q.x - ex0 * Math.min(q.r, len * .2), ey = q.y - ey0 * Math.min(q.r, len * .2);
+    // A player's end stops at the edge of the number's text, whichever side the line comes from.
+    const qr = q.hw ? Math.min(q.hw / (Math.abs(ex0) || 1e-6), q.hh / (Math.abs(ey0) || 1e-6)) : Math.min(q.r, len * .2);
+    const sx = p.x + sx0 * Math.min(p.r, len * .2), sy = p.y + sy0 * Math.min(p.r, len * .2), ex = q.x - ex0 * qr, ey = q.y - ey0 * qr;
     const colour = COLORS[S.cards[a] ? sideOf(S.cards[a]) : stackItem(a).by][1], bx = ex - ex0 * 16, by = ey - ey0 * 16;
     const curve = to => ({ d: `M${sx},${sy} Q${cx},${cy} ${to}`, fill: 'none', 'stroke-linecap': 'round' });
     const line = curve(`${bx},${by}`), head = `${ex},${ey} ${bx - ey0 * 10},${by + ex0 * 10} ${bx + ey0 * 10},${by - ex0 * 10}`;
