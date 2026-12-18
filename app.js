@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 24;
+const VERSION = 25;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -2864,7 +2864,8 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
         f.p != null ? `${f.p}/${f.h}` : null, f.t].filter(Boolean).join(' · ');
       const node = el('button', { type: 'button', role: 'option', onclick: () => pick(h) },
         tokenMode && f.img ? el('img', { src: f.img, alt: '', loading: 'lazy' }) : null,
-        el('span', {}, el('b', {}, h.n), el('small', {}, detail), h.x ? el('small', { class: 'rules' }, h.x) : null));
+        el('span', {}, el('b', {}, h.n), CardDB.viaName(h) ? el('small', { class: 'via' }, `Printed as ${CardDB.viaName(h)}`) : null,
+          el('small', {}, detail), h.x ? el('small', { class: 'rules' }, h.x) : null));
       node.peek = artOf(h.o)?.[0] || f;
       return el('li', {}, node);
     };
@@ -2918,9 +2919,10 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
     el('div', { class: 'searchhead' }, el('strong', {}, opts.title ?? `${commander ? 'Commander' : emblemMode ? 'Emblem' : tokenMode ? 'Token' : 'Card'} → ${S.fields[field].name}`),
       el('span', { class: 'searchbtns' }, cast, faceDown, emblemMode ? null : showFilters,
         opts.skip ? btn('Skip', () => { closeOverlay(); opts.skip(); }) : null),
-      btn('Close', closeOverlay)),
+      btn(opts.back ? 'Back' : 'Close', opts.back || closeOverlay)),
     input, commander || opts.onPick ? null : qty.node, emblemMode ? null : panel, list));
-  if (tokenMode) run(); // emblems are all listed, and recent tokens, until you type
+  if (opts.query) input.value = opts.query;
+  if (tokenMode || opts.query) run(); // emblems are all listed, and recent tokens, until you type
   input.focus();
 }
 
@@ -2963,14 +2965,24 @@ function dataDialog() {
     start.disabled = file.disabled = job.running;
   };
   dialog('Card data', status, start, retry,
-    el('label', { class: 'file' }, 'Or load a downloaded Oracle Cards file', file),
+    el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 13 ? 'Update from Scryfall to see each card’s rules text on the enlarged card, and so Untap all can skip cards that say they don’t untap (new in version 19).'
+      ? CardDB.schemaNow >= 14 ? 'Update from Scryfall so deck lists and search know the names printed on special printings, such as “Shadowbringers” for Dovin’s Veto (new in version 25).'
+      : CardDB.schemaNow >= 13 ? 'Update from Scryfall to see each card’s rules text on the enlarged card, and so Untap all can skip cards that say they don’t untap (new in version 19).'
       : 'Update from Scryfall to read card text, graveyard bonuses (Anger), conditions, “for each” counting, power filters, lost and given abilities, attack and combat damage reminders, and whose upkeep it is.'
       : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station, counting bonuses and chosen-type cards, and emblem lists.') : null,
-    keepPanel(),
+    keepPanel(), matchedPanel(),
     el('small', { class: 'hint' }, `App version ${VERSION}`));
   job.show();
+}
+/* Names matched by hand in deck lists (v25), each with ✕ to forget it. */
+function matchedPanel(open = false) {
+  const list = CardDB.matchedNames();
+  if (!list.length) return null;
+  const box = el('details', { class: 'more matched', ...(open ? { open: '' } : {}) }, el('summary', {}, `Names you matched by hand (${list.length})`),
+    ...list.map(x => el('div', { class: 'noterow' }, el('span', {}, `${x.n} → ${x.card || 'a card not in this list'}`),
+      btn('✕', () => { CardDB.forgetName(x.key); box.replaceWith(matchedPanel(true) || ''); toast(`${x.n} forgotten`); }, { 'aria-label': `Forget ${x.n}` }))));
+  return box;
 }
 
 /* Chrome may clear a site's data when the device runs low on space, unless it agreed to keep it. It decides by itself, without asking. */

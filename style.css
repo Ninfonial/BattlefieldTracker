@@ -483,8 +483,7 @@ body.dragging #alerts { display:none; }
 .pbar.lost { background:#8c303955; }
 .prow { display:flex; gap:4px; flex:1 1 200px; min-width:0; }
 .lifebox { display:flex; gap:3px; flex:1 1 auto; } .lifebox button { min-width:38px; font-weight:800; font-size:18px; padding:0 4px; } .lifebox .lifenum { flex:1 1 auto; font-size:20px; min-width:70px; white-space:nowrap; }
-.pmore { display:flex; flex-wrap:wrap; gap:3px; align-items:center; justify-content:center; flex:1 1 auto; min-width:0; font-size:12px; color:var(--dim); padding:2px 6px; }
-.pchip { background:#3b4050; color:#fff; border-radius:5px; padding:1px 6px; font-weight:800; font-size:13px; white-space:nowrap; } .pchip.bad { background:#e0384a; }
+.pmore { display:flex; flex-wrap:nowrap; white-space:nowrap; align-items:center; justify-content:center; flex:0 1 auto; min-width:0; font-size:12px; color:var(--dim); padding:2px 8px; }
 .manabar { display:flex; gap:3px; flex:1 1 230px; } .manabar button { flex:1 1 0; min-width:0; padding:0 2px; font-weight:800; white-space:nowrap; } .manabar .toggle { flex:2 1 0; font-size:12px; }
 .pip { color:#111; border-color:#0009; }
 .manabar .pip { position:relative; }
@@ -620,3 +619,7 @@ body.targeting #arrows .hit { pointer-events:none; } body.targeting .field { cur
 .trayrow button { flex:none; width:36px; min-height:32px; padding:0; font-size:20px; font-weight:800; background:transparent; border-color:transparent; }
 .trayrow button:hover { background:#2a2f3a; }
 @media (pointer:coarse) { .trayrow { min-height:42px; } .trayrow button { width:42px; min-height:40px; } }
+/* v25: deck lines matched by hand, names printed on other printings */
+.missrow { flex-wrap:wrap; } .missrow > span { flex:1 1 140px; } .missrow button { flex:none; }
+.results small.via { color:#9fd0ff; font-style:italic; }
+.matched .noterow { margin:4px 0; } .matched .noterow span { overflow-wrap:anywhere; }

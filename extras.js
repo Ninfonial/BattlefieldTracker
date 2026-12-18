@@ -133,7 +133,7 @@ function manaPip(f, i, k) {
   return b;
 }
 /* v24: commander damage and player counters live in a tray that drops down under the life total (the tab under it),
-   or under the chips when Life totals is off. Tapping the life number opens a small box with By and Set to. */
+   or under a small tray button when Life totals is off. Tapping the life number opens a small box with By and Set to. */
 const hasTray = () => uses('cmdr') || uses('pcount');
 let trayOpen = null;   // the field whose tray is open; one at a time, not saved
 function playerBar(i) {
@@ -148,15 +148,12 @@ function playerBar(i) {
     btn(`♥ ${f.life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${f.name}: ${f.life} life. Tap to change by more or set it` }),
     btn('+', () => bumpLife(i, 1), { 'aria-label': `${f.name}: life plus one` })),
     hasTray() ? tab(el('span', { class: 'caret' }, open ? '⌃' : '⌄')) : null));
-  if (hasTray()) {
-    const chips = [worst ? el('span', { class: 'pchip' + (worst.n >= LETHAL ? ' bad' : '') }, `⚔ ${worst.n}`) : null,
-      ...(uses('pcount') ? COUNTERS.filter(([k]) => f.pc[k]).map(([k, icon, label]) => el('span', { class: 'pchip' + (k === 'poison' && f.pc[k] >= 10 ? ' bad' : ''), title: label }, `${icon} ${f.pc[k]}`)) : [])].filter(Boolean);
-    // With life on, the tab under it opens the tray and the chips only show what is not zero.
-    if (chips.length || !uses('life')) {
-      const b = tab(...(chips.length ? chips : [uses('pcount') ? uses('cmdr') ? 'Counters, cmdr dmg' : 'Player counters' : 'Commander damage']));
-      b.className = 'pmore' + (open ? ' open' : '');
-      row.push(b);
-    }
+  // v25: no chips beside the life total (the tray shows the same). Without a life total there is no tab to hang it on,
+  // so a small button in its place opens the tray.
+  if (hasTray() && !uses('life')) {
+    const b = tab(uses('pcount') ? uses('cmdr') ? 'Cmdr dmg · counters' : 'Player counters' : 'Commander damage', el('span', { class: 'caret' }, open ? ' ⌃' : ' ⌄'));
+    b.className = 'pmore' + (open ? ' open' : '');
+    row.push(b);
   }
   const mana = uses('mana') ? el('div', { class: 'manabar' },
     ...MANA.map(k => manaPip(f, i, k)),
@@ -664,7 +661,8 @@ function importDialog(i, text = null) {
   $('#overlay .dialog').classList.add('wide');
 }
 const canLead = o => { const e = CardDB.info(o), t = e?.f[0].t || ''; return /\bLegendary\b/.test(t) && /\bCreature\b|\bVehicle\b|\bBackground\b|\bSpacecraft\b/.test(t) || /can be your commander/i.test(CardDB.textOf(o) || ''); };
-/* What was found, before anything changes: pick the commander, fix names that were not found. */
+/* What was found, before anything changes: pick the commander, fix names that were not found.
+   v25: a name fixed here (the guess or any card found with Find) is kept on this device, so the same list imports cleanly next time. */
 function reviewDeck(i, text, deck) {
   const total = deck.cards.reduce((n, c) => n + c.qty, 0) + deck.cmd.reduce((n, c) => n + c.qty, 0);
   const leads = [...new Map([...deck.cmd, ...deck.cards].filter((c, at) => at < deck.cmd.length || canLead(c.o)).map(c => [c.o, c])).values()];
@@ -675,19 +673,23 @@ function reviewDeck(i, text, deck) {
     return node;
   };
   const first = pick(0), second = pick(1);
+  const fix = (x, at, card) => {
+    CardDB.matchName(x.name, card.o);
+    const missing = deck.missing.filter((_, k) => k !== at), add = { o: card.o, n: card.n, qty: x.qty };
+    reviewDeck(i, text, x.into === 'cmd' ? { ...deck, cmd: [...deck.cmd, add], missing } : { ...deck, cards: [...deck.cards, add], missing });
+  };
   const rows = deck.missing.map((x, at) => {
     const guess = CardDB.search(x.name, false, 1)[0];
-    return el('div', { class: 'noterow' }, el('span', {}, `${x.qty} × ${x.name}`), guess ? btn(`Use ${guess.n}`, () => {
-      const missing = deck.missing.filter((_, k) => k !== at), add = { o: guess.o, n: guess.n, qty: x.qty };
-      reviewDeck(i, text, x.into === 'cmd' ? { ...deck, cmd: [...deck.cmd, add], missing } : { ...deck, cards: [...deck.cards, add], missing });
-    }) : el('small', {}, 'no match'));
+    return el('div', { class: 'noterow missrow' }, el('span', {}, `${x.qty} × ${x.name}`),
+      guess ? btn(`Use ${guess.n}`, () => fix(x, at, guess), { class: 'useguess' }) : el('small', {}, 'no match'),
+      btn('Find…', () => openSearch(i, false, false, { title: `Match “${x.name}”`, query: x.name, onPick: card => fix(x, at, card), back: () => reviewDeck(i, text, deck) }), { class: 'findcard' }));
   });
   const replaces = S.zones.lib[i].length + S.zones.hand[i].length;
   layerDialog(() => importDialog(i, text), 'Check the deck',
     el('p', { class: 'now' }, `${total} cards found`),
     leads.length ? el('h4', {}, 'Commander') : null, leads.length ? first : null, leads.length > 1 ? second : null,
     rows.length ? el('h4', {}, `Not found (${rows.length})`) : null, rows.length ? el('div', { class: 'copylist' }, ...rows) : null,
-    rows.length ? el('small', { class: 'hint' }, 'Lines that stay here are left out.') : null,
+    rows.length ? el('small', { class: 'hint' }, 'Lines that stay here are left out. A name you match is remembered on this device (Card data lists them).') : null,
     replaces ? el('p', { class: 'warn' }, `Replaces the ${replaces} cards now in ${S.fields[i].name}'s library and hand.`) : null,
     btn('Use this deck', () => {
       const lead = [...new Set([first.value, second.value].filter(Boolean))];

@@ -36,8 +36,10 @@ Out of the box it tracks the **battlefield only**. Life, commander damage, playe
 
 The first time you open it, the **Card data** window appears.
 
-1. Tap **Download card list** and stay on Wi-Fi until it says *Done*.
+1. Tap **Download card list** and stay on Wi-Fi until it says *Done*. The download is about 55 MB (Scryfall's Default Cards file, with every printing, so names printed on special printings are known too); about 10 MB is kept on the device.
 2. After that, card search works **offline**.
+
+A downloaded **Default Cards** or **Oracle Cards** file (`.jsonl.gz`) can also be loaded from the same window. Oracle Cards is smaller but has no names from other printings.
 
 To refresh later, open **Card data → Update from Scryfall**. Do this once whenever a new version adds a feature that needs fresh card data (the app tells you).
 
@@ -148,10 +150,10 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 |---|---|
 | **Life totals** | Starts at 40. − / + on each field; tap the number to change it by more or set it. |
 | **Commander damage** | In the tray under the life total (the small tab ⌄), grouped by the player it came from, one row per commander, red at 21. It also lowers life while Life totals is on. |
-| **Player counters** | Poison (red at 10), energy, experience, rad and tickets, in the same tray. Counters that are not zero show as chips beside the life total. |
+| **Player counters** | Poison (red at 10), energy, experience, rad and tickets, in the same tray. Open the tray with the tab under the life total (with Life totals off: the small tray button in its place). |
 | **Mana tracker** | Each color has a line down the middle: click or tap the right half to add one, the left half to take one away. Empties when the turn ends. Not part of Undo. |
 | **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat, Main 2, End, with a *Next* button. |
-| **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work), then draw, search, shuffle, look at the top or bottom, and mulligan. Pick the mulligan rule when you reset the game or before an opening hand: *first free, then one fewer card each*; *unlimited free*; or *unlimited free, draw 10, return 3* (the 3 are shuffled in). |
+| **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work; names printed on special printings, such as *Shadowbringers* for Dovin's Veto, are found too). A line that is still not found can be fixed in the check window: *Use* the guess, or *Find…* any card. The match is remembered on this device for the next import; **Card data → Names you matched by hand** lists them, with ✕ to forget one. Then draw, search, shuffle, look at the top or bottom, and mulligan. Pick the mulligan rule when you reset the game or before an opening hand: *first free, then one fewer card each*; *unlimited free*; or *unlimited free, draw 10, return 3* (the 3 are shuffled in). |
 | **The stack** | **K** sends the card under the mouse: a spell from the hand, a commander, or an ability of a card on the field. For anyone else's spell use *+ Card → To the stack*. A small window opens; *Resolve* takes the newest one: a permanent goes to the field, anything else to the graveyard. Close the window and the *Stack* button brings it back. Both go away when the stack is empty. |
 
 Life, counters and mana sit in the field's header when there is room for all of it, otherwise in a row below it.

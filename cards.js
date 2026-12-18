@@ -13,9 +13,12 @@ const CardDB = (() => {
   // 12 stores printed keywords and reads base power/toughness setters and dies / enters triggers.
   // 13 reads conditions, counting, filters, graveyard bonuses, lost and quoted abilities, whose upkeep it is, and combat triggers.
   // 14 keeps the rules text itself.
-  const SCHEMA = 14;
+  // 15 reads Scryfall's Default Cards file (every printing): one record per card on its best plain paper printing, plus the
+  // names printed on other printings (flavor names such as "Shadowbringers" for Dovin's Veto) and every printing of each token.
+  const SCHEMA = 15;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
+  let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id], [token printing id, oracle id]
 
   /* ---------- storage ---------- */
   function idb() {
@@ -662,11 +665,21 @@ const CardDB = (() => {
      once every card has been read, so cards whose rules name something else are read again then. */
   let SEEN = null;
   const tribesIn = x => !x || typeof x !== 'object' ? [] : Object.entries(x).flatMap(([k, v]) => k === 'b' && Array.isArray(v) ? v : tribesIn(v));
-  function slim(c) {
-    if (SKIP_LAYOUTS.includes(c.layout)) return null;
+  /* Printings the app never uses: art cards, Planechase and the like, memorabilia (gold border, oversized), Alchemy. */
+  function skipped(c) {
+    if (SKIP_LAYOUTS.includes(c.layout)) return true;
     const token = TOKEN_LAYOUTS.includes(c.layout);
-    if (!token && c.set_type === 'memorabilia') return null;
-    if (!token && (c.set_type === 'alchemy' || (c.digital && c.name.startsWith('A-')))) return null;
+    return !token && (c.set_type === 'memorabilia' || c.set_type === 'alchemy' || (c.digital && c.name.startsWith('A-')));
+  }
+  const oracleOf = c => c.oracle_id || c.card_faces?.[0]?.oracle_id || c.id;
+  const tokenLinks = c => (c.all_parts || []).filter(p => p.id !== c.id && (p.component === 'token' || /^(Token|Emblem)\b/.test(p.type_line || ''))).map(p => [p.id, p.name]);
+  /* Which printing of a card the app shows: a normal paper one first, plain art, high resolution, the newest. Bigger is better. */
+  const rank = c => [c.layout === 'reversible_card' ? 0 : 1, c.digital ? 0 : 1, c.oversized ? 0 : 1, isSpecial(c) ? 0 : 1,
+    c.image_uris || c.card_faces?.[0]?.image_uris ? 1 : 0, c.highres_image ? 1 : 0, c.released_at || ''];
+  const better = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
+  function slim(c) {
+    if (skipped(c)) return null;
+    const token = TOKEN_LAYOUTS.includes(c.layout);
     const fs = faces(c);
     // Texts to read, one per printed face that has its own picture.
     const one = !!(c.image_uris || !c.card_faces?.[0]?.image_uris);   // one picture, so one block of text
@@ -677,11 +690,10 @@ const CardDB = (() => {
     SEEN?.(c.type_line || '', r, () => sources.flatMap(([text, name], i) => parseStatics(text, name, i)));
     const alltext = (c.oracle_text || '') + (c.card_faces || []).map(f => f.oracle_text || '').join(' ');
     return {
-      id: c.id, o: c.oracle_id || c.card_faces?.[0]?.oracle_id || c.id, n: c.name, k: token ? 1 : 0,
+      id: c.id, o: oracleOf(c), n: c.name, k: token ? 1 : 0,
       f: fs,
       // Tokens and emblems this card can make, as [id, name].
-      tk: token ? [] : (c.all_parts || []).filter(p => p.id !== c.id && (p.component === 'token' || /^(Token|Emblem)\b/.test(p.type_line || '')))
-        .map(p => [p.id, p.name]),
+      tk: token ? [] : tokenLinks(c),
       x: token ? (c.oracle_text || c.card_faces?.[0]?.oracle_text || '').slice(0, c.layout === 'emblem' ? 200 : 90) : '',
       ...(r.length ? { r } : {}),
       ...(sources.every(([text]) => !(text || '').replace(/\([^)]*\)/g, '').trim()) ? { na: 1 } : {}),   // no abilities
@@ -707,6 +719,9 @@ const CardDB = (() => {
     if (head[0] === 0x1f && (head.length < 2 || head[1] === 0x8b)) raw = raw.pipeThrough(new DecompressionStream('gzip'));
     const reader = raw.pipeThrough(new TextDecoderStream()).getReader();
     const out = [], found = new Set(), later = [];
+    // A file with every printing (Default Cards) gives one record per card; the other printings add their printed names
+    // and, for tokens, their ids. A file with one printing per card (Oracle Cards) gives the same records.
+    const seen = new Map(), names = new Map(), tid = new Map();
     let buf = '', count = 0, again = null;
     KNOWN = null;
     SEEN = (types, rules, reread) => {
@@ -717,9 +732,37 @@ const CardDB = (() => {
       line = line.trim().replace(/,$/, '');
       if (!line || line === '[' || line === ']') return;
       again = null;
-      const s = slim(JSON.parse(line));
-      if (s) { out.push(s); if (again) later.push([s, again]); }
+      const c = JSON.parse(line);
       if (++count % 2000 === 0) onProgress(`Reading cards… ${count.toLocaleString()}`);
+      if (skipped(c)) return;
+      const o = oracleOf(c), have = seen.get(o);
+      for (const x of [c, ...(c.card_faces || [])]) for (const nm of [x.flavor_name, x.printed_name])
+        if (nm && nm !== x.name && !names.has(nm)) names.set(nm, o);
+      if (TOKEN_LAYOUTS.includes(c.layout)) tid.set(c.id, o);
+      if (!have) {
+        const s = slim(c);
+        if (!s) return;
+        out.push(s); seen.set(o, { s, r: rank(c) });
+        if (again) later.push([s, again]);
+        return;
+      }
+      // Another printing of a card already read: the rules are the same, only the picture may be better.
+      const r = rank(c);
+      // A two-sided "reversible" printing was read first: read the card again from a normal one, since its faces differ.
+      if (!have.r[0] && r[0]) {
+        const s = slim(c);
+        if (!s) return;
+        for (const k of Object.keys(have.s)) delete have.s[k];
+        Object.assign(have.s, s); have.r = r;
+        const at = later.findIndex(x => x[0] === have.s);
+        if (at >= 0) later.splice(at, 1);
+        if (again) later.push([have.s, again]);
+        return;
+      }
+      const f = r[0] && better(r, have.r) ? faces(c) : null;
+      if (!f || f.length !== have.s.f.length) return;
+      Object.assign(have.s, { id: c.id, f, s: isSpecial(c) ? 1 : 0, ...(have.s.k ? {} : { tk: tokenLinks(c) }) });
+      have.r = r;
     };
     try {
       for (;;) {
@@ -742,6 +785,9 @@ const CardDB = (() => {
       }
     } finally { SEEN = null; KNOWN = null; }
     if (!out.length) throw new Error('No cards were found in that file.');
+    // Token printings other than the one kept, so a card's token links find them without asking Scryfall.
+    const kept = new Set(out.map(x => x.id));
+    out.alias = { names: [...names], tid: [...tid].filter(([id]) => !kept.has(id)) };
     return out;
   }
 
@@ -756,11 +802,12 @@ const CardDB = (() => {
         s.put(list.slice(i * CHUNK, (i + 1) * CHUNK), `part${i}`).onsuccess = () => onProgress(`Saving to this tablet… ${i + 1} of ${parts}`);
       }
       s.delete('cards'); // the single-record format used by earlier versions
+      s.put(list.alias || { names: [], tid: [] }, 'alias');
       return s.put({ stamp, parts, schema: SCHEMA }, 'meta');
     });
     onProgress('Preparing search…');
     await pause();
-    use(list, stamp, SCHEMA);
+    use(list, stamp, SCHEMA, list.alias);
     navigator.storage?.persist?.()?.catch?.(() => {});
   }
 
@@ -801,9 +848,10 @@ const CardDB = (() => {
     const url = await step('contacting Scryfall', async () => {
       onProgress('Contacting Scryfall…');
       const meta = await ask({ url: `${API}/bulk-data`, what: 'Card data', urgent: true, limit: timing.network });
-      const entry = meta.data.find(d => d.type === 'oracle_cards');
+      // Default Cards has every printing, so names printed on other printings are known too. Oracle Cards if it is missing.
+      const entry = meta.data.find(d => d.type === 'default_cards') || meta.data.find(d => d.type === 'oracle_cards');
       const found = entry && (entry.jsonl_download_uri || entry.download_uri);
-      if (!found) throw new Error('Scryfall did not list the Oracle Cards file.');
+      if (!found) throw new Error('Scryfall did not list the Default Cards file.');
       return found;
     });
     // The whole file is received before it is read, so a slow tablet never holds the connection open.
@@ -826,7 +874,7 @@ const CardDB = (() => {
       if (meta) {
         const list = [];
         for (let i = 0; i < meta.parts; i++) for (const c of await kv('readonly', s => s.get(`part${i}`))) list.push(c);
-        use(list, meta.stamp, meta.schema || 1);
+        use(list, meta.stamp, meta.schema || 1, await kv('readonly', s => s.get('alias')));
         return true;
       }
       const old = await kv('readonly', s => s.get('cards'));
@@ -845,19 +893,21 @@ const CardDB = (() => {
       return { card, key, squash: key.replace(/ /g, ''), words: key.split(' ') };
     });
   }
-  let typeCache = null, nameMap = null;
-  let cardIdx = [], tokenIdx = [], emblemIdx = [], cardVocab = [], tokenVocab = [], emblemVocab = [];
+  let typeCache = null, nameMap = null, aliasIdx = null;
+  let cardIdx = [], entryOf = new Map(), tokenIdx = [], emblemIdx = [], cardVocab = [], tokenVocab = [], emblemVocab = [];
   const isEmblem = c => /^Emblem\b/.test(c.f?.[0]?.t || '');
-  function use(list, stamp, version = 1) {
-    updated = stamp; schema = version; typeCache = null; nameMap = null;
+  function use(list, stamp, version = 1, alias = null) {
+    updated = stamp; schema = version; typeCache = null; nameMap = null; aliasIdx = null;
+    aliases = alias || { names: [], tid: [] };
     cards = list.filter(c => !c.k);
     tokens = list.filter(c => c.k);
     byOracle = new Map(cards.map(c => [c.o, c]));
     tokenById = new Map(tokens.map(c => [c.id, c]));
     infoBy = new Map([...tokens, ...cards].map(c => [c.o, c]));
+    for (const [id, o] of aliases.tid) { const t = infoBy.get(o); if (t?.k && !tokenById.has(id)) tokenById.set(id, t); }
     ruleBy = new Map(list.filter(c => c.r).map(c => [c.o, c.r]));
     const emblems = tokens.filter(isEmblem);
-    cardIdx = index(cards); tokenIdx = index(tokens.filter(c => !isEmblem(c))); emblemIdx = index(emblems);
+    cardIdx = index(cards); entryOf = new Map(cardIdx.map(e => [e.card, e])); tokenIdx = index(tokens.filter(c => !isEmblem(c))); emblemIdx = index(emblems);
     cardVocab = [...new Set(cardIdx.flatMap(e => e.words))];
     tokenVocab = [...new Set(tokenIdx.flatMap(e => e.words))];
     emblemVocab = [...new Set(emblemIdx.flatMap(e => e.words))];
@@ -909,11 +959,13 @@ const CardDB = (() => {
     return true;
   }
 
+  const via = new Map();   // card → the printed name the last search found it by
   function search(query, wantTokens, limit = 25, filters = null) {
     const q = norm(query);
     const emblem = wantTokens === 'emblem';
     let idx = emblem ? emblemIdx : wantTokens ? tokenIdx : cardIdx;
     const on = filtering(filters);
+    via.clear();
     if (!q && !on) return emblem ? [...idx].sort((a, b) => a.key.localeCompare(b.key)).slice(0, limit).map(e => e.card) : [];
     if (on) idx = idx.filter(e => passes(e.card, filters));
     if (!q) return [...idx].sort((a, b) => a.key.localeCompare(b.key)).slice(0, limit).map(e => e.card);
@@ -926,6 +978,21 @@ const CardDB = (() => {
       else if (qw.every(t => e.words.some(w => w.startsWith(t)))) score = 2;
       else if (squash.length >= 3 && e.squash.includes(squash)) score = 3;
       if (score !== null) found.set(e, score);
+    }
+    // A name printed on another printing: "Shadowbringers" finds Dovin's Veto, just after the cards whose own name matches.
+    via.clear();
+    if (!wantTokens) {
+      const byCard = new Map([...found].map(([e, sc]) => [e.card, e]));
+      for (const a of aliasIndex().values()) {
+        let score = null;
+        if (a.key === q) score = 0.5;
+        else if (a.key.startsWith(q)) score = 1.5;
+        else if (qw.every(t => a.words.some(w => w.startsWith(t)))) score = 2.5;
+        if (score === null || on && !passes(a.card, filters)) continue;
+        const e = byCard.get(a.card) || entryOf.get(a.card);
+        if (!e || found.has(e) && found.get(e) <= score) continue;
+        found.set(e, score); byCard.set(a.card, e); via.set(a.card, a.via);
+      }
     }
     if (found.size < limit && squash.length >= 3) {
       const vocab = emblem ? emblemVocab : wantTokens ? tokenVocab : cardVocab;
@@ -1066,8 +1133,37 @@ const CardDB = (() => {
       for (const c of cards) add(norm(c.n.split('//')[0]), c);
       for (const c of cards) { c.n.split('//').forEach(half => add(norm(half), c)); c.f.forEach(f => add(norm(f.n), c)); }
     }
-    return nameMap.get(norm(name)) || null;
+    const key = norm(name);
+    return nameMap.get(key) || printedAs(key) || byOracle.get(handNames()[key]?.o) || null;
   }
+  /* Names printed on other printings (from the card file), as search entries. Only cards, not tokens. */
+  function aliasIndex() {
+    if (aliasIdx) return aliasIdx;
+    const map = new Map();
+    for (const [n, o] of aliases.names) {
+      const key = norm(n), card = byOracle.get(o);
+      if (card && key && !map.has(key)) map.set(key, { card, key, squash: key.replace(/ /g, ''), words: key.split(' '), via: n });
+    }
+    return (aliasIdx = map);
+  }
+  const printedAs = key => aliasIndex().get(key)?.card || null;
+  /* Names matched by hand in a deck list, kept on this device: { key: { n: name as written, o, t } }. */
+  const HAND = 'battlefield-aliases-v1';
+  function handNames() { try { const v = JSON.parse(localStorage.getItem(HAND)); return v && typeof v === 'object' ? v : {}; } catch { return {}; } }
+  function matchName(name, o) {
+    const key = norm(name);
+    if (!key) return;
+    const all = handNames();
+    all[key] = { n: name, o, t: Date.now() };
+    try { localStorage.setItem(HAND, JSON.stringify(all)); } catch {}
+  }
+  function forgetName(key) {
+    const all = handNames();
+    delete all[key];
+    try { localStorage.setItem(HAND, JSON.stringify(all)); } catch {}
+  }
+  const matchedNames = () => Object.entries(handNames()).map(([key, x]) => ({ key, n: x.n, o: x.o, card: byOracle.get(x.o)?.n || '' }))
+    .sort((a, b) => a.n.localeCompare(b.n));
   const textOf = (oracle, faceIndex = 0) => { const t = infoBy.get(oracle)?.ot; return t ? t[faceIndex] ?? t[0] ?? '' : null; };
   const rulingCache = new Map();
   async function rulings(oracle) {
@@ -1138,7 +1234,8 @@ const CardDB = (() => {
   const info = oracle => infoBy.get(oracle);
   const rulesFor = (oracle, faceIndex = 0) => schema < MIN_RULES ? [] : (ruleBy.get(oracle) || []).filter(r => r.fi === faceIndex);
 
-  return { load, download, importFile, search, creatureTypes, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics, byName, textOf, rulings, printings,
+  return { load, download, importFile, search, viaName: card => via.get(card) || null, matchName, forgetName, matchedNames,
+    get printedNames() { return aliases.names.length; }, creatureTypes, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics, byName, textOf, rulings, printings,
     traffic: readTraffic, clearTraffic: () => { try { localStorage.removeItem(TRAFFIC); } catch {} },
     get hasText() { return cards.length > 0 && schema >= 14; },
     get hasRules() { return cards.length > 0 && schema >= MIN_RULES; },

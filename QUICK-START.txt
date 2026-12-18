@@ -17,7 +17,7 @@ counter and graveyard. Life, mana, library and more are optional: see
 2. DOWNLOAD THE CARD LIST (one time, on Wi-Fi)
 ----------------------------------------------
  - The "Card data" window opens on first launch.
- - Tap "Download card list" and wait for "Done".
+ - Tap "Download card list" and wait for "Done" (about 55 MB).
  - After this, card search works offline.
  - When a new version needs fresh data, open Card data > "Update from
    Scryfall" (the app tells you).
