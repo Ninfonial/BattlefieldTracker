@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 27;
+const VERSION = 28;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -1423,7 +1423,16 @@ const itemNames = list => {
   return `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` +${names.length - 4} more` : ''}`;
 };
 const phaseCount = key => new Set(phaseItems(key).flatMap(x => x.ids)).size + (monarchDraws(key) ? 1 : 0);
-const phaseDone = key => !!S.done[S.seq]?.[key];
+/* Looked at this turn. Combat can be looked at whole (the COM chip) or in parts by the tracker's Attack ('sa') and Damage ('d') steps;
+   it counts as looked at once every part that has reminders was. */
+function phaseDone(key, parts) {
+  const d = S.done[S.seq] || {};
+  if (d[key]) return true;
+  if (parts) return !!d[`${key}:${parts}`];
+  if (key !== 'c') return false;
+  const items = phaseItems('c');
+  return ['sa', 'd'].every(p => d[`c:${p}`] || !items.some(x => p.includes(x.part))) && ['sa', 'd'].some(p => d[`c:${p}`]);
+}
 function drawPhases() {
   $('#phases').replaceChildren(...Object.keys(PHASES).map(key => {
     const n = phaseCount(key);
@@ -1432,9 +1441,10 @@ function drawPhases() {
       'aria-label': `${PHASES[key][1]}: ${n} reminder${n > 1 ? 's' : ''}${phaseDone(key) ? ', looked at' : ''}`, title: `${PHASES[key][1]} reminders` });
   }).filter(Boolean));
 }
-function phaseDialog(key, ending = false) {
-  const items = phaseItems(key);
-  if (!phaseDone(key)) { (S.done[S.seq] ??= {})[key] = 1; persist(); drawPhases(); }
+function phaseDialog(key, ending = false, only = null) {
+  const items = phaseItems(key).filter(x => !only || only.includes(x.part));
+  const mark = only ? `${key}:${only}` : key;
+  if (!S.done[S.seq]?.[mark]) { (S.done[S.seq] ??= {})[mark] = 1; persist(); drawPhases(); }
   setDue(key);
   const who = S.fields[S.active].name;
   const row = x => {
@@ -1443,18 +1453,18 @@ function phaseDialog(key, ending = false) {
       el('div', { class: 'phasehead' }, dot(x.c.field), btn(`${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, () => showCard(x.c.id), { class: 'link' }), go),
       x.text ? el('p', { class: 'where' }, x.text) : null);
   };
-  const parts = key === 'c' ? [['s', 'Start of combat'], ['a', 'When attacking'], ['d', 'On combat damage']] : [['s', null]];
+  const parts = key === 'c' ? [['s', 'Start of combat'], ['a', 'When attacking'], ['d', 'On combat damage']].filter(([p]) => !only || only.includes(p)) : [['s', null]];
   const body = parts.flatMap(([part, label]) => {
     const list = items.filter(x => x.part === part);
     return list.length ? [label ? el('h4', {}, label) : null, ...list.map(row)] : [];
   });
   if (monarchDraws(key)) body.push(el('div', { class: 'phaserow' }, el('div', { class: 'phasehead' }, el('b', {}, '♛ The monarch draws a card'))));
-  const picks = key === 'c' && attackersMatter();
+  const picks = key === 'c' && (!only || only.includes('a')) && attackersMatter();
   const n = Object.values(S.cards).filter(c => c.atk).length;
   const end = ending ? btn('End turn anyway', () => { closeOverlay(); endTurn(); }, { class: 'add', id: 'endanyway' }) : null;
   openId = null;
   overlay('center', el('div', { class: 'dialog phases', role: 'dialog', 'aria-label': PHASES[key][1] },
-    el('h2', {}, dot(S.active), ` ${PHASES[key][1]}: ${who}`),
+    el('h2', {}, dot(S.active), ` ${only ? STEP_NAMES[only] : PHASES[key][1]}: ${who}`),
     picks ? btn(n ? `Pick attackers (${n} now)` : 'Pick attackers', startPicking, { class: 'add', id: 'pickattackers' }) : null,
     el('div', { class: 'copylist tall' }, ...(body.length ? body : [el('p', { class: 'where' }, 'Nothing to remind.')])),
     end, btn(ending ? 'Not yet' : 'Close', closeOverlay, { class: 'cancel' })));
@@ -2089,7 +2099,6 @@ function fieldNode(i, seat) {
             onclick: () => { focus = focus === i ? null : i; render(); } }, f.name),
           el('span', { class: 'totals', title: `${t.count} creatures, ${t.power} total power`, 'aria-label': `${t.count} creatures, ${t.power} total power` },
             el('b', {}, String(t.count)), ' cr · ', el('b', {}, t.power), ' pow'),
-          focus === i ? btn('✎ Rename', () => rename(i), { class: 'renamebtn' }) : null,
           el('label', { class: 'monarchbox', title: 'Monarch' }, mon, el('span', {}, '♛')))),
       btn('End turn', () => active ? tryEndTurn() : toast(`It is ${S.fields[S.active].name}'s turn.`),
         { class: 'endturn' + (active ? ' now' : ''), 'aria-label': active ? `End ${f.name}'s turn` : `End turn (it is ${S.fields[S.active].name}'s turn)` }),

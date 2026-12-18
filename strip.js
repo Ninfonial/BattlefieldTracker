@@ -372,7 +372,7 @@ function zoneKey(name) {
 let DUE = null;   // { seq, key, ids }: only used while the phase tracker is off
 function dueIds() {
   const live = key => new Set(phaseItems(key).flatMap(x => x.ids));
-  if (uses('phases')) { const key = STEPS[stepNow()][1]; return key ? live(key) : new Set(); }
+  if (uses('phases')) return new Set(stepItems(stepNow()).flatMap(x => x.ids));
   if (!DUE || DUE.seq !== S.seq) return new Set();
   if (DUE.key !== 'u') return live(DUE.key);
   // Upkeep: what was there as the turn began. A card played later in the turn missed it.

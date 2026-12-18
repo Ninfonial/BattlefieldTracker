@@ -36,7 +36,7 @@ function featuresDialog() {
 /* ---------- state ----------
    S.opts: what is switched on. S.fields[i]: life, pc (player counters), cd (commander damage), mana.
    S.zones.lib / .hand: oracle ids only, first is the top card. S.mull[i]: mulligans taken, null once a hand is kept.
-   S.stack: bottom first. S.phase: { seq, i }, counts only for the turn it was set in. S.arrows: [{ a, b }], lines from a card or stack item a to a card, a stack item or a player ('p0').
+   S.stack: bottom first. S.phase: { seq, i, v }, counts only for the turn it was set in. S.arrows: [{ a, b }], lines from a card or stack item a to a card, a stack item or a player ('p0').
    Options, mana, phase and arrows are not part of Undo. */
 const COUNTERS = [['poison', '☠', 'Poison'], ['energy', '⚡', 'Energy'], ['experience', '✪', 'Experience'], ['rad', '☢', 'Rad'], ['tickets', '🎟', 'Tickets']];
 const MANA = ['W', 'U', 'B', 'R', 'G', 'C'];
@@ -46,7 +46,8 @@ function normalizeExtras() {
   S.opts ??= {};
   S.zones ??= { lib: perPlayer(() => []), hand: perPlayer(() => []) };
   S.mull ??= perPlayer(() => null);
-  S.stack ??= []; S.arrows ??= []; S.phase ??= { seq: 0, i: 0 }; S.started ??= null;
+  S.stack ??= []; S.arrows ??= []; S.phase ??= { seq: 0, i: 0, v: 2 }; S.started ??= null;
+  if (S.phase.v !== 2) { if (S.phase.i >= 5) S.phase.i += 2; S.phase.v = 2; }   // before v28 Combat was one step
   for (const f of S.fields) { f.life ??= START_LIFE; f.pc ??= {}; f.cd ??= {}; f.mana ??= {}; }
 }
 /* Undo and Redo leave these as they are. */
@@ -55,7 +56,7 @@ function keepExtras(next) {
   if (S.phase.seq === (next.seq ?? 0)) next.phase = S.phase;
   next.fields.forEach((f, i) => { f.mana = S.fields[i].mana; });
 }
-function endTurnExtras() { S.fields.forEach(f => { f.mana = {}; }); S.arrows = []; S.phase = { seq: S.seq, i: 0 }; }
+function endTurnExtras() { S.fields.forEach(f => { f.mana = {}; }); S.arrows = []; S.phase = { seq: S.seq, i: 0, v: 2 }; }
 function describeExtras(prev, ev) {
   const out = [];
   S.fields.forEach((f, i) => {
@@ -271,14 +272,23 @@ function untapField(i) {
 }
 function flipCard(c) { c.face = (c.face + 1) % c.faces.length; if (!c.host && c.section !== 'Commander') c.section = naturalSection(c); }
 
-/* ---------- full phase tracker ---------- */
-const STEPS = [['Untap', null], ['Upkeep', 'u'], ['Draw', null], ['Main 1', null], ['Combat', 'c'], ['Main 2', null], ['End', 'e']];
+/* ---------- full phase tracker ----------
+   [label, reminder key, combat parts]. Combat is three steps (v28): Attack shows start of combat and attack reminders, Damage the
+   combat damage ones. S.phase.v = 2 marks the v28 numbering; older saves had one Combat step at 4 (it becomes Attack). */
+const STEPS = [['Untap', null], ['Upkeep', 'u'], ['Draw', null], ['Main 1', null], ['Attack', 'c', 'sa'], ['Block', null], ['Damage', 'c', 'd'], ['Main 2', null], ['End', 'e']];
+const COMBAT_STEPS = [4, 5, 6];
+const SHORT_STEPS = { 4: 'Atk', 5: 'Blk', 6: 'Dmg' };
 const stepNow = () => S.phase.seq === S.seq ? S.phase.i : 0;
+/* The reminders a step shows: for a combat step only its part of the combat list. */
+const stepItems = i => { const [, key, parts] = STEPS[i]; return key ? phaseItems(key).filter(x => !parts || parts.includes(x.part)) : []; };
+const STEP_NAMES = { sa: 'Attack', d: 'Combat damage' };
 function setStep(i) {
-  S.phase = { seq: S.seq, i };
+  S.phase = { seq: S.seq, i, v: 2 };
   persist(); drawSteps(); clearNotices(); paintDue();
-  const key = STEPS[i][1];
-  if (key && phaseCount(key) && !phaseDone(key)) addNotice(`${PHASES[key][1]}: ${itemNames(phaseItems(key)) || 'the monarch draws a card'}`, { label: 'Open', run: () => phaseDialog(key) });
+  const [, key, parts] = STEPS[i];
+  if (!key || phaseDone(key, parts)) return;
+  const items = stepItems(i), monarch = monarchDraws(key);
+  if (items.length || monarch) addNotice(`${parts ? STEP_NAMES[parts] : PHASES[key][1]}: ${itemNames(items) || 'the monarch draws a card'}`, { label: 'Open', run: () => phaseDialog(key, false, parts) });
 }
 function nextStep() { const i = stepNow(); if (i >= STEPS.length - 1) tryEndTurn(); else setStep(i + 1); }
 function drawSteps() {
@@ -286,7 +296,16 @@ function drawSteps() {
   bar.hidden = !uses('phases');
   if (bar.hidden) return bar.replaceChildren();
   const now = stepNow();
-  bar.replaceChildren(dot(S.active), ...STEPS.map(([label], i) => btn(label, () => setStep(i), { class: 'step' + (i === now ? ' now' : ''), 'aria-pressed': String(i === now) })),
+  const step = (i, cls = 'step') => btn(STEPS[i][0], () => setStep(i), { class: cls + (i === now ? ' now' : ''), 'aria-pressed': String(i === now) });
+  // Combat steps: short labels (Atk, Blk, Dmg) when the bar is narrow.
+  const sub = i => el('button', { type: 'button', onclick: () => setStep(i), class: 'step sub' + (i === now ? ' now' : ''), 'aria-pressed': String(i === now), 'aria-label': STEPS[i][0] },
+    el('span', { class: 'lf' }, STEPS[i][0]), el('span', { class: 'ls' }, SHORT_STEPS[i]));
+  const inCombat = COMBAT_STEPS.includes(now);
+  const combat = el('div', { class: 'combatgroup' + (inCombat ? ' now' : ''), role: 'group', 'aria-label': 'Combat' },
+    btn('Combat', () => setStep(COMBAT_STEPS[0]), { class: 'step combathead' + (inCombat ? ' now' : ''), 'aria-label': 'Combat: go to Attack' }),
+    el('div', { class: 'substeps' }, ...COMBAT_STEPS.map(sub)));
+  const plain = i => step(i);
+  bar.replaceChildren(dot(S.active), ...[0, 1, 2, 3].map(plain), combat, ...[7, 8].map(plain),
     btn(now === STEPS.length - 1 ? 'End turn' : 'Next', nextStep, { class: 'add', id: 'nextstep' }));
 }
 
@@ -1160,7 +1179,7 @@ function resetExtras() {
       const keep = uses('library') && again.checked;
       S.zones = { lib: perPlayer((_, i) => keep && have.includes(i) ? shuffled(decks[i].list) : []), hand: perPlayer(() => []) };
       S.fields.forEach((f, i) => { if (keep && have.includes(i) && decks[i].pa) f.pa = decks[i].pa; else delete f.pa; });
-      S.mull = perPlayer(() => null); S.stack = []; delete S.opts.topUp; S.arrows = []; S.phase = { seq: 0, i: 0 }; S.started = null;
+      S.mull = perPlayer(() => null); S.stack = []; delete S.opts.topUp; S.arrows = []; S.phase = { seq: 0, i: 0, v: 2 }; S.started = null;
       for (const f of S.fields) Object.assign(f, { life: START_LIFE, pc: {}, cd: {}, mana: {} });
     }
   };

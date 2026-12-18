@@ -49,7 +49,7 @@ To refresh later, open **Card data → Update from Scryfall**. Do this once when
 
 ### Set up
 - Choose **Players** (4 to 8) in the top bar.
-- Tap a player's name to rename the field.
+- Rename a field with **⋯ → Rename…** in its header. Tapping a player's name shows that field full screen.
 - **Seating** matches the screen to your real table: pick seats on the left and right ends and how many sit along the top. Seats are numbered clockwise from the top left.
 - **A− / A+** make cards smaller or larger so everyone can read them across the table.
 
@@ -153,7 +153,7 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 | **Commander damage** | In the tray under the life total (the small tab ⌄), grouped by the player it came from, one row per commander, red at 21. It also lowers life while Life totals is on. |
 | **Player counters** | Poison (red at 10), energy, experience, rad and tickets, in the same tray. Open the tray with the tab under the life total (with Life totals off: the small tray button in its place). |
 | **Mana tracker** | Each color has a line down the middle: click or tap the right half to add one, the left half to take one away. Empties when the turn ends. Not part of Undo. |
-| **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat, Main 2, End, with a *Next* button. |
+| **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat (Attack, Block, Damage), Main 2, End, with a *Next* button. Tap *Combat* to go to Attack, or tap a step to go straight to it. |
 | **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work; names printed on special printings, such as *Shadowbringers* for Dovin's Veto, are found too, and those cards show as printed: the Shadowbringers picture on the field, with *Dovin's Veto* in small type on the enlarged card. Adding *Shadowbringers* with + Card does the same. Rules, legends and commander damage still go by the real card). A line that is still not found can be fixed in the check window: *Use* the guess, or *Find…* any card. The match is remembered on this device for the next import; **Card data → Names you matched by hand** lists them, with ✕ to forget one. Then draw, search, shuffle, look at the top or bottom, and mulligan. Pick the mulligan rule when you reset the game or before an opening hand: *first free, then one fewer card each*; *unlimited free*; or *unlimited free, draw 10, return 3* (the 3 are shuffled in). |
 | **The stack** | **K** sends the card under the mouse: a spell from the hand, a commander, or an ability of a card on the field. For anyone else's spell use *+ Card → To the stack*. A small window opens; *Resolve* takes the newest one: a permanent goes to the field, anything else to the graveyard. Close the window and the *Stack* button brings it back. Both go away when the stack is empty. |
 
@@ -174,6 +174,7 @@ Always there:
 
 - **End turn** on the active player's field passes the turn. The arrow beside the turn counter reverses the turn order.
 - **UP / COM / END** chips appear only when a card has something for that player's upkeep, combat or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once.
+- With the phase tracker on, **Attack** shows start of combat and attack reminders (with Apply and Pick attackers), **Damage** shows combat damage reminders, and **Block** shows none. **COM** still lists all of them.
 - Cards with a reminder get a **yellow halo** when that step is reached. With the phase tracker off, that is: upkeep as the turn starts, combat when you open **COM**, the end step when its reminders are shown.
 - **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
 - **Boosts** and **notes** can last until end of turn, until a player's next turn, or until removed. A boost that lasts until removed is listed on the enlarged card with ✕ to take it off.

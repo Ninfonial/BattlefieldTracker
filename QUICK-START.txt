@@ -26,7 +26,7 @@ counter and graveyard. Life, mana, library and more are optional: see
 3. SET UP THE TABLE
 -------------------
  - Players menu (top bar): choose 4 to 8 players.
- - Tap a player's name to rename the field.
+ - Rename a field: ⋯ (in its header) → Rename….
  - Seating: match the screen to your real seats.
  - A- / A+: make cards smaller or larger so everyone can read them.
 
