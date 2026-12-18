@@ -301,11 +301,47 @@ function zoneMove(i, zone, at, dest, { field = i, tapped = false, host = null } 
   if (dest === 'stack') openStack();
   return made;
 }
-/* A grid of cards; each is { o, at, n } and a tap calls pick. */
-const zoneGrid = (list, pick, chosen = null, src = null) => el('div', { class: 'pilebody' }, list.length ? el('div', { class: 'pilegrid' }, ...list.map(x => {
-  const s = stub(x.o);
-  return el('button', { type: 'button', class: 'pilecard' + (chosen?.has(x.at) ? ' chosen' : ''), data: { at: x.at, ...(src || {}) }, 'aria-label': src?.back ? 'Card in hand' : s.n, onclick: () => pick(x) },
+/* Several library cards at once (positions `ats`, top first), as one Undo step. Returns the ids of cards put on the field. */
+function libMany(i, ats, dest, random = false) {
+  const lib = S.zones.lib[i], list = ats.map(at => lib[at]).filter(o => o !== undefined);
+  if (!list.length) return [];
+  if (dest === 'field' && list.some(o => !CardDB.info(o))) return toast('A ticked card is not in the saved card list.'), [];
+  const who = S.fields[i].name, names = list.map(o => stub(o).n).join(', '), made = [];
+  const label = dest === 'field' ? null : ['hand', 'top', 'bottom'].includes(dest)
+    ? `${who}: ${list.length} card${list.length > 1 ? 's' : ''} from library to ${HIDDEN_DEST[dest] || dest}${random ? ', random order' : ''}`
+    : `${who}: ${names} from library to ${dest === 'grave' ? 'graveyard' : dest}`;
+  change(() => {
+    EV.quiet = true;
+    for (const at of [...ats].sort((a, b) => b - a)) S.zones.lib[i].splice(at, 1);
+    const l = random ? shuffled(list) : list;
+    if (dest === 'field') {
+      EV.from = new Map();
+      for (const o of l) {
+        const s = stub(o), c = newCard({ o, n: s.n, faces: s.faces, token: false }, i);
+        c.owner = i; c.group = newGroup(); EV.from.set(c.id, 'From library'); made.push(c.id);
+      }
+      normalize();
+      made.forEach(id => joinPile(S.cards[id]));
+    } else if (dest === 'grave' || dest === 'exile') l.forEach(o => addToPile(dest, i, stub(o)));
+    else if (dest === 'hand') S.zones.hand[i].push(...l);
+    else if (dest === 'top') S.zones.lib[i].unshift(...l);
+    else S.zones.lib[i].push(...l);
+  }, label);
+  if (made.length) plainArt(list);
+  return made;
+}
+/* A grid of cards; each is { o, at, n } and a tap calls pick.
+   extra.menu(x, event): a right-click with the mouse on a card. extra.ticks {has(x), flip(x)}: a tick box on every card (v23). */
+const zoneGrid = (list, pick, chosen = null, src = null, extra = {}) => el('div', { class: 'pilebody' }, list.length ? el('div', { class: 'pilegrid' }, ...list.map(x => {
+  const s = stub(x.o), ticked = !!extra.ticks?.has(x);
+  const card = el('button', { type: 'button', class: 'pilecard' + (chosen?.has(x.at) || ticked ? ' chosen' : ''), data: { at: x.at, ...(src || {}) }, 'aria-label': src?.back ? 'Card in hand' : s.n, onclick: () => pick(x) },
     src?.back ? cardBack() : cardImage(s), x.n > 1 ? el('span', { class: 'times' }, `×${x.n}`) : null);
+  if (extra.menu) card.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); if (lastPointer === 'mouse') extra.menu(x, e); });
+  if (!extra.ticks) return card;
+  const box = el('input', { type: 'checkbox', 'aria-label': `Tick ${s.n}` });
+  box.checked = ticked;
+  box.addEventListener('change', () => extra.ticks.flip(x));
+  return el('div', { class: 'tickcard' }, card, el('label', { class: 'tick', title: 'Tick to move several at once' }, box));
 })) : el('p', { class: 'nocards' }, 'Empty'));
 function zoneShell(label, title, i, ...content) {
   return el('div', { class: 'pileview', role: 'dialog', 'aria-label': label },
@@ -416,10 +452,11 @@ function libraryView(i) {
     btn('Close', closeOverlay, { class: 'cancel' })));
 }
 /* The top or bottom cards, the topmost (or lowest) first. */
-function peekView(i, end, n) {
+function peekView(i, end, n, picked = new Set()) {
   const lib = S.zones.lib[i];
   n = Math.min(n, lib.length);
   if (n < 1) return libraryView(i);
+  picked = new Set([...picked].filter(at => at < lib.length));
   plainArt(end === 'top' ? lib.slice(0, n) : lib.slice(-n));
   const list = Array.from({ length: n }, (_, k) => { const at = end === 'top' ? k : lib.length - 1 - k; return { o: lib[at], at, n: 1 }; });
   openId = null;
@@ -431,10 +468,29 @@ function peekView(i, end, n) {
     }, `${S.fields[i].name}: ${n} to the ${word} in random order`);
     libraryView(i);
   };
+  const back = dest => peekView(i, end, n - (dest && dest !== end ? 1 : 0));
+  // Ticked cards move together, in library order (topmost first). The window stays open with the rest.
+  const many = (dest, random = false) => () => {
+    const ats = [...picked].sort((a, b) => a - b), stays = dest === end || dest === 'bottom' && end === 'bottom';
+    const made = libMany(i, ats, dest, random);
+    const again = () => peekView(i, end, n - (stays ? 0 : ats.length));
+    if (made?.length && made.some(id => chooserRule(S.cards[id]))) askType(made.filter(id => chooserRule(S.cards[id])), { then: again });
+    else again();
+  };
+  const ticks = { has: x => picked.has(x.at), flip: x => { picked.has(x.at) ? picked.delete(x.at) : picked.add(x.at); peekView(i, end, n, picked); } };
+  const bar = picked.size ? el('div', { class: 'pileactions tickbar' },
+    el('span', { class: 'tickcount' }, `${picked.size} ticked`),
+    btn('To hand', many('hand'), { class: 'zonebtn' }), btn('To field', many('field'), { class: 'add' }),
+    btn('Graveyard', many('grave'), { class: 'danger' }), btn('Exile', many('exile'), { class: 'exilebtn' }),
+    btn('Library top', many('top'), { class: 'zonebtn' }), btn('Library bottom', many('bottom'), { class: 'zonebtn' }),
+    btn('Library bottom, random order', many('bottom', true), { class: 'zonebtn' }),
+    btn('Clear ticks', () => peekView(i, end, n), { class: 'cancel' })) : null;
   overlay('center', zoneShell('Library', `${end === 'top' ? 'Top' : 'Bottom'} ${n}`, i,
-    el('p', { class: 'where' }, end === 'top' ? 'First is the top card. Tap a card to move it.' : 'First is the bottom card. Tap a card to move it.'),
+    el('p', { class: 'where' }, `${end === 'top' ? 'First is the top card.' : 'First is the bottom card.'} Tap a card to move it, or tick several.`),
     el('div', { class: 'pileactions' }, btn('Back', () => libraryView(i)), btn('All to bottom, random order', rest('bottom'), { class: 'zonebtn' }), btn('Shuffle library', () => { shuffleLibrary(i); libraryView(i); }, { class: 'zonebtn' })),
-    zoneGrid(list, x => zoneCard(i, 'lib', x.at, dest => peekView(i, end, n - (dest && dest !== end ? 1 : 0))), null, { src: 'lib', i })), () => libraryView(i));
+    bar,
+    zoneGrid(list, x => zoneCard(i, 'lib', x.at, back), null, { src: 'lib', i },
+      { ticks, menu: (x, e) => libCardMenu(i, x.at, e.clientX, e.clientY, back) })), () => libraryView(i));
 }
 let libQuery = '';
 function searchLibrary(i, keep = false) {
@@ -447,7 +503,8 @@ function searchLibrary(i, keep = false) {
     S.zones.lib[i].forEach((o, at) => { if (seen.has(o)) seen.get(o).n++; else seen.set(o, { o, at, n: 1 }); });
     const list = [...seen.values()].map(x => ({ ...x, s: stub(x.o) })).filter(x => !q || x.s.n.toLowerCase().includes(q) || x.s.faces.some(f => f.t.toLowerCase().includes(q)))
       .sort((a, b) => a.s.n.localeCompare(b.s.n));
-    box.replaceChildren(zoneGrid(list, x => zoneCard(i, 'lib', S.zones.lib[i].indexOf(x.o), () => searchLibrary(i, true)), null, { src: 'lib', i }));
+    box.replaceChildren(zoneGrid(list, x => zoneCard(i, 'lib', S.zones.lib[i].indexOf(x.o), () => searchLibrary(i, true)), null, { src: 'lib', i },
+      { menu: (x, e) => libCardMenu(i, S.zones.lib[i].indexOf(x.o), e.clientX, e.clientY, () => searchLibrary(i, true)) }));
   };
   input.addEventListener('input', fill);
   openId = null;

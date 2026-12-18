@@ -293,6 +293,23 @@ function handMenu(s, x, y) {
     btn('Discard', go('grave'), { class: 'danger' }), btn('Exile', go('exile'), { class: 'exilebtn' }),
     btn('Library top', go('top'), { class: 'zonebtn' }), btn('Library bottom', go('bottom'), { class: 'zonebtn' }));
 }
+/* A right-click on a card in a library window: the choices of its enlarged card (v23). back(dest) reopens the window. */
+function libCardMenu(i, at, x, y, back) {
+  const o = S.zones.lib[i][at];
+  if (o === undefined) return;
+  const s = stub(o);
+  const go = (dest, opts) => inMenu(() => {
+    const made = zoneMove(i, 'lib', at, dest, opts);
+    if (made && chooserRule(S.cards[made])) askType([made], { then: () => back(dest) });
+    else back(dest);
+  });
+  menuAt(x, y, s.n, btn('Open', inMenu(() => zoneCard(i, 'lib', at, back))),
+    btn('To field', go('field'), { class: 'add' }), btn('To field, tapped', go('field', { tapped: true })),
+    S.players > 1 ? btn('To another field…', inMenu(() => layerDialog(() => back(), `${s.n}: which field?`, fieldChoices(i, f => go('field', { field: f })())))) : null,
+    uses('stack') ? btn('To the stack', go('stack'), { class: 'stackbtn' }) : null,
+    btn('To hand', go('hand'), { class: 'zonebtn' }), btn('To graveyard', go('grave'), { class: 'danger' }), btn('Exile', go('exile'), { class: 'exilebtn' }),
+    btn('Library top', go('top'), { class: 'zonebtn' }), btn('Library bottom', go('bottom'), { class: 'zonebtn' }));
+}
 /* True when the right-click was on the strip. */
 function stripMenu(e) {
   const node = e.target.closest('#board .strip');

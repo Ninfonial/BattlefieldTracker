@@ -9,7 +9,7 @@ Out of the box it tracks the **battlefield only**. Life, commander damage, playe
 
 ## Highlights
 
-- **4 to 8 player fields**, each with sections for Creatures, Tokens, Planeswalkers, Artifacts, Enchantments and more.
+- **4 to 8 player fields** in three rows: creatures with planeswalkers at the far right, then artifacts, enchantments and the rest, then lands.
 - **Fuzzy card search**: typos are fine. Filter by type, color, subtype or mana value.
 - **Tokens and emblems** with quantity, including the tokens a card actually makes.
 - **Drag and drop** cards between fields and sections, attach auras and equipment, and stack identical tokens.
@@ -81,6 +81,7 @@ Along the bottom of every field, from left to right: the hand, the library, the 
 - **Hand** and **Untap** sit left of the library: the hand count opens the hand.
 - **Click the library** to draw a card. **Hold** it for half a second to open it.
 - **Click** any other pile or a hand card to open it. **Right-click** a hand card, or the library, for a menu: draw X, look at or move the top X, random card, play with the top card revealed, and more.
+- In the **Top X** and **Bottom X** windows, **tick** several cards and move them together: to hand, to the field, graveyard, exile, library top or bottom (in their order, or random). **Right-click** a card there, or in the library window, for the same choices as its enlarged card.
 - The lower part of the library card that shows means the *bottom*.
 - **Your seat** (under Features) decides whose hand is face up. Pick *Everyone* to see them all.
 - While the library is off, a **Remove** slot appears in the strip during a drag.
@@ -172,7 +173,7 @@ Always there:
 - **UP / COM / END** chips appear only when a card has something for that player's upkeep, combat or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once.
 - Cards with a reminder get a **yellow halo** when that step is reached. With the phase tracker off, that is: upkeep as the turn starts, combat when you open **COM**, the end step when its reminders are shown.
 - **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
-- **Boosts** and **notes** can last until end of turn or until a player's next turn.
+- **Boosts** and **notes** can last until end of turn, until a player's next turn, or until removed. A boost that lasts until removed is listed on the enlarged card with ✕ to take it off.
 - A card moved to another field can be set to go back **at end of turn**.
 - In the **Log**, tap a line to go back to that point.
 

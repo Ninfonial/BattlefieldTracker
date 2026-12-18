@@ -1,11 +1,14 @@
 /* Battlefield tracker: state, rendering, touch controls. */
 'use strict';
 const SECTIONS = ['Creatures', 'Emblems', 'Planeswalkers', 'Artifacts', 'Equipment', 'Enchantments', 'Lands', 'Other'];
+/* How a field draws them (v23): creatures with planeswalkers at the far right, then everything else, then lands. */
+const ROWS = [['Creatures', 'Planeswalkers'], ['Emblems', 'Artifacts', 'Equipment', 'Enchantments', 'Other'], ['Lands']];
+const SHOWN = ROWS.flat();
 const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchantments', 'Enchantment'], ['Lands', 'Land'], ['All', null]];
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 22.1;
+const VERSION = 23;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -355,7 +358,7 @@ const inPlay = c => !waiting(c) && !c.phased;
 const MAX_COMMANDERS = 2;
 const customList = c => Object.entries(c.custom || {}).sort();
 const modified = c => ptChanged(c) || !!c.generic || customList(c).length > 0;
-const until = till => till == null ? 'Until end of turn' : `Until ${S.fields[till].name}'s next turn`;
+const until = till => till == null ? 'Until end of turn' : till === 'x' ? 'Until removed' : `Until ${S.fields[till].name}'s next turn`;
 const boostText = b => [b.p || b.h ? `${signed(b.p)}/${signed(b.h)}` : null, ...(b.kw || []), ...(b.lose || []).map(k => `loses ${k}`)].filter(Boolean).join(', ');
 /* Reminders: read from the rules text, unless ticked or unticked by hand (c.flag). */
 const autoFlags = c => {
@@ -1148,7 +1151,7 @@ function moveCards(ids, field, section, before) {
 /* Several selected cards at once. Cards riding on a selected host travel with it; each stack moves as one. */
 function moveMany(ids, field, section, before) {
   const set = new Set(ids);
-  const where = id => { const c = S.cards[id]; return [c.field, Math.max(0, SECTIONS.indexOf(c.section)), c.order]; };
+  const where = id => { const c = S.cards[id]; return [c.field, Math.max(0, SHOWN.indexOf(c.section)), c.order]; };
   // In the order they stand now, so a selection keeps its order wherever it is dropped.
   const roots = ids.filter(id => S.cards[id] && !(S.cards[id].host && set.has(S.cards[id].host)))
     .sort((a, b) => { const x = where(a), y = where(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
@@ -1289,7 +1292,8 @@ function boostDialog(ids, what) {
       { class: 'toggle', 'aria-pressed': 'false', 'aria-label': `Lose ${k}` });
     return b;
   }));
-  const span = spanSelect();
+  const span = spanSelect(true);
+  span.value = '';   // end of turn stays the default
   dialog(`Boost: ${what}`,
     el('p', { class: 'status' }, `${list.length} creature${list.length > 1 ? 's' : ''}`), p.node, h.node, el('h4', {}, 'Gain'), words,
     el('h4', {}, 'Lose'), losing,
@@ -1297,7 +1301,7 @@ function boostDialog(ids, what) {
     btn('Apply', () => {
       const boost = { p: p.value(), h: h.value(), kw: BOOST_WORDS.filter(k => picked.has(k)), lose: BOOST_WORDS.filter(k => dropped.has(k)) };
       if (!boost.p && !boost.h && !boost.kw.length && !boost.lose.length) return toast('Set a number or pick a keyword.');
-      const till = spanValue(span);
+      const till = span.value === 'x' ? 'x' : spanValue(span);   // 'x' = until removed
       if (till !== null) boost.till = till;
       closeOverlay();
       change(() => list.forEach(c => S.cards[c.id]?.eot.push(structuredClone(boost))));
@@ -1312,7 +1316,7 @@ const nextPlayer = (from = S.active) => (from + (S.dir < 0 ? S.players - 1 : 1))
 function endTurn() {
   dropFx();
   const from = S.active, next = nextPlayer(from);
-  const stays = b => b.till != null && b.till !== next && b.till < S.players;   // boosts: no `till` means this turn
+  const stays = b => b.till === 'x' || b.till != null && b.till !== next && b.till < S.players;   // boosts: no `till` means this turn, 'x' until removed
   const keeps = x => x.till === undefined || x.till !== null && x.till !== next;   // notes: no `till` means until removed
   const all = Object.values(S.cards);
   const boosted = all.filter(c => c.eot.some(b => !stays(b)));
@@ -2062,14 +2066,16 @@ function totals(field) {
 function fieldNode(i, seat) {
   const f = S.fields[i];
   const body = el('div', { class: 'body' });
-  for (const name of SECTIONS) {
-    const list = units(i, name);
-    const total = list.flat().length;
-    body.append(el('section', { class: total ? 'sec' : 'sec empty', data: { section: name } },
-      el('h3', {}, name, total ? el('span', {}, String(total)) : null),
-      el('div', { class: 'row' }, ...sectionNodes(i, name, list))));
-    if (name === 'Creatures') body.append(el('div', { class: 'rowbreak' }));
-  }
+  ROWS.forEach((row, r) => {
+    if (r) body.append(el('div', { class: 'rowbreak' }));
+    for (const name of row) {
+      const list = units(i, name);
+      const total = list.flat().length;
+      body.append(el('section', { class: total ? 'sec' : 'sec empty', data: { section: name } },
+        el('h3', {}, name, total ? el('span', {}, String(total)) : null),
+        el('div', { class: 'row' }, ...sectionNodes(i, name, list))));
+    }
+  });
   if (!Object.values(S.cards).some(c => c.field === i)) body.append(el('p', { class: 'nocards' }, 'No cards yet'));
   const mon = el('input', { type: 'checkbox', 'aria-label': `${f.name} is the monarch` });
   mon.checked = S.monarch === i;
@@ -2738,6 +2744,8 @@ function showCard(id) {
       return el('label', { class: 'check' }, tick, 'Goes back at end of turn');
     })() : null,
     ...c.notes.map(x => el('p', { class: 'where' }, el('b', {}, `✎ ${x.t}`), x.till === undefined ? '' : ` ${until(x.till).replace('Until', 'until')}`)),
+    ...c.eot.map((b, k) => b.till === 'x' ? el('div', { class: 'noterow keptboost' }, el('span', {}, el('b', {}, boostText(b)), el('small', {}, ' until removed')),
+      btn('✕', redo(() => change(() => { S.cards[id].eot.splice(k, 1); }, `${face(c).n}: boost removed (${boostText(b)})`)), { 'aria-label': `Remove boost ${boostText(b)}` })) : null),
     c.commander ? el('p', { class: 'where' }, `Commander · ${idle ? 'in command zone' : 'on field'} · tax +${c.tax}`) : null,
     c.commander ? btn(idle ? 'To field' : 'To command zone', redo(() => toggleCommander(id)), idle ? { class: 'add' } : {}) : null,
     c.commander && idle && uses('stack') ? btn('To the stack', () => { closeOverlay(); castCommander(id); }, { class: 'stackbtn' }) : null,
