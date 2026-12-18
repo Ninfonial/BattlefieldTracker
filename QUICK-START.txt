@@ -27,7 +27,7 @@ counter and graveyard. Life, mana, library and more are optional: see
 -------------------
  - Players menu (top bar): choose 4 to 8 players.
  - Tap a player's name to rename the field.
- - Seating > Table: match the screen to your real seats.
+ - Seating: match the screen to your real seats.
  - A- / A+: make cards smaller or larger so everyone can read them.
 
 
@@ -100,7 +100,8 @@ counter and graveyard. Life, mana, library and more are optional: see
  - UP / COM / END chips beside the turn counter show reminders for this
    turn. Tap them, or ignore them and end the turn.
  - "Features" in the top bar switches on life, commander damage, player
-   counters, mana, phases, library and hand, and the stack.
+   counters, mana, phases, library and hand, and the stack. Commander
+   damage and player counters open from the small tab under the life total.
  - Point at a card with a mouse (or hold a stylus just above it) to see it
    large on the other side of the screen.
  - Undo goes back 10 steps.

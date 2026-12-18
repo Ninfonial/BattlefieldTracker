@@ -48,7 +48,7 @@ To refresh later, open **Card data → Update from Scryfall**. Do this once when
 ### Set up
 - Choose **Players** (4 to 8) in the top bar.
 - Tap a player's name to rename the field.
-- **Seating → Table** matches the screen to your real table: pick seats on the left and right ends and how many sit along the top.
+- **Seating** matches the screen to your real table: pick seats on the left and right ends and how many sit along the top. Seats are numbered clockwise from the top left.
 - **A− / A+** make cards smaller or larger so everyone can read them across the table.
 
 ### Add things
@@ -146,9 +146,9 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 
 | Feature | What it adds |
 |---|---|
-| **Life totals** | Starts at 40. − / + on each field, or tap the number for larger amounts. |
-| **Commander damage** | Listed by player (a player with two commanders gets a row for each), red at 21. It also lowers life while Life totals is on. |
-| **Player counters** | Poison (red at 10), energy, experience, rad and tickets. |
+| **Life totals** | Starts at 40. − / + on each field; tap the number to change it by more or set it. |
+| **Commander damage** | In the tray under the life total (the small tab ⌄), grouped by the player it came from, one row per commander, red at 21. It also lowers life while Life totals is on. |
+| **Player counters** | Poison (red at 10), energy, experience, rad and tickets, in the same tray. Counters that are not zero show as chips beside the life total. |
 | **Mana tracker** | Each color has a line down the middle: click or tap the right half to add one, the left half to take one away. Empties when the turn ends. Not part of Undo. |
 | **Full phase tracker** | Untap, Upkeep, Draw, Main 1, Combat, Main 2, End, with a *Next* button. |
 | **Library and hand** | Paste a deck list (Moxfield and Archidekt exports work), then draw, search, shuffle, look at the top or bottom, and mulligan. Pick the mulligan rule when you reset the game or before an opening hand: *first free, then one fewer card each*; *unlimited free*; or *unlimited free, draw 10, return 3* (the 3 are shuffled in). |
@@ -163,7 +163,7 @@ Always there:
 - **Untap** on every field. Cards noted *Doesn't untap*, and cards whose text says so, stay tapped. A stun counter comes off instead.
 - **Card text** and **Rulings** on the enlarged card. Rulings need internet the first time; after that they are kept on the device.
 - **More → Choose printing…** picks another picture from Scryfall for every copy of that card. Needs internet.
-- **Lines** (**W**) go from every selected card, or the one under the mouse, to the card you click next. Click a player's field to point at that player. Click a line to remove it; *Clear lines* removes them all. They go when the turn ends.
+- **Lines** (**W**) go from every selected card, or the one under the mouse, to the card you click next. Click a player's field to point at that player. Lines are curved, so two cards pointing at each other get two separate arcs. Click a line to remove it; *Clear lines* removes them all. They go when the turn ends.
 
 ---
 

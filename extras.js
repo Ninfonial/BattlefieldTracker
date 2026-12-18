@@ -132,25 +132,90 @@ function manaPip(f, i, k) {
   }, { class: `pip pip${k}`, title: 'Left half: take one away. Right half: add one.', 'aria-label': `${f.name}: ${k} mana, ${f.mana[k] || 0} now. Left half takes one away, right half adds one.` });
   return b;
 }
+/* v24: commander damage and player counters live in a tray that drops down under the life total (the tab under it),
+   or under the chips when Life totals is off. Tapping the life number opens a small box with By and Set to. */
+const hasTray = () => uses('cmdr') || uses('pcount');
+let trayOpen = null;   // the field whose tray is open; one at a time, not saved
 function playerBar(i) {
   const f = S.fields[i], row = [];
   const worst = uses('cmdr') ? worstCommander(f) : null;
   const lost = uses('life') && f.life <= 0 || uses('pcount') && f.pc.poison >= 10 || !!worst && worst.n >= LETHAL;
-  if (uses('life')) row.push(el('div', { class: 'lifebox' },
+  const open = trayOpen === i;
+  const tab = (...kids) => el('button', { type: 'button', class: 'traytab' + (open ? ' open' : ''), 'data-tray': i, onclick: () => toggleTray(i),
+    'aria-expanded': String(open), 'aria-label': `${f.name}: ${open ? 'close' : 'open'} commander damage and counters` }, ...kids);
+  if (uses('life')) row.push(el('div', { class: 'lifecol' }, el('div', { class: 'lifebox' },
     btn('−', () => bumpLife(i, -1), { 'aria-label': `${f.name}: life minus one` }),
-    btn(`♥ ${f.life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${f.name}: ${f.life} life. Tap for more` }),
-    btn('+', () => bumpLife(i, 1), { 'aria-label': `${f.name}: life plus one` })));
-  if (uses('cmdr') || uses('pcount')) {
+    btn(`♥ ${f.life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${f.name}: ${f.life} life. Tap to change by more or set it` }),
+    btn('+', () => bumpLife(i, 1), { 'aria-label': `${f.name}: life plus one` })),
+    hasTray() ? tab(el('span', { class: 'caret' }, open ? '⌃' : '⌄')) : null));
+  if (hasTray()) {
     const chips = [worst ? el('span', { class: 'pchip' + (worst.n >= LETHAL ? ' bad' : '') }, `⚔ ${worst.n}`) : null,
       ...(uses('pcount') ? COUNTERS.filter(([k]) => f.pc[k]).map(([k, icon, label]) => el('span', { class: 'pchip' + (k === 'poison' && f.pc[k] >= 10 ? ' bad' : ''), title: label }, `${icon} ${f.pc[k]}`)) : [])].filter(Boolean);
-    row.push(el('button', { type: 'button', class: 'pmore', onclick: () => playerDialog(i), 'aria-label': `${f.name}: counters and commander damage` },
-      ...(chips.length ? chips : [uses('pcount') ? uses('cmdr') ? 'Counters, cmdr dmg' : 'Player counters' : 'Commander damage'])));
+    // With life on, the tab under it opens the tray and the chips only show what is not zero.
+    if (chips.length || !uses('life')) {
+      const b = tab(...(chips.length ? chips : [uses('pcount') ? uses('cmdr') ? 'Counters, cmdr dmg' : 'Player counters' : 'Commander damage']));
+      b.className = 'pmore' + (open ? ' open' : '');
+      row.push(b);
+    }
   }
   const mana = uses('mana') ? el('div', { class: 'manabar' },
     ...MANA.map(k => manaPip(f, i, k)),
     btn('✕', () => { f.mana = {}; persist(); render(); }, { 'aria-label': `${f.name}: empty mana` })) : null;
   return row.length || mana ? el('div', { class: 'pbar' + (lost ? ' lost' : '') }, row.length ? el('div', { class: 'prow' }, ...row) : null, mana) : null;
 }
+function toggleTray(i) { trayOpen = trayOpen === i ? null : i; render(); }
+function closeTray() { if (trayOpen === null) return; trayOpen = null; render(); }
+/* Rows: commander damage grouped by the player it came from (others only, unless you somehow took some from your own), then counters. */
+function trayRows(i) {
+  const f = S.fields[i], out = [];
+  const row = (label, value, down, up, bad, cls = '') => el('div', { class: 'trayrow ' + cls },
+    el('span', { class: 'trayname', title: label }, label), el('output', { class: bad ? 'bad' : '' }, String(value)),
+    btn('−', down, { 'aria-label': `${label} minus one` }), btn('+', up, { 'aria-label': `${label} plus one` }));
+  if (uses('cmdr')) {
+    const list = commanderKeys(), known = new Set(list.map(x => x.key));
+    for (const [key, x] of Object.entries(f.cd)) if (x.n && !known.has(key)) list.push({ key, owner: x.owner, name: x.name });
+    for (let j = 0; j < S.players; j++) {
+      const mine = list.filter(x => x.owner === j && (j !== i || f.cd[x.key]?.n));
+      if (!mine.length) continue;
+      out.push(el('h5', {}, dot(j), S.fields[j].name));
+      for (const who of mine) {
+        const n = f.cd[who.key]?.n || 0;
+        out.push(row(who.key.endsWith('|?') ? S.fields[j].name : who.name, n, () => bumpCommander(i, who, -1), () => bumpCommander(i, who, 1), n >= LETHAL));
+      }
+    }
+    if (uses('pcount')) out.push(el('hr'));
+  }
+  if (uses('pcount')) for (const [k, icon, label] of COUNTERS)
+    out.push(row(`${icon} ${label}`, f.pc[k] || 0, () => bumpPlayer(i, k, -1), () => bumpPlayer(i, k, 1), k === 'poison' && f.pc[k] >= 10, 'pcrow'));
+  return out;
+}
+/* Drawn after every render, over the board, under the tab that opened it. */
+function drawTray() {
+  let tray = $('#tray');
+  if (!tray) {
+    tray = el('div', { id: 'tray', role: 'region', hidden: '' });
+    document.body.append(tray);
+    // A tap anywhere else closes it: on the board, the header or a window.
+    document.addEventListener('pointerdown', e => { if (trayOpen !== null && !e.target.closest('#tray, [data-tray]')) closeTray(); }, true);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && trayOpen !== null && $('#overlay').hidden) closeTray(); });
+  }
+  if (trayOpen !== null && (trayOpen >= S.players || !hasTray())) trayOpen = null;
+  const anchor = trayOpen === null ? null : document.querySelector(`#board .field[data-field="${trayOpen}"] [data-tray]`);
+  if (!anchor) { tray.hidden = true; tray.replaceChildren(); return; }
+  const y = tray.scrollTop;
+  tray.setAttribute('aria-label', `${S.fields[trayOpen].name}: commander damage and counters`);
+  tray.replaceChildren(...trayRows(trayOpen));
+  tray.hidden = false;
+  const r = anchor.getBoundingClientRect(), w = Math.min(280, innerWidth - 12);
+  const box = anchor.closest('.field').getBoundingClientRect();
+  tray.style.width = w + 'px';
+  tray.style.left = Math.max(6, Math.min(r.left, innerWidth - w - 6)) + 'px';
+  tray.style.top = (r.bottom + 4) + 'px';
+  // Runs past the field only when the field is too short to hold a useful amount.
+  tray.style.maxHeight = Math.max(Math.min(box.bottom, innerHeight) - r.bottom - 10, Math.min(260, innerHeight - r.bottom - 10)) + 'px';
+  tray.scrollTop = y;
+}
+
 /* The row moves up into the header, between Exile and End turn, on every field where all of it fits there. Measured, because
    the width needed depends on the features that are on, the name and the counters. */
 function fitHeaders() {
@@ -176,20 +241,6 @@ function playerDialog(i) {
       el('div', { class: 'amount' }, el('span', {}, 'By'), btn('−', again(() => bumpLife(i, -n())), { 'aria-label': 'Lose that much life' }), by, btn('+', again(() => bumpLife(i, n())), { 'aria-label': 'Gain that much life' })),
       el('div', { class: 'amount' }, el('span', {}, 'Set to'), set, btn('Set', apply, { class: 'setlife' })));
   }
-  if (uses('cmdr')) {
-    const list = commanderKeys(), known = new Set(list.map(x => x.key));
-    // Damage from a commander that is no longer listed still counts.
-    for (const [key, x] of Object.entries(f.cd)) if (x.n && !known.has(key)) list.push({ key, owner: x.owner, name: x.name });
-    // Rows go by player. Only when a player has two commanders does the row say which one.
-    const label = who => `${S.fields[who.owner].name}${list.filter(x => x.owner === who.owner).length > 1 ? ` (${who.key.endsWith('|?') ? 'not named' : who.name})` : ''}`;
-    parts.push(el('h4', {}, 'Commander damage taken'), ...list.map(who => {
-      const n = f.cd[who.key]?.n || 0, row = step(label(who), n, () => bumpCommander(i, who, -1), () => bumpCommander(i, who, 1), n >= LETHAL ? 'zero' : '');
-      row.firstChild.prepend(dot(who.owner));
-      return row;
-    }));
-  }
-  if (uses('pcount')) parts.push(el('h4', {}, 'Player counters'),
-    ...COUNTERS.map(([k, icon, label]) => step(`${icon} ${label}`, f.pc[k] || 0, () => bumpPlayer(i, k, -1), () => bumpPlayer(i, k, 1), k === 'poison' && f.pc[k] >= 10 ? 'zero' : '')));
   openId = null;
   overlay('center', el('div', { class: 'dialog player', role: 'dialog', 'aria-label': f.name }, el('h2', {}, dot(i), f.name), ...parts, btn('Done', closeOverlay, { class: 'add' })));
   $('#overlay .dialog.player').scrollTop = y;
@@ -848,17 +899,27 @@ function drawArrows() {
   clear.textContent = `Clear lines (${S.arrows.length})`;
   const make = (tag, props, ...kids) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) n.setAttribute(k, v); n.append(...kids); return n; };
   const out = [];
+  const pairs = new Map();   // lines between the same two things in the same direction bow further out, one after another
   for (const arrow of drag ? [] : S.arrows) {
     const { a, b } = arrow, p = arrowSpot(a), q = arrowSpot(b);
     if (!p || !q) continue;
+    const key = `${a}>${b}`, nth = pairs.get(key) || 0;
+    pairs.set(key, nth + 1);
+    // v24: every line is a curve bent to its own left, so A→B and B→A bow apart instead of lying on top of each other.
+    // The bend depends only on the two ends and the line's place in S.arrows, so every device draws the same curve.
     const len = Math.hypot(q.x - p.x, q.y - p.y) || 1, ux = (q.x - p.x) / len, uy = (q.y - p.y) / len;
-    const sx = p.x + ux * Math.min(p.r, len * .2), sy = p.y + uy * Math.min(p.r, len * .2), ex = q.x - ux * Math.min(q.r, len * .2), ey = q.y - uy * Math.min(q.r, len * .2);
-    const colour = COLORS[S.cards[a] ? sideOf(S.cards[a]) : stackItem(a).by][1], bx = ex - ux * 16, by = ey - uy * 16;
-    const line = { x1: sx, y1: sy, x2: bx, y2: by, 'stroke-linecap': 'round' }, head = `${ex},${ey} ${bx - uy * 10},${by + ux * 10} ${bx + uy * 10},${by - ux * 10}`;
+    const bend = Math.min(len * .22, 90) * (1 + nth * .6);
+    const cx = (p.x + q.x) / 2 + uy * bend, cy = (p.y + q.y) / 2 - ux * bend;
+    const unit = (x, y) => { const l = Math.hypot(x, y) || 1; return [x / l, y / l]; };
+    const [sx0, sy0] = unit(cx - p.x, cy - p.y), [ex0, ey0] = unit(q.x - cx, q.y - cy);
+    const sx = p.x + sx0 * Math.min(p.r, len * .2), sy = p.y + sy0 * Math.min(p.r, len * .2), ex = q.x - ex0 * Math.min(q.r, len * .2), ey = q.y - ey0 * Math.min(q.r, len * .2);
+    const colour = COLORS[S.cards[a] ? sideOf(S.cards[a]) : stackItem(a).by][1], bx = ex - ex0 * 16, by = ey - ey0 * 16;
+    const curve = to => ({ d: `M${sx},${sy} Q${cx},${cy} ${to}`, fill: 'none', 'stroke-linecap': 'round' });
+    const line = curve(`${bx},${by}`), head = `${ex},${ey} ${bx - ey0 * 10},${by + ex0 * 10} ${bx + ey0 * 10},${by - ex0 * 10}`;
     // The last one is not seen: it makes the line easy to hit.
-    const g = make('g', { class: 'arrow' }, make('title', {}), make('line', { ...line, stroke: '#000', 'stroke-width': 9 }), make('polygon', { points: head, fill: colour, stroke: '#000', 'stroke-width': 4, 'stroke-linejoin': 'round' }),
-      make('line', { ...line, class: 'ink', stroke: colour, 'stroke-width': 5 }), make('polygon', { points: head, class: 'tip', fill: colour }),
-      make('line', { ...line, x2: ex, y2: ey, class: 'hit', stroke: 'transparent', 'stroke-width': 18 }));
+    const g = make('g', { class: 'arrow' }, make('title', {}), make('path', { ...line, stroke: '#000', 'stroke-width': 9 }), make('polygon', { points: head, fill: colour, stroke: '#000', 'stroke-width': 4, 'stroke-linejoin': 'round' }),
+      make('path', { ...line, class: 'ink', stroke: colour, 'stroke-width': 5 }), make('polygon', { points: head, class: 'tip', fill: colour }),
+      make('path', { ...curve(`${ex},${ey}`), class: 'hit', stroke: 'transparent', 'stroke-width': 18 }));
     g.firstChild.textContent = `${arrowName(a)} → ${arrowName(b)}. Click to remove`;
     g.addEventListener('click', () => removeArrow(arrow));
     out.push(g);
@@ -1044,13 +1105,13 @@ function topDialog(i) {
 }
 
 /* ---------- start ---------- */
-function renderExtras() { drawSteps(); drawStack(); drawArrows(); paintDue(); }
+function renderExtras() { drawSteps(); drawStack(); drawArrows(); paintDue(); drawTray(); }
 function initExtras() {
   PICKED = readStore(PICKED_STORE, {});
   $('#features').addEventListener('click', featuresDialog);
   $('#cleararrows').addEventListener('click', clearArrows);
   document.addEventListener('scroll', moveArrows, true);
-  window.addEventListener('resize', () => { fitHeaders(); placeStack(); moveArrows(); });
+  window.addEventListener('resize', () => { fitHeaders(); placeStack(); moveArrows(); drawTray(); });
   document.addEventListener('scryfall-slow', () => toast('Scryfall asked the app to slow down. Lookups go on in 30 seconds.', 4000));
   $('#stackbtn').addEventListener('click', () => stackOpen ? closeStack() : openStack());
   $('#stackpop').addEventListener('pointerdown', moveStack);

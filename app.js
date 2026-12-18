@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 23;
+const VERSION = 24;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -44,7 +44,7 @@ const fresh = () => ({
   turn: 1, active: 0, first: 0,   // round number, whose turn it is, who went first
   dir: 1, had: [], seq: 0,        // turn order (1 clockwise, -1 reversed), who had a turn this round, turns ended so far
   done: {},                       // reminder chips already looked at, per turn (seq); not part of Undo
-  layout: { mode: 'rows', left: false, right: false, top: null },
+  layout: { mode: 'table', left: false, right: false, top: null },
   fields: Array.from({ length: 8 }, (_, i) => ({ name: `Player ${i + 1}` })),
   cards: {} // id -> {id, field, section, host, order, o, n, faces, face, tapped, counters, dp, dt, token}
 });
@@ -720,7 +720,8 @@ function normalize() {
   dropFx();
   S.version = 2;
   S.piles ??= emptyPiles();
-  S.layout ??= { mode: 'rows', left: false, right: false, top: null };
+  S.layout ??= { mode: 'table', left: false, right: false, top: null };
+  S.layout.mode = 'table'; // v24: Rows seating is gone; games saved with it open in Table seating
   S.monarch ??= null;
   S.turn ??= 1; S.active ??= 0; S.first ??= 0;
   if (S.active >= S.players) S.active = 0;
@@ -1904,28 +1905,21 @@ function seatingDialog() {
   const ends = (L.left ? 1 : 0) + (L.right ? 1 : 0);
   const rest = S.players - ends;
   const top = L.top == null ? Math.ceil(rest / 2) : Math.min(Math.max(L.top, 0), rest);
-  const table = L.mode === 'table';
-  const pick = (label, value) => btn(label, () => set({ mode: value }), { class: 'toggle', 'aria-pressed': String(L.mode === value) });
   const end = (label, key) => btn(label, () => set({ [key]: !L[key], top: null }), { class: 'toggle', 'aria-pressed': String(!!L[key]) });
-  let preview = null;
-  if (table) {
-    const map = seatMap();
-    preview = el('div', { class: 'seatprev', style: `grid-template-columns:${map.cols};grid-template-rows:repeat(${map.rows}, 44px)` },
-      ...map.seats.map((s, i) => el('div', { style: `grid-column:${s.col};grid-row:${s.row}` }, dot(i), String(i + 1))));
-  }
+  const map = seatMap();
+  const preview = el('div', { class: 'seatprev', style: `grid-template-columns:${map.cols};grid-template-rows:repeat(${map.rows}, 44px)` },
+    ...map.seats.map((s, i) => el('div', { style: `grid-column:${s.col};grid-row:${s.row}` }, dot(i), String(i + 1))));
   openId = null;
   overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': 'Seating' },
     el('h2', {}, 'Seating'),
-    el('div', { class: 'seatmode' }, pick('Rows', 'rows'), pick('Table', 'table')),
-    table ? el('div', { class: 'seatmode' }, end('Seat at left end', 'left'), end('Seat at right end', 'right')) : null,
-    table ? el('div', { class: 'stepper' }, el('span', {}, 'Top side'),
+    el('div', { class: 'seatmode' }, end('Seat at left end', 'left'), end('Seat at right end', 'right')),
+    el('div', { class: 'stepper' }, el('span', {}, 'Top side'),
       btn('−', () => set({ top: Math.max(0, top - 1) }), { 'aria-label': 'One fewer on the top side', disabled: top <= 0 ? '' : false }),
       el('output', {}, String(top)),
-      btn('+', () => set({ top: Math.min(rest, top + 1) }), { 'aria-label': 'One more on the top side', disabled: top >= rest ? '' : false })) : null,
-    table ? el('p', { class: 'status' }, `Bottom side: ${rest - top}`) : null,
+      btn('+', () => set({ top: Math.min(rest, top + 1) }), { 'aria-label': 'One more on the top side', disabled: top >= rest ? '' : false })),
+    el('p', { class: 'status' }, `Bottom side: ${rest - top}`),
     preview,
-    el('small', { class: 'hint' }, table ? 'Seats are numbered clockwise from the top left. On a phone the fields still stack in one column.'
-      : 'Fields in rows, left to right. Choose Table to place them where players sit.'),
+    el('small', { class: 'hint' }, 'Seats are numbered clockwise from the top left. On a phone the fields still stack in one column.'),
     btn('Done', closeOverlay, { class: 'add' })));
 }
 
@@ -2117,7 +2111,7 @@ function render() {
   document.documentElement.style.setProperty('--basecw', SIZES[S.size] + 'px');
   if (focus !== null && focus >= S.players) focus = null;
   const list = focus === null ? [...Array(S.players).keys()] : [focus];
-  const table = focus === null && S.layout.mode === 'table';
+  const table = focus === null;
   const seats = table ? seatMap() : null;
   board.className = focus === null ? `p${S.players}${table ? ' table' : ''}` : 'focused';
   if (seats) {
