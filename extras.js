@@ -56,7 +56,7 @@ function keepExtras(next) {
   if (S.phase.seq === (next.seq ?? 0)) next.phase = S.phase;
   next.fields.forEach((f, i) => { f.mana = S.fields[i].mana; });
 }
-function endTurnExtras() { S.fields.forEach(f => { f.mana = {}; }); S.arrows = []; S.phase = { seq: S.seq, i: 0, v: 2 }; }
+function endTurnExtras() { S.fields.forEach(f => { f.mana = {}; }); S.arrows = []; S.phase = { seq: S.seq, i: 0, v: 2 }; endTurnCombat(); }
 function describeExtras(prev, ev) {
   const out = [];
   S.fields.forEach((f, i) => {
@@ -284,13 +284,19 @@ const stepItems = i => { const [, key, parts] = STEPS[i]; return key ? phaseItem
 const STEP_NAMES = { sa: 'Attack', d: 'Combat damage' };
 function setStep(i) {
   S.phase = { seq: S.seq, i, v: 2 };
-  persist(); drawSteps(); clearNotices(); paintDue();
+  persist(); drawSteps(); clearNotices(); paintDue(); drawArrows();
   const [, key, parts] = STEPS[i];
+  // v29: going past Damage another way than Next leaves the fight on the board; offer to resolve it.
+  if (i > DAMAGE_STEP && combatPending()) addNotice('Combat damage was not resolved.', { label: 'Resolve', run: () => { resolveCombat(); drawSteps(); } });
   if (!key || phaseDone(key, parts)) return;
   const items = stepItems(i), monarch = monarchDraws(key);
   if (items.length || monarch) addNotice(`${parts ? STEP_NAMES[parts] : PHASES[key][1]}: ${itemNames(items) || 'the monarch draws a card'}`, { label: 'Open', run: () => phaseDialog(key, false, parts) });
 }
-function nextStep() { const i = stepNow(); if (i >= STEPS.length - 1) tryEndTurn(); else setStep(i + 1); }
+function nextStep() {
+  const i = stepNow();
+  if (i === DAMAGE_STEP && combatPending()) { resolveCombat(() => setStep(MAIN2_STEP)); return; }   // v29: Resolve damage
+  if (i >= STEPS.length - 1) tryEndTurn(); else setStep(i + 1);
+}
 function drawSteps() {
   const bar = $('#steps');
   bar.hidden = !uses('phases');
@@ -306,7 +312,7 @@ function drawSteps() {
     el('div', { class: 'substeps' }, ...COMBAT_STEPS.map(sub)));
   const plain = i => step(i);
   bar.replaceChildren(dot(S.active), ...[0, 1, 2, 3].map(plain), combat, ...[7, 8].map(plain),
-    btn(now === STEPS.length - 1 ? 'End turn' : 'Next', nextStep, { class: 'add', id: 'nextstep' }));
+    btn(now === STEPS.length - 1 ? 'End turn' : now === DAMAGE_STEP && combatPending() ? 'Resolve damage' : 'Next', nextStep, { class: 'add', id: 'nextstep' }));
 }
 
 /* ---------- library and hand ----------
@@ -1003,6 +1009,7 @@ function finishArrow(b) {
   const from = arrowing.filter(a => a !== b);
   if (!from.length) return toast('Pick a different card.');
   arrowing = null;
+  if (combatLine(from, b)) return;   // v29: in the Attack and Block steps a line from a creature declares it
   addArrows(from, b);
 }
 function removeArrow(x) { S.arrows = S.arrows.filter(y => y !== x); persist(); drawArrows(); }
@@ -1032,9 +1039,11 @@ function drawArrows() {
   clear.hidden = !S.arrows.length;
   clear.textContent = `Clear lines (${S.arrows.length})`;
   const make = (tag, props, ...kids) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) n.setAttribute(k, v); n.append(...kids); return n; };
-  const out = [];
+  const out = [], labels = [];
   const pairs = new Map();   // lines between the same two things in the same direction bow further out, one after another
-  for (const arrow of drag ? [] : S.arrows) {
+  // v29: combat lines come from the cards (attacking, blocking), plain lines from S.arrows.
+  const specs = [...S.arrows.map(x => ({ a: x.a, b: x.b, remove: () => removeArrow(x) })), ...combatLines()];
+  for (const arrow of drag ? [] : specs) {
     const { a, b } = arrow, p = arrowSpot(a), q = arrowSpot(b);
     if (!p || !q) continue;
     const key = `${a}>${b}`, nth = pairs.get(key) || 0;
@@ -1049,21 +1058,43 @@ function drawArrows() {
     // A player's end stops at the edge of the number's text, whichever side the line comes from.
     const qr = q.hw ? Math.min(q.hw / (Math.abs(ex0) || 1e-6), q.hh / (Math.abs(ey0) || 1e-6)) : Math.min(q.r, len * .2);
     const sx = p.x + sx0 * Math.min(p.r, len * .2), sy = p.y + sy0 * Math.min(p.r, len * .2), ex = q.x - ex0 * qr, ey = q.y - ey0 * qr;
-    const colour = COLORS[S.cards[a] ? sideOf(S.cards[a]) : stackItem(a).by][1], bx = ex - ex0 * 16, by = ey - ey0 * 16;
+    const colour = COLORS[arrow.side ?? (S.cards[a] ? sideOf(S.cards[a]) : stackItem(a).by)][1], bx = ex - ex0 * 16, by = ey - ey0 * 16;
     const curve = to => ({ d: `M${sx},${sy} Q${cx},${cy} ${to}`, fill: 'none', 'stroke-linecap': 'round' });
     const line = curve(`${bx},${by}`), head = `${ex},${ey} ${bx - ey0 * 10},${by + ex0 * 10} ${bx + ey0 * 10},${by - ex0 * 10}`;
     // The last one is not seen: it makes the line easy to hit.
     const g = make('g', { class: 'arrow' }, make('title', {}), make('path', { ...line, stroke: '#000', 'stroke-width': 9 }), make('polygon', { points: head, fill: colour, stroke: '#000', 'stroke-width': 4, 'stroke-linejoin': 'round' }),
       make('path', { ...line, class: 'ink', stroke: colour, 'stroke-width': 5 }), make('polygon', { points: head, class: 'tip', fill: colour }),
       make('path', { ...curve(`${ex},${ey}`), class: 'hit', stroke: 'transparent', 'stroke-width': 18 }));
-    g.firstChild.textContent = `${arrowName(a)} → ${arrowName(b)}. Click to remove`;
-    g.addEventListener('click', () => removeArrow(arrow));
+    g.firstChild.textContent = arrow.title || `${arrowName(a)} → ${arrowName(b)}. Click to remove`;
+    if (arrow.kind) g.classList.add(...arrow.kind.split(' '));
+    g.addEventListener('click', arrow.remove);
     out.push(g);
+    // v29: damage on a combat line in the Damage step, at the middle of the curve. Tapped to split an attacker's damage.
+    if (arrow.label != null) {
+      const mx = (sx + 2 * cx + ex) / 4, my = (sy + 2 * cy + ey) / 4, txt = String(arrow.label), w = 14 + txt.length * 9;
+      const tag = make('g', { class: 'dmgtag' + (arrow.split ? ' split' : ''), transform: `translate(${mx},${my})` },
+        make('title', {}, arrow.split ? 'Damage. Tap to split it' : 'Damage'),
+        make('rect', { x: -w / 2, y: -13, width: w, height: 26, rx: 13, fill: '#10131a', stroke: colour, 'stroke-width': 3 }),
+        make('text', { x: 0, y: 6, 'text-anchor': 'middle', fill: '#fff', 'font-size': 17, 'font-weight': 800 }, txt));
+      tag.dataset.from = a; tag.dataset.to = b;
+      if (arrow.split) tag.addEventListener('click', e => { e.stopPropagation(); arrow.split(); });
+      labels.push(tag);
+    }
   }
-  svg.replaceChildren(...out);
+  svg.replaceChildren(...out, ...labels);
+  arrowSig = spotsSig();
+}
+/* v28.1: where every line end is right now. If anything moved without a redraw (the top bar or a header changed height,
+   a picture arrived), the lines are drawn again. */
+let arrowSig = '';
+const spotsSig = () => [...S.arrows, ...combatLines()].map(x => [x.a, x.b].map(id => { const s = arrowSpot(id); return s ? `${Math.round(s.x)},${Math.round(s.y)}` : '-'; }).join('>')).join('|');
+function watchArrows() {
+  const ro = new ResizeObserver(moveArrows);
+  ro.observe($('#board')); ro.observe(document.body);
+  setInterval(() => { if ((S.arrows.length || combatLines().length) && !drag && !arrowFrame && spotsSig() !== arrowSig) drawArrows(); }, 400);
 }
 let arrowFrame = 0;
-const moveArrows = () => { if (S.arrows.length && !arrowFrame) arrowFrame = requestAnimationFrame(() => { arrowFrame = 0; drawArrows(); }); };
+const moveArrows = () => { if ((S.arrows.length || combatLines().length) && !arrowFrame) arrowFrame = requestAnimationFrame(() => { arrowFrame = 0; drawArrows(); }); };
 
 /* ---------- card text and rulings ---------- */
 let textOpen = false, rulingsOf = null;   // remembered, because the window is drawn again when a picture arrives
@@ -1249,6 +1280,7 @@ function initExtras() {
   $('#cleararrows').addEventListener('click', clearArrows);
   document.addEventListener('scroll', moveArrows, true);
   window.addEventListener('resize', () => { fitHeaders(); placeStack(); moveArrows(); drawTray(); });
+  watchArrows();
   document.addEventListener('scryfall-slow', () => toast('Scryfall asked the app to slow down. Lookups go on in 30 seconds.', 4000));
   $('#stackbtn').addEventListener('click', () => stackOpen ? closeStack() : openStack());
   $('#stackpop').addEventListener('pointerdown', moveStack);

@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 28;
+const VERSION = 29;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -255,6 +255,7 @@ function describe(prev, ev) {
     if (c.notes.length > (was.notes?.length || 0)) add(`Note “${c.notes.at(-1).t}” ${at}`, nm(c));
     else if (c.notes.length < (was.notes?.length || 0) && !ev.ending) add(`Note removed ${at}`, nm(c));
     if (!!was.atk !== !!c.atk && !ev.ending) add(`${c.atk ? 'Attacking' : 'Not attacking'} ${at}`, nm(c));
+    if ((was.dmg || 0) !== (c.dmg || 0) && !ev.ending) add(`Damage marked ${c.dmg || 0} ${at}`, nm(c));
     if (!!was.back !== !!c.back && c.field === was.field) add(`${c.back ? 'Goes back at end of turn' : 'Stays'} ${at}`, nm(c));
     if (was.loy !== c.loy && c.loy !== null) add(`${loyKind(c) || 'Loyalty'} now ${c.loy} ${at}`, nm(c));
     if (c.commander && was.onField !== c.onField) add(`${c.onField ? 'Commander to field' : 'Commander to command zone'} ${at}`, nm(c));
@@ -703,7 +704,7 @@ const twins = c => Object.values(S.cards).filter(x => x.id !== c.id && x.field =
 /* ---------- stacks ----------
    Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE. */
 const identity = c => JSON.stringify([c.o, c.face, c.token, c.tcopy, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.tapped, c.phased, c.nonleg, c.fd, c.loy, c.eot, c.holds, c.flag, c.ctype,
-  c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], !!c.atk, !!c.back, c.hid?.o ?? null]);
+  c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], c.atk, !!c.back, c.hid?.o ?? null, c.blk || null, c.dmg || 0, !!c.dtd]);
 const signature = c => JSON.stringify([c.field, c.section, identity(c)]);
 const alike = (a, b) => identity(a) === identity(b);
 const newGroup = () => 'g' + S.nextId++;
@@ -731,6 +732,7 @@ function normalize() {
   S.log ??= []; S.recent ??= []; S.ack ??= {};
   S.dir ??= 1; S.seq ??= 0; S.done ??= {};
   normalizeExtras();
+  normalizeCombat();
   // A game from before turn order could be reversed: the players from the first one up to now have had their turn.
   S.had ??= Array.from({ length: (S.active - S.first + S.players) % S.players }, (_, i) => (S.first + i) % S.players);
   for (const c of Object.values(S.cards)) {
@@ -1439,7 +1441,9 @@ function drawPhases() {
     if (!n) return null;
     return btn(`${PHASES[key][0]} ${n}`, () => phaseDialog(key), { class: 'phasechip' + (phaseDone(key) ? ' done' : ''), data: { phase: key },
       'aria-label': `${PHASES[key][1]}: ${n} reminder${n > 1 ? 's' : ''}${phaseDone(key) ? ', looked at' : ''}`, title: `${PHASES[key][1]} reminders` });
-  }).filter(Boolean));
+  }).filter(Boolean),
+  // v29: damage dealt this turn, for "each player who was dealt damage this turn" cards.
+  S.dealt?.length ? btn(`💥 ${S.dealt.reduce((n, d) => n + d.n, 0)}`, dealtDialog, { class: 'phasechip dealtchip', title: 'Damage this turn', 'aria-label': 'Damage dealt this turn' }) : '');
 }
 function phaseDialog(key, ending = false, only = null) {
   const items = phaseItems(key).filter(x => !only || only.includes(x.part));
@@ -1955,10 +1959,12 @@ function badges(c, big = false) {
   const flags = waiting(c) ? NO_FLAGS : flagsOf(c);
   const holds = c.holds?.length || 0;
   const lost = [...new Set([...lostKw(c), ...[...fx.lk.keys()].filter(k => printedKw(c).includes(k))])];
-  if (!modified(c) && !tax && !c.fd && loy === null && !ptShown(c) && !flags.u && !flags.c && !flags.e && !holds && !c.ctype && !lost.length && !c.orig && !c.notes?.length && !c.atk && !c.back) return null;
+  if (!modified(c) && !tax && !c.fd && loy === null && !ptShown(c) && !flags.u && !flags.c && !flags.e && !holds && !c.ctype && !lost.length && !c.orig && !c.notes?.length && !c.atk && !c.back && !c.blk && !c.dmg) return null;
   const b = el('div', { class: 'badges' });
   if (flags.u || flags.c || flags.e) b.append(el('span', { class: 'chip trig' }, `⏰ ${[flags.u ? 'UP' : null, flags.c ? 'COM' : null, flags.e ? 'END' : null].filter(Boolean).join(' ')}`));
-  if (c.atk) b.append(el('span', { class: 'chip atk' }, '⚔ ATK'));
+  if (c.atk) b.append(el('span', { class: 'chip atk', title: attackTarget(c) ? `Attacking ${targetName(attackTarget(c))}` : 'Attacking' }, '⚔ ATK'));
+  if (c.blk) b.append(el('span', { class: 'chip blk', title: S.cards[c.blk] ? `Blocking ${face(S.cards[c.blk]).n}` : 'Blocking' }, '🛡 BLK'));
+  if (c.dmg) b.append(el('span', { class: 'chip dmgchip' + (c.dtd || toughOf(c) !== null && c.dmg >= toughOf(c) ? ' lethal' : ''), title: `${c.dmg} damage this turn${c.dtd ? ' (deathtouch)' : ''}` }, `💥 ${c.dmg}`));
   if (c.back) b.append(el('span', { class: 'chip back', title: `Goes back to ${S.fields[c.owner].name} at end of turn` }, '↩ end of turn'));
   (c.notes || []).slice(0, 2).forEach(x => b.append(el('span', { class: 'chip note', title: x.t }, `✎ ${x.t}`)));
   if (c.notes?.length > 2) b.append(el('span', { class: 'chip note' }, `+${c.notes.length - 2} notes`));
@@ -2162,6 +2168,8 @@ function render() {
     btn('Cancel', () => { attaching = null; render(); }));
   else if (exiling) bar.replaceChildren(el('span', {}, `Tap the card to exile with ${face(S.cards[exiling]).n}`),
     btn('Cancel', () => { exiling = null; render(); }));
+  // v28.1: the banner and the selection bar above change the board's place, so the lines are drawn again after them.
+  drawArrows();
 }
 
 /* ---------- Android back button: closes the popup, attach mode or full screen field ---------- */
@@ -2768,6 +2776,9 @@ function showCard(id) {
     c.commander && idle && uses('stack') ? btn('To the stack', () => { closeOverlay(); castCommander(id); }, { class: 'stackbtn' }) : null,
     c.commander && commandersOf(c.owner).length < MAX_COMMANDERS ? btn('Add partner', () => openSearch(c.owner, false, true), { class: 'add' }) : null,
     counterRow,
+    solid && isCreature(c) ? el('div', { class: 'noterow dmgrow' }, el('span', {}, el('b', {}, `💥 Damage ${c.dmg || 0}`), el('small', {}, ' this turn')),
+      btn('−', redo(() => change(() => { const x = S.cards[id]; x.dmg = Math.max(0, (x.dmg || 0) - 1); if (!x.dmg) delete x.dtd; }, null, `dmg${id}`)), { 'aria-label': 'Less damage', disabled: c.dmg ? false : '' }),
+      btn('+', redo(() => change(() => { const x = S.cards[id]; x.dmg = (x.dmg || 0) + 1; }, null, `dmg${id}`)), { 'aria-label': 'More damage' })) : null,
     stationRow,
     typeRow,
     boostable([id]).length ? btn('Boost…', () => boostDialog([id], face(c).n), { class: 'boostbtn' }) : null,
@@ -3147,7 +3158,8 @@ function arrivals(prev) {
     const was = prev.cards[c.id];
     const cameIn = !was || was.commander && was.section === 'Commander' && !was.onField;
     if (cameIn) out.push(c.id);
-    if (cameIn || was.field !== c.field) { c.arr = !EV.settled?.has(c.id); c.atk = false; }
+    if (cameIn || was.field !== c.field) { c.arr = !EV.settled?.has(c.id); c.atk = false; c.blk = null; delete c.atap; }
+    if (cameIn) { c.dmg = 0; delete c.dtd; }
     if (c.field === c.owner) c.back = false;
   }
   return out;

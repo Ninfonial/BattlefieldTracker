@@ -176,6 +176,12 @@ Always there:
 - **UP / COM / END** chips appear only when a card has something for that player's upkeep, combat or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once.
 - With the phase tracker on, **Attack** shows start of combat and attack reminders (with Apply and Pick attackers), **Damage** shows combat damage reminders, and **Block** shows none. **COM** still lists all of them.
 - Cards with a reminder get a **yellow halo** when that step is reached. With the phase tracker off, that is: upkeep as the turn starts, combat when you open **COM**, the end step when its reminders are shown.
+- **Combat with lines** (phase tracker on):
+  - **Attack:** draw a line (**W**, or *Draw line…*) from your creature to a player's field or a planeswalker. It attacks and taps (not with vigilance). A tapped or just-arrived creature gives a warning.
+  - **Block:** draw a line from a defending creature to an attacker. The attacker's line now ends at its blocker(s); flying and menace give a warning.
+  - **Damage:** each line shows how much damage it will deal (first strike / double strike, trample, deathtouch count). With several blockers or trample, tap the number to split the damage by hand.
+  - **Resolve damage** (Next in the Damage step): life (with Life totals on), commander damage (with Commander damage on), loyalty, damage marked on creatures (💥), lifelink. One Undo step. Creatures and planeswalkers with lethal damage are listed with **Destroy**; nothing is moved by itself.
+  - Click a combat line to take that attack or block back. Marked damage and the **💥 damage this turn** chip (who dealt how much to whom) clear when the turn ends. Mark damage by hand in the enlarged card.
 - **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
 - **Boosts** and **notes** can last until end of turn, until a player's next turn, or until removed. A boost that lasts until removed is listed on the enlarged card with ✕ to take it off.
 - A card moved to another field can be set to go back **at end of turn**.
