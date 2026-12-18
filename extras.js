@@ -401,6 +401,99 @@ function zoneShell(label, title, i, ...content) {
     el('div', { class: 'pilehead' }, el('h2', {}, dot(i), `${S.fields[i].name} · ${title}`), btn('Close', dismiss)), ...content);
 }
 
+/* ---------- list view (v27) ----------
+   The library, graveyard and exile windows can show one picture at the top and a list of names under it, instead of
+   the grid. One choice for all of them, kept on this device. Pointing at a name (mouse, hovering pen) or tapping it
+   shows that card at the top; tapping the picture opens it; ⋮ (or a right-click) opens the card's menu. */
+const LISTVIEW = 'battlefield-listview-v1';
+const listMode = () => { try { return localStorage.getItem(LISTVIEW) === '1'; } catch { return false; } };
+function setListMode(on) { try { on ? localStorage.setItem(LISTVIEW, '1') : localStorage.removeItem(LISTVIEW); } catch {} }
+/* Puts the List / Cards switch beside Close in a window's head. redraw() draws the window again. */
+function withToggle(node, redraw) {
+  const on = listMode(), head = node.querySelector('.pilehead');
+  head?.insertBefore(btn(on ? '▦ Cards' : '☰ List', () => { setListMode(!on); redraw(); },
+    { class: 'viewtoggle', 'aria-pressed': String(on), title: on ? 'Show the cards as pictures' : 'Show a list of names' }), head.lastElementChild);
+  return node;
+}
+// Filters and the card shown at the top, kept while the same window is redrawn (after a card moved, Back, …).
+let lv = { win: null, key: null, type: '', cmc: '', text: '' };
+const lvReset = () => { lv = { win: null, key: null, type: '', cmc: '', text: '' }; };
+const lvName = x => {
+  const ns = x.faces.map(shownName);
+  if (x.faces.length > 1 && !ns[0].includes('//')) return ns.join(' // ');
+  return x.pn && ns[0] === x.faces[0].n ? x.pn : ns[0];
+};
+const lvCmc = x => CardDB.info(x.o)?.m ?? null;
+/* items: [{ key, o, faces, pn, count, chips, open(), menu(x, y) }]. opts: { text (own name filter, else the window has one),
+   textOf (the window's filter), ticks {has, flip}, win (names the window) }. */
+function listView(items, opts = {}) {
+  if (lv.win !== opts.win) lv = { win: opts.win, key: null, type: '', cmc: '', text: '' };
+  const typesOf = x => pileTypes({ o: x.o, faces: x.faces });
+  const types = CARD_TYPES.filter(t => items.some(x => typesOf(x).includes(t)));
+  const cmcs = [...new Set(items.map(lvCmc).filter(m => m !== null))].sort((a, b) => a - b);
+  if (lv.type && !types.includes(lv.type)) lv.type = '';
+  if (lv.cmc !== '' && !cmcs.includes(Number(lv.cmc))) lv.cmc = '';
+  const wrap = el('div', { class: 'lvwrap' });
+  const pic = el('button', { type: 'button', class: 'lvpic' });
+  const list = el('div', { class: 'lvlist', role: 'list' });
+  const status = el('small', { class: 'lvcount' });
+  let cur = null;
+  const show = x => {
+    cur = x; lv.key = x?.key ?? null;
+    pic.replaceChildren(x ? cardImage({ o: x.o, faces: x.faces, face: 0, pn: x.pn }, true) : el('p', { class: 'nocards' }, 'Empty'));
+    pic.setAttribute('aria-label', x ? `Open ${lvName(x)}` : 'No card');
+    pic.disabled = !x;
+    list.querySelectorAll('.lvrow').forEach(r => r.classList.toggle('current', !!x && r.dataset.key === x.key));
+  };
+  pic.addEventListener('click', () => cur?.open());
+  const fill = () => {
+    const q = (opts.text ? lv.text : '').trim().toLowerCase();
+    const shown = items.filter(x => (!lv.type || typesOf(x).includes(lv.type)) && (lv.cmc === '' || lvCmc(x) === Number(lv.cmc))
+      && (!q || lvName(x).toLowerCase().includes(q) || x.faces.some(f => (f.n + ' ' + (f.t || '')).toLowerCase().includes(q))));
+    list.replaceChildren(...shown.map(x => {
+      const name = lvName(x), tick = opts.ticks ? el('input', { type: 'checkbox', 'aria-label': `Tick ${name}` }) : null;
+      if (tick) { tick.checked = opts.ticks.has(x); tick.addEventListener('change', () => opts.ticks.flip(x)); }
+      const row = el('div', { class: 'lvrow' + (tick?.checked ? ' chosen' : ''), role: 'listitem', data: { key: x.key } },
+        tick ? el('label', { class: 'lvtick' }, tick) : null,
+        el('button', { type: 'button', class: 'lvname', onclick: () => show(x) }, el('span', {}, name),
+          x.count > 1 ? el('b', { class: 'lvtimes' }, `×${x.count}`) : null,
+          x.chips?.length ? el('small', { class: 'lvchips' }, x.chips.join(' · ')) : null),
+        btn('⋮', e => { const r = e.currentTarget.getBoundingClientRect(); x.menu(r.left, r.bottom + 2); }, { class: 'lvmore', 'aria-label': `More: ${name}` }));
+      row.addEventListener('pointerenter', e => { if (hovers(e) && cur !== x) show(x); });
+      row.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); if (lastPointer === 'mouse') x.menu(e.clientX, e.clientY); });
+      return row;
+    }));
+    if (!shown.length) list.append(el('p', { class: 'nocards' }, items.length ? 'No card matches.' : 'Empty'));
+    const total = items.reduce((n, x) => n + x.count, 0), now = shown.reduce((n, x) => n + x.count, 0);
+    status.textContent = now === total ? '' : `${now} of ${total} shown`;
+    show(shown.find(x => x.key === lv.key) || shown[0] || null);
+  };
+  const sel = (label, value, choices, set) => {
+    const s = el('select', { 'aria-label': label }, el('option', { value: '' }, label), ...choices.map(([v, t]) => el('option', { value: String(v) }, t)));
+    s.value = value;
+    s.addEventListener('change', () => { set(s.value); fill(); });
+    return s;
+  };
+  const filters = el('div', { class: 'lvfilters' },
+    sel('Filter by type', lv.type, types.map(t => [t, t]), v => lv.type = v),
+    sel('CMC', lv.cmc, cmcs.map(m => [m, `CMC ${m}`]), v => lv.cmc = v));
+  if (opts.text) {
+    const input = el('input', { type: 'search', placeholder: 'Filter', value: lv.text, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Filter by name' });
+    input.addEventListener('input', () => { lv.text = input.value; fill(); });
+    filters.append(input);
+  }
+  filters.append(status);
+  wrap.append(pic, filters, list);
+  fill();
+  return wrap;
+}
+/* Rows for library cards (deduplicated or one per position). */
+const libItems = (i, list, back) => list.map(x => {
+  const s = stub(x.o, i), at = () => x.at ?? S.zones.lib[i].indexOf(x.o);
+  return { key: x.at !== undefined && x.pos ? `a${x.at}` : x.o, o: x.o, faces: s.faces, pn: s.pn, count: x.n, at: x.at, src: x,
+    open: () => zoneCard(i, 'lib', at(), back), menu: (px, py) => libCardMenu(i, at(), px, py, back) };
+});
+
 /* ---------- hand and mulligans ----------
    One rule for the whole table (S.opts.mull), picked in the Reset window or before an opening hand is drawn. */
 const MULLIGANS = [['cmdr', 'First free, then one fewer card each'], ['free', 'Unlimited free'], ['ten', 'Unlimited free, draw 10, return 3']];
@@ -483,6 +576,7 @@ function handView(i) {
 
 /* ---------- library ---------- */
 function libraryView(i) {
+  lvReset();
   const lib = S.zones.lib[i], n = lib.length;
   const many = n > 1 ? howMany(n, 1) : null, x = () => many ? many.value() : 1;
   const mill = (dest, word) => () => {
@@ -542,12 +636,14 @@ function peekView(i, end, n, picked = new Set()) {
     el('p', { class: 'where' }, `${end === 'top' ? 'First is the top card.' : 'First is the bottom card.'} Tap a card to move it, or tick several.`),
     el('div', { class: 'pileactions' }, btn('Back', () => libraryView(i)), btn('All to bottom, random order', rest('bottom'), { class: 'zonebtn' }), btn('Shuffle library', () => { shuffleLibrary(i); libraryView(i); }, { class: 'zonebtn' })),
     bar,
-    zoneGrid(list, x => zoneCard(i, 'lib', x.at, back), null, { src: 'lib', i },
+    listMode() ? listView(libItems(i, list.map(x => ({ ...x, pos: true })), back), { text: true, win: `peek${i}${end}`, ticks: { has: x => picked.has(x.at), flip: x => ticks.flip(x) } })
+      : zoneGrid(list, x => zoneCard(i, 'lib', x.at, back), null, { src: 'lib', i },
       { ticks, menu: (x, e) => libCardMenu(i, x.at, e.clientX, e.clientY, back) })), () => libraryView(i));
+  withToggle($('#overlay .pileview'), () => peekView(i, end, n, picked));
 }
 let libQuery = '';
 function searchLibrary(i, keep = false) {
-  if (!keep) libQuery = '';
+  if (!keep) { libQuery = ''; lvReset(); }
   const input = el('input', { type: 'search', placeholder: 'Name or type', value: libQuery, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search library' });
   const box = el('div', { class: 'libhits' });
   const fill = () => {
@@ -556,13 +652,16 @@ function searchLibrary(i, keep = false) {
     S.zones.lib[i].forEach((o, at) => { if (seen.has(o)) seen.get(o).n++; else seen.set(o, { o, at, n: 1 }); });
     const list = [...seen.values()].map(x => ({ ...x, s: stub(x.o, i) })).filter(x => !q || x.s.n.toLowerCase().includes(q) || x.s.pn?.toLowerCase().includes(q) || x.s.faces.some(f => f.t.toLowerCase().includes(q)))
       .sort((a, b) => a.s.n.localeCompare(b.s.n));
-    box.replaceChildren(zoneGrid(list, x => zoneCard(i, 'lib', S.zones.lib[i].indexOf(x.o), () => searchLibrary(i, true)), null, { src: 'lib', i },
-      { menu: (x, e) => libCardMenu(i, S.zones.lib[i].indexOf(x.o), e.clientX, e.clientY, () => searchLibrary(i, true)) }));
+    const back = () => searchLibrary(i, true);
+    box.replaceChildren(listMode() ? listView(libItems(i, list.map(({ o, n }) => ({ o, n })), back), { win: `lib${i}` })
+      : zoneGrid(list, x => zoneCard(i, 'lib', S.zones.lib[i].indexOf(x.o), back), null, { src: 'lib', i },
+      { menu: (x, e) => libCardMenu(i, S.zones.lib[i].indexOf(x.o), e.clientX, e.clientY, back) }));
   };
   input.addEventListener('input', fill);
   openId = null;
   overlay('center', zoneShell('Library', `Library (${S.zones.lib[i].length})`, i, input,
     el('div', { class: 'pileactions' }, btn('Shuffle and close', () => { closeOverlay(); shuffleLibrary(i); }, { class: 'add', id: 'shuffleclose' }), btn('Back without shuffling', () => libraryView(i))), box), () => libraryView(i));
+  withToggle($('#overlay .pileview'), () => searchLibrary(i, true));
   fill();
 }
 /* One card from the hand or library, enlarged. back(dest) is called after it moved, back() when it did not. */

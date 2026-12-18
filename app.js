@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 26.1;
+const VERSION = 27;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -2226,7 +2226,7 @@ function overlay(cls, content, back = null) {
   peekSoon();
 }
 let bareId = null;   // the enlarged card whose badges are hidden
-function closeOverlay() { layerBack = null; openId = null; bareId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); peekSoon(); }
+function closeOverlay() { lvReset(); layerBack = null; openId = null; bareId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); peekSoon(); }
 let toastTimer;
 function toast(msg, ms = 2200) {
   const t = $('#toast');
@@ -2292,8 +2292,15 @@ function pileView(zone, owner) {
       }, { class: 'exilebtn' }) : null,
       uses('library') ? btn('Shuffle into library', () => pileToLibrary(zone, owner), { class: 'zonebtn' }) : null,
       btn('Remove all', () => removeAllDialog(zone, owner), { class: 'removeall' })) : null,
-    el('div', { class: 'pilebody' }, ...groups, total ? null : el('p', { class: 'nocards' }, 'Empty'))));
+    listMode() ? listView(pileItems(zone, owner), { text: true, win: `${zone}${owner}` })
+      : el('div', { class: 'pilebody' }, ...groups, total ? null : el('p', { class: 'nocards' }, 'Empty'))));
+  withToggle($('#overlay .pileview'), () => pileView(zone, owner));
 }
+/* Rows for the list view (v27): the grid's order, creatures, then other spells, then lands. */
+const pileItems = (zone, owner) => ['Creature', 'Noncreature', 'Land'].flatMap(g => S.piles[zone][owner].filter(r => pileGroup(r) === g)
+  .sort((a, b) => a.n.localeCompare(b.n) || ctKey(a.ct).localeCompare(ctKey(b.ct))))
+  .map(r => ({ key: recKey(r), o: r.o, faces: r.faces, pn: r.pn, count: r.count, chips: counterChips(r),
+    open: () => pileCard(zone, owner, recKey(r)), menu: (x, y) => pileMenu(zone, owner, recKey(r), x, y) }));
 /* Everything leaves the pile for hand, library or anywhere else that is not tracked here. */
 function removeAllDialog(zone, owner) {
   const total = pileTotal(zone, owner);
@@ -2307,6 +2314,7 @@ function removeAllDialog(zone, owner) {
 }
 /* One card from a pile, enlarged: a second layer over the pile. */
 function pileCard(zone, owner, key) {
+  pileFromList = false;
   const rec = findRec(zone, owner, key);
   if (!rec) return pileView(zone, owner);
   const other = zone === 'grave' ? 'exile' : 'grave';
@@ -2351,7 +2359,9 @@ function howMany(max, start = 1) {
   q.node.append(btn('All', e => { e.stopPropagation(); input.value = max; }));
   return { node: q.node, value: () => Math.min(max, Math.max(1, Math.floor(Number(input.value)) || 1)), input };
 }
+let pileFromList = false;   // a move chosen in the list view's menu goes back to the pile window, not the card
 function afterMove(zone, owner, key) {
+  if (pileFromList) { pileFromList = false; return pileView(zone, owner); }
   if (findRec(zone, owner, key)) pileCard(zone, owner, key);
   else pileView(zone, owner);
 }

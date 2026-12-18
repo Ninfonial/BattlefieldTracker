@@ -84,6 +84,7 @@ Along the bottom of every field, from left to right: the hand, the library, the 
 - **Click the library** to draw a card. **Hold** it for half a second to open it.
 - **Click** any other pile or a hand card to open it. **Right-click** a hand card, or the library, for a menu: draw X, look at or move the top X, random card, play with the top card revealed, and more.
 - In the **Top X** and **Bottom X** windows, **tick** several cards and move them together: to hand, to the field, graveyard, exile, library top or bottom (in their order, or random). **Right-click** a card there, or in the library window, for the same choices as its enlarged card.
+- **☰ List** in the head of the library window (V), the Top X / Bottom X windows, the graveyard and exile switches to a list: one card picture at the top, *Filter by type*, *CMC* and a name filter, then one row per card. Point at a name (mouse or hovering pen) or tap it to show that card at the top; tap the picture to open it; **⋮** (or a right-click) gives the card's choices. **▦ Cards** switches back. The choice is remembered on this device for all of these windows.
 - The lower part of the library card that shows means the *bottom*.
 - **Your seat** (under Features) decides whose hand is face up. Pick *Everyone* to see them all.
 - While the library is off, a **Remove** slot appears in the strip during a drag.

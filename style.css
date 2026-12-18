@@ -625,3 +625,28 @@ body.targeting #arrows .hit { pointer-events:none; } body.targeting .field { cur
 .matched .noterow { margin:4px 0; } .matched .noterow span { overflow-wrap:anywhere; }
 /* v26: a card shown by its printed name names the real card under it */
 h2 .realname { display:block; font-size:13px; font-weight:600; color:var(--dim); margin-top:2px; }
+/* v27: list view in the library, graveyard and exile windows: one picture at the top, names below */
+.pilehead .viewtoggle { margin-left:auto; flex:none; }
+.pileview > .lvwrap, .libhits > .lvwrap { flex:0 1 auto; min-height:0; }
+.lvwrap { display:flex; flex-direction:column; gap:8px; min-height:0; }
+.lvpic { flex:none; align-self:center; width:min(300px, 70%, calc(34dvh / 1.396)); aspect-ratio:5 / 6.98; padding:0; border:0; background:none; min-height:0; }
+.lvpic .fallback { font-size:16px; padding:10px; } .lvpic .nocards { margin:auto; }
+.lvfilters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex:none; }
+.lvfilters select, .lvfilters input { flex:1 1 140px; min-width:0; min-height:44px; }
+.lvcount { flex:1 0 100%; color:var(--dim); } .lvcount:empty { display:none; }
+.lvlist { flex:0 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; border-top:1px solid var(--line); }
+.lvrow { display:flex; align-items:center; border-bottom:1px solid var(--line); min-height:46px; }
+.lvrow:nth-child(even) { background:#ffffff07; }
+.lvrow.current { background:#e0b54a22; box-shadow:inset 3px 0 0 var(--accent); }
+.lvrow.chosen .lvname span { color:var(--accent); }
+.lvname { flex:1; min-width:0; display:flex; align-items:center; gap:8px; flex-wrap:wrap; text-align:left; background:none; border:0; border-radius:0; min-height:46px; padding:6px 12px; font-size:16px; }
+.lvname span { overflow-wrap:anywhere; } .lvtimes { color:var(--accent); } .lvchips { color:var(--dim); font-size:12px; }
+.lvmore { flex:none; width:46px; min-height:46px; background:none; border:0; font-size:20px; line-height:1; color:var(--dim); }
+.lvmore:hover, .lvname:hover { color:var(--ink); }
+.lvtick { flex:none; width:44px; min-height:46px; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+.lvtick input { width:24px; height:24px; min-height:0; margin:0; accent-color:var(--accent); }
+/* Short wide screens: the picture beside the list */
+@media (max-height:620px) and (min-width:620px) {
+  .lvwrap { display:grid; grid-template-columns:auto minmax(0, 1fr); grid-template-rows:auto minmax(0, 1fr); }
+  .lvpic { grid-row:1 / 3; align-self:start; width:min(240px, calc((100dvh - 190px) / 1.396)); }
+}

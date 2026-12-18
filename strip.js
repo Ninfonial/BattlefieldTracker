@@ -310,6 +310,19 @@ function libCardMenu(i, at, x, y, back) {
     btn('To hand', go('hand'), { class: 'zonebtn' }), btn('To graveyard', go('grave'), { class: 'danger' }), btn('Exile', go('exile'), { class: 'exilebtn' }),
     btn('Library top', go('top'), { class: 'zonebtn' }), btn('Library bottom', go('bottom'), { class: 'zonebtn' }));
 }
+/* The list view's ⋮ on a graveyard or exile card (v27): the choices of its enlarged card. After a move the pile window
+   comes back (pileFromList). */
+function pileMenu(zone, owner, key, x, y) {
+  const rec = findRec(zone, owner, key);
+  if (!rec) return;
+  const other = zone === 'grave' ? 'exile' : 'grave', unknown = rec.o === UNKNOWN.o;
+  const go = fn => inMenu(() => { pileFromList = true; fn(); });
+  menuAt(x, y, rec.pn || rec.n, btn('Open', inMenu(() => pileCard(zone, owner, key))),
+    unknown ? btn('Identify…', go(() => identifyPile(zone, owner, key)), { class: 'add' }) : btn('Return to field…', go(() => returnDialog(zone, owner, key)), { class: 'add' }),
+    btn(`Move to ${ZONES[other].toLowerCase()}`, go(() => movePile(zone, owner, key, other)), { class: other === 'exile' ? 'exilebtn' : 'danger' }),
+    ...(uses('library') && !unknown ? [['hand', 'To hand'], ['top', 'Library top'], ['bottom', 'Library bottom']].map(([dest, label]) =>
+      btn(label, go(() => pileToZone(zone, owner, key, dest)), { class: 'zonebtn' })) : []));
+}
 /* True when the right-click was on the strip. */
 function stripMenu(e) {
   const node = e.target.closest('#board .strip');
