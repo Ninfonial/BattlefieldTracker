@@ -15,10 +15,11 @@ const CardDB = (() => {
   // 14 keeps the rules text itself.
   // 15 reads Scryfall's Default Cards file (every printing): one record per card on its best plain paper printing, plus the
   // names printed on other printings (flavor names such as "Shadowbringers" for Dovin's Veto) and every printing of each token.
-  const SCHEMA = 15;
+  // 16 keeps each printed name's own picture, so a card imported by that name shows as it is printed.
+  const SCHEMA = 16;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
-  let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id], [token printing id, oracle id]
+  let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
 
   /* ---------- storage ---------- */
   function idb() {
@@ -672,6 +673,11 @@ const CardDB = (() => {
     return !token && (c.set_type === 'memorabilia' || c.set_type === 'alchemy' || (c.digital && c.name.startsWith('A-')));
   }
   const oracleOf = c => c.oracle_id || c.card_faces?.[0]?.oracle_id || c.id;
+  /* The faces of a printing with its printed names (pn) beside the real ones: what a card imported by that name shows. */
+  const printedFaces = c => faces(c).map((f, i) => {
+    const cf = c.card_faces?.[i], pn = cf?.flavor_name || cf?.printed_name || (faces(c).length === 1 || !c.card_faces ? c.flavor_name || c.printed_name : null);
+    return pn && pn !== f.n ? { ...f, pn } : f;
+  });
   const tokenLinks = c => (c.all_parts || []).filter(p => p.id !== c.id && (p.component === 'token' || /^(Token|Emblem)\b/.test(p.type_line || ''))).map(p => [p.id, p.name]);
   /* Which printing of a card the app shows: a normal paper one first, plain art, high resolution, the newest. Bigger is better. */
   const rank = c => [c.layout === 'reversible_card' ? 0 : 1, c.digital ? 0 : 1, c.oversized ? 0 : 1, isSpecial(c) ? 0 : 1,
@@ -737,7 +743,7 @@ const CardDB = (() => {
       if (skipped(c)) return;
       const o = oracleOf(c), have = seen.get(o);
       for (const x of [c, ...(c.card_faces || [])]) for (const nm of [x.flavor_name, x.printed_name])
-        if (nm && nm !== x.name && !names.has(nm)) names.set(nm, o);
+        if (nm && nm !== x.name && !names.has(nm)) names.set(nm, [o, printedFaces(c)]);
       if (TOKEN_LAYOUTS.includes(c.layout)) tid.set(c.id, o);
       if (!have) {
         const s = slim(c);
@@ -787,7 +793,7 @@ const CardDB = (() => {
     if (!out.length) throw new Error('No cards were found in that file.');
     // Token printings other than the one kept, so a card's token links find them without asking Scryfall.
     const kept = new Set(out.map(x => x.id));
-    out.alias = { names: [...names], tid: [...tid].filter(([id]) => !kept.has(id)) };
+    out.alias = { names: [...names].map(([n, [o, f]]) => [n, o, f]), tid: [...tid].filter(([id]) => !kept.has(id)) };
     return out;
   }
 
@@ -1140,13 +1146,21 @@ const CardDB = (() => {
   function aliasIndex() {
     if (aliasIdx) return aliasIdx;
     const map = new Map();
-    for (const [n, o] of aliases.names) {
+    for (const [n, o, f] of aliases.names) {
       const key = norm(n), card = byOracle.get(o);
-      if (card && key && !map.has(key)) map.set(key, { card, key, squash: key.replace(/ /g, ''), words: key.split(' '), via: n });
+      if (card && key && !map.has(key)) map.set(key, { card, key, squash: key.replace(/ /g, ''), words: key.split(' '), via: n, f });
     }
     return (aliasIdx = map);
   }
   const printedAs = key => aliasIndex().get(key)?.card || null;
+  /* A name printed on another printing (not a card's own name): { o, pn, f } with that printing's faces, or null. */
+  function printedOf(name) {
+    const key = norm(name);
+    if (!nameMap) byName('');
+    if (!key || nameMap.has(key)) return null;
+    const a = aliasIndex().get(key);
+    return a?.f ? { o: a.card.o, pn: a.via, f: a.f } : null;
+  }
   /* Names matched by hand in a deck list, kept on this device: { key: { n: name as written, o, t } }. */
   const HAND = 'battlefield-aliases-v1';
   function handNames() { try { const v = JSON.parse(localStorage.getItem(HAND)); return v && typeof v === 'object' ? v : {}; } catch { return {}; } }
@@ -1234,7 +1248,7 @@ const CardDB = (() => {
   const info = oracle => infoBy.get(oracle);
   const rulesFor = (oracle, faceIndex = 0) => schema < MIN_RULES ? [] : (ruleBy.get(oracle) || []).filter(r => r.fi === faceIndex);
 
-  return { load, download, importFile, search, viaName: card => via.get(card) || null, matchName, forgetName, matchedNames,
+  return { load, download, importFile, search, viaName: card => via.get(card) || null, matchName, forgetName, matchedNames, printedOf,
     get printedNames() { return aliases.names.length; }, creatureTypes, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics, byName, textOf, rulings, printings,
     traffic: readTraffic, clearTraffic: () => { try { localStorage.removeItem(TRAFFIC); } catch {} },
     get hasText() { return cards.length > 0 && schema >= 14; },

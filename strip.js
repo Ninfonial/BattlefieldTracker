@@ -56,8 +56,8 @@ function handFan(i) {
   const hand = S.zones.hand[i], n = hand.length, open = seesHand(i), turn = Math.min(4, 36 / Math.max(n, 1));
   return el('div', { class: 'fan' + (open ? ' open' : ''), data: { drop: 'hand', n } }, ...(n ? hand.map((o, at) => {
     const off = at - (n - 1) / 2;
-    const node = el('div', { class: 'hcard', data: { src: 'hand', i, at } }, el('div', { class: 'hface' }, open ? cardImage(stub(o)) : cardBack(), open ? costPips(o) : null));
-    if (open) node.setAttribute('aria-label', stub(o).n);
+    const node = el('div', { class: 'hcard', data: { src: 'hand', i, at } }, el('div', { class: 'hface' }, open ? cardImage(stub(o, i)) : cardBack(), open ? costPips(o) : null));
+    if (open) node.setAttribute('aria-label', shownName(stub(o, i).faces[0]));
     node.style.setProperty('--r', `${(off * turn).toFixed(2)}deg`);
     node.style.setProperty('--y', `${(Math.abs(off * turn) * .22).toFixed(2)}px`);
     return node;
@@ -82,7 +82,7 @@ function stripNode(i) {
   if (top && !asked.has(top)) { asked.add(top); setTimeout(() => plainArt([top]), 0); }
   const pile = (zone, label) => {
     const rec = pileTop(zone, i), key = rec && recKey(rec);
-    return zpile(i, zone, label, pileTotal(zone, i), rec ? cardImage({ o: rec.o, faces: rec.faces, face: 0 }) : null,
+    return zpile(i, zone, label, pileTotal(zone, i), rec ? cardImage({ o: rec.o, faces: rec.faces, face: 0, pn: rec.pn }) : null,
       { ...openOn(() => pileView(zone, i)), title: ZONES[zone], 'aria-label': `${ZONES[zone]}: ${pileTotal(zone, i)}`, data: rec ? { src: zone, i, key } : {} });
   };
   return el('footer', { class: 'strip' },
@@ -91,7 +91,7 @@ function stripNode(i) {
         on ? btn(S.mull[i] !== null && hand.length ? `Keep ${hand.length}?` : `Hand ${hand.length}`, () => handView(i), { class: 'zonebtn handbtn' + (S.mull[i] !== null && hand.length ? ' ask' : '') }) : null,
         btn(el('span', {}, 'Untap', el('span', { class: 'long' }, ' all')), () => untapField(i), { class: 'untapbtn', title: 'Untap all', 'aria-label': `Untap all on ${S.fields[i].name}'s field` })),
       on ? handFan(i) : el('div', { class: 'zremove', data: { drop: 'remove' } }, 'Remove')),
-    on ? zpile(i, 'lib', 'Library', lib.length, lib.length ? top ? cardImage(stub(top)) : cardBack() : null,
+    on ? zpile(i, 'lib', 'Library', lib.length, lib.length ? top ? cardImage(stub(top, i)) : cardBack() : null,
       { ...openOn(() => tapLibrary(i)), title: 'Click to draw, hold to open, right-click for more', 'aria-label': `Library: ${lib.length}`, data: lib.length ? { src: 'lib', i, at: 0 } : { i } }) : null,
     pile('grave', 'Grave'), pile('exile', 'Exile'), commandZone(i));
 }
@@ -135,7 +135,7 @@ function srcOf(target, x) {
   return s;
 }
 const srcThere = s => s.key !== undefined ? !!findRec(s.zone, s.i, s.key) : S.zones[s.zone][s.i][s.at] === s.o;
-const srcStub = s => s.key !== undefined ? { o: s.o, n: findRec(s.zone, s.i, s.key).n, faces: findRec(s.zone, s.i, s.key).faces, face: 0 } : stub(s.o);
+const srcStub = s => s.key !== undefined ? { o: s.o, n: findRec(s.zone, s.i, s.key).n, faces: findRec(s.zone, s.i, s.key).faces, face: 0, pn: findRec(s.zone, s.i, s.key).pn } : stub(s.o, s.i);
 /* Moves it. dest: 'field', 'stack', 'grave', 'exile', 'hand', 'top', 'bottom', or null to take it out of a pile altogether. */
 function srcMove(s, dest, opts = {}) {
   if (!srcThere(s) || dest === s.zone || dest === 'top' && s.zone === 'lib' && s.at === 0) return null;
@@ -150,7 +150,7 @@ function srcMove(s, dest, opts = {}) {
       if (label) EV.quiet = true;
       takeFromPile(s.zone, s.i, s.key, 1);
       if (dest === 'field') {
-        const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false }, opts.field ?? s.i);
+        const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false, pn: rec.pn }, opts.field ?? s.i);
         c.owner = s.i; c.group = newGroup(); made = c.id;
         normalize();
         if (opts.host) hostInner(c, opts.host);
@@ -279,15 +279,15 @@ function topButtons(i, amount, bottom = false) {
     change(() => { EV.quiet = true; put(S.zones.lib[i].splice(0, k)); }, `${S.fields[i].name}: top ${k} to ${word}`);
     toast(`Top ${k} to ${word}`);
   };
-  return [btn('To graveyard', move('graveyard', l => l.forEach(o => addToPile('grave', i, stub(o)))), { class: 'danger' }),
-    btn('To exile', move('exile', l => l.forEach(o => addToPile('exile', i, stub(o)))), { class: 'exilebtn' }),
+  return [btn('To graveyard', move('graveyard', l => l.forEach(o => addToPile('grave', i, stub(o, i)))), { class: 'danger' }),
+    btn('To exile', move('exile', l => l.forEach(o => addToPile('exile', i, stub(o, i)))), { class: 'exilebtn' }),
     btn('To hand', move('hand', l => { S.zones.hand[i].push(...l); plainArt(l); }), { class: 'zonebtn' }),
     bottom ? btn('To library bottom', move('library bottom', l => S.zones.lib[i].push(...l)), { class: 'zonebtn' }) : null,
     bottom ? btn('To library bottom, random order', move('library bottom', l => S.zones.lib[i].push(...shuffled(l))), { class: 'zonebtn' }) : null].filter(Boolean);
 }
 function handMenu(s, x, y) {
   const go = (dest, opts) => inMenu(() => srcMove(s, dest, opts));
-  menuAt(x, y, stub(s.o).n, btn('Open', inMenu(() => zoneCard(s.i, 'hand', s.at, closeOverlay))),
+  menuAt(x, y, shownName(stub(s.o, s.i).faces[0]), btn('Open', inMenu(() => zoneCard(s.i, 'hand', s.at, closeOverlay))),
     btn('To field', go('field'), { class: 'add' }), btn('To field, tapped', go('field', { tapped: true })),
     uses('stack') ? btn('To the stack', go('stack'), { class: 'stackbtn' }) : null,
     btn('Discard', go('grave'), { class: 'danger' }), btn('Exile', go('exile'), { class: 'exilebtn' }),
@@ -297,7 +297,7 @@ function handMenu(s, x, y) {
 function libCardMenu(i, at, x, y, back) {
   const o = S.zones.lib[i][at];
   if (o === undefined) return;
-  const s = stub(o);
+  const s = stub(o, i);
   const go = (dest, opts) => inMenu(() => {
     const made = zoneMove(i, 'lib', at, dest, opts);
     if (made && chooserRule(S.cards[made])) askType([made], { then: () => back(dest) });

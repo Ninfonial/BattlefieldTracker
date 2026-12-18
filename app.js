@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 25;
+const VERSION = 26;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -293,7 +293,9 @@ function describe(prev, ev) {
 const ART_STORE = 'battlefield-art-v1';
 let ART = {};   // oracle id → faces of the normal printing. Once found it is not asked for again.
 try { ART = JSON.parse(localStorage.getItem(ART_STORE)) || {}; } catch {}
-const face = c => { const list = (!c.fd && artOf(c.o)) || c.faces; return list[c.face] || list[0]; };
+// v26: a copy imported or added by a printed name (c.pn, e.g. "Shadowbringers") keeps that printing's picture.
+const face = c => { const list = (!c.fd && !c.pn && artOf(c.o)) || c.faces; return list[c.face] || list[0]; };
+const shownName = f => f.pn || f.n;   // the name printed on the card
 // A face-down permanent is a 2/2 creature with no name, colour, subtypes or abilities.
 const FACE_DOWN = { n: 'Face-down card', t: 'Creature', img: '', big: '', p: '2', h: '2', mc: '' };
 // What a pile holds when a face-down card went there without being identified.
@@ -533,7 +535,7 @@ function buried() {
   const out = [];
   for (let i = 0; i < S.players; i++) for (const r of S.piles?.grave?.[i] || []) {
     if (!CardDB.rulesFor(r.o, 0).some(x => x.gy)) continue;
-    out.push({ id: null, o: r.o, faces: r.faces, face: 0, field: i, owner: i, host: null, custom: {}, ts: 0, buried: true });
+    out.push({ id: null, o: r.o, faces: r.faces, face: 0, field: i, owner: i, host: null, custom: {}, ts: 0, buried: true, ...(r.pn ? { pn: r.pn } : {}) });
   }
   return out;
 }
@@ -796,7 +798,7 @@ function newCard(data, field) {
   const c = { id, field, owner: field, custom: {}, tcopy: false, commander: false, onField: false, tax: 0, host: null, order: S.nextId, o: data.o, n: data.n, faces: structuredClone(data.faces),
     face: 0, tapped: false, counters: 0, generic: 0, dp: 0, dt: 0, base: null, token: !!data.token, group: null,
     phased: false, nonleg: false, fd: false, loy: null, eot: [], holds: [], flag: null, ctype: null, snapped: false,
-    arr: true, haste: false, ts: S.nextId, setpt: null, notes: [], atk: false, back: false, hid: null };
+    arr: true, haste: false, ts: S.nextId, setpt: null, notes: [], atk: false, back: false, hid: null, ...(data.pn ? { pn: data.pn } : {}) };
   c.section = naturalSection(c);
   S.cards[id] = c;
   return c;
@@ -813,21 +815,23 @@ async function findPlainArt(entry) {
 async function addFromSearch(entry, field, amount = 1, asCommander = false) {
   let made;
   const madeIds = [];
+  // Found by a name printed on another printing ("Shadowbringers"): these copies show that printing.
+  const printed = !entry.k && CardDB.viaName(entry) ? CardDB.printedOf(CardDB.viaName(entry)) : null;
   change(() => {
     if (entry.k && !/^Emblem\b/.test(entry.f[0].t)) {
       const keep = { o: entry.o, n: entry.n, f: entry.f, k: 1, c: entry.c, x: entry.x, s: entry.s };
       S.recent = [structuredClone(keep), ...S.recent.filter(t => t.o !== entry.o)].slice(0, MAX_RECENT);
     }
     for (let i = 0; i < amount; i++) {
-      const c = newCard({ o: entry.o, n: entry.n, faces: entry.f, token: entry.k }, field);
+      const c = newCard({ o: entry.o, n: entry.n, faces: printed?.f || entry.f, token: entry.k, pn: printed?.pn }, field);
       if (asCommander) { c.commander = true; c.section = 'Commander'; }
       c.group = newGroup(); normalize(); joinPile(c);
       made = c.id; madeIds.push(c.id);
     }
   });
-  toast(`${amount > 1 ? `${amount} × ` : ''}${entry.n} added to ${S.fields[field].name}`);
+  toast(`${amount > 1 ? `${amount} × ` : ''}${printed?.pn || entry.n} added to ${S.fields[field].name}`);
   if (!entry.k && !asCommander && madeIds.length && chooserRule(S.cards[madeIds[0]])) askType(madeIds);
-  if (!await findPlainArt(entry)) return;
+  if (printed || !await findPlainArt(entry)) return;
   if (drag) return; // the end of the drag redraws
   render();
   if (openId === made) showCard(made);
@@ -965,7 +969,7 @@ function addToPile(zone, owner, card, amount = 1) {
   if (card.fd) card = UNKNOWN; // a face-down card nobody has identified
   let found = pile.find(r => recKey(r) === `${card.o}|[]`);
   if (found) found.count += amount;
-  else pile.push(found = { o: card.o, n: card.n, faces: structuredClone(card.faces), count: amount });
+  else pile.push(found = { o: card.o, n: card.n, faces: structuredClone(card.faces), count: amount, ...(card.pn ? { pn: card.pn } : {}) });
   found.z = S.pz = (S.pz || 0) + 1;   // the newest lies on top
 }
 function takeFromPile(zone, owner, key, amount) {
@@ -1053,7 +1057,7 @@ function returnHeld(list) {
     const recs = S.piles.exile[h.owner].filter(r => r.o === h.o);
     const rec = recs.find(r => !r.ct) || recs[0];
     if (!rec) continue; // it was moved out of exile by hand
-    const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false }, h.owner);
+    const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false, pn: rec.pn }, h.owner);
     takeFromPile('exile', h.owner, recKey(rec), 1);
     c.group = newGroup(); joinPile(c);
     note(`Returned from exile (${S.fields[h.owner].name})`, face(c).n);
@@ -1927,10 +1931,10 @@ function seatingDialog() {
 function cardImage(c, big) {
   if (c.fd) return el('div', { class: 'art fdart', role: 'img', 'aria-label': 'Face-down card' }, el('b', {}, '?'), el('small', {}, 'face down'));
   const f = face(c);
-  const box = el('div', { class: 'art' }, el('div', { class: 'fallback' }, el('b', {}, f.n), el('small', {}, f.t)));
+  const box = el('div', { class: 'art' }, el('div', { class: 'fallback' }, el('b', {}, shownName(f)), el('small', {}, f.t)));
   const src = big ? f.big : f.img;
   box.peek = f;   // what the large preview shows (preview.js)
-  if (src) box.append(el('img', { src, alt: f.n, draggable: 'false', onerror: e => e.target.remove() }));
+  if (src) box.append(el('img', { src, alt: shownName(f), draggable: 'false', onerror: e => e.target.remove() }));
   return box;
 }
 function badges(c, big = false) {
@@ -2269,7 +2273,7 @@ function pileView(zone, owner) {
         const chips = counterChips(r);
         return el('button', { type: 'button', class: 'pilecard', data: { src: zone, i: owner, key: recKey(r) }, 'aria-label': `${r.n}, ${r.count}${chips.length ? `, ${chips.join(', ')}` : ''}`,
           onclick: () => pileCard(zone, owner, recKey(r)) },
-          cardImage({ o: r.o, faces: r.faces, face: 0 }), r.count > 1 ? el('span', { class: 'times' }, `×${r.count}`) : null,
+          cardImage({ o: r.o, faces: r.faces, face: 0, pn: r.pn }), r.count > 1 ? el('span', { class: 'times' }, `×${r.count}`) : null,
           chips.length ? el('span', { class: 'pilechips' }, ...chips.map(t => el('b', {}, t))) : null);
       })));
   });
@@ -2306,7 +2310,7 @@ function pileCard(zone, owner, key) {
   const rec = findRec(zone, owner, key);
   if (!rec) return pileView(zone, owner);
   const other = zone === 'grave' ? 'exile' : 'grave';
-  const pseudo = { o: rec.o, faces: rec.faces, face: 0 };
+  const pseudo = { o: rec.o, faces: rec.faces, face: 0, pn: rec.pn };
   const chips = counterChips(rec);
   const unknown = rec.o === UNKNOWN.o;
   openId = null;
@@ -2365,7 +2369,7 @@ function returnDialog(zone, owner, key) {
       const ids = [];
       change(() => {
         for (let k = 0; k < amount; k++) {
-          const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false }, i);
+          const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false, pn: rec.pn }, i);
           c.owner = owner; c.group = newGroup(); ids.push(c.id);
           if (i === owner) { normalize(); joinPile(c); }
         }
@@ -2423,7 +2427,7 @@ function pileCounters(zone, owner, key, n = 1) {
       takeFromPile(zone, owner, key, amount);
       const dest = findRec(zone, owner, newKey);
       if (dest) dest.count += amount;
-      else S.piles[zone][owner].push({ o: r.o, n: r.n, faces: r.faces, count: amount, z: r.z, ...(Object.keys(ct).length ? { ct } : {}) });
+      else S.piles[zone][owner].push({ o: r.o, n: r.n, faces: r.faces, count: amount, z: r.z, ...(Object.keys(ct).length ? { ct } : {}), ...(r.pn ? { pn: r.pn } : {}) });
       next = newKey;
     });
     pileCounters(zone, owner, next, amount);
@@ -2469,7 +2473,7 @@ function pileCopyDialog(zone, owner, key) {
     const amount = qty.value(), power = p.value.trim(), tough = h.value.trim();
     change(() => {
       for (let k = 0; k < amount; k++) {
-        const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: asToken }, target);
+        const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: asToken, pn: rec.pn }, target);
         c.tcopy = asToken;
         if (power !== '' || tough !== '') c.base = { p: power === '' ? null : power, h: tough === '' ? null : tough };
         c.group = newGroup(); normalize(); joinPile(c);
@@ -2716,7 +2720,7 @@ function showCard(id) {
     el('summary', {}, 'More'), el('div', { class: 'moregrid' }, ...moreKids)) : null;
   more?.addEventListener('toggle', () => { moreFor = more.open ? id : (moreFor === id ? null : moreFor); });
   const panel = el('div', { class: 'panel' },
-    el('h2', {}, face(c).n),
+    el('h2', {}, shownName(face(c)), face(c).pn ? el('small', { class: 'realname' }, face(c).n) : null),
     el('p', { class: 'where' }, `${S.fields[c.field].name}${host ? ` · attached to ${face(host).n}` : ''}`),
     (ptShown(c) || hasPT(c) || isCreature(c)) && !stationOff(c) ? el('p', { class: 'now' }, `Now ${currentPT(c)}`,
       btn('Why?', () => whyDialog(id), { class: 'whybtn', 'aria-label': 'Why this number?' }),
@@ -2967,7 +2971,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 14 ? 'Update from Scryfall so deck lists and search know the names printed on special printings, such as “Shadowbringers” for Dovin’s Veto (new in version 25).'
+      ? CardDB.schemaNow >= 15 ? 'Update from Scryfall so cards imported by a printed name, such as “Shadowbringers”, show as that printing on the field (new in version 26).'
+      : CardDB.schemaNow >= 14 ? 'Update from Scryfall so deck lists and search know the names printed on special printings, such as “Shadowbringers” for Dovin’s Veto, and show those cards as printed (new in versions 25 and 26).'
       : CardDB.schemaNow >= 13 ? 'Update from Scryfall to see each card’s rules text on the enlarged card, and so Untap all can skip cards that say they don’t untap (new in version 19).'
       : 'Update from Scryfall to read card text, graveyard bonuses (Anger), conditions, “for each” counting, power filters, lost and given abilities, attack and combat damage reminders, and whose upkeep it is.'
       : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station, counting bonuses and chosen-type cards, and emblem lists.') : null,

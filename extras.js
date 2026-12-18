@@ -293,7 +293,12 @@ function drawSteps() {
 /* ---------- library and hand ----------
    Both hold oracle ids only, because every Undo step is a copy of the whole board. */
 const HIDDEN_DEST = { hand: 'hand', top: 'library top', bottom: 'library bottom' };
-const stub = o => { const e = CardDB.info(o); return { o, n: e?.n || 'Unknown card', faces: e?.f || UNKNOWN.faces, face: 0 }; };
+/* What a card in a hand, library or pile is. With its owner (i): a card that player imported by a printed name (v26,
+   S.fields[i].pa = { oracle id: printed name }) shows as that printing. */
+const stub = (o, i = null) => {
+  const e = CardDB.info(o), pn = i !== null ? S.fields[i]?.pa?.[o] : null, pr = pn ? CardDB.printedOf(pn) : null;
+  return pr?.o === o ? { o, n: e?.n || 'Unknown card', faces: pr.f, face: 0, pn } : { o, n: e?.n || 'Unknown card', faces: e?.f || UNKNOWN.faces, face: 0 };
+};
 function putZone(dest, i, o) {
   if (dest === 'hand') S.zones.hand[i].push(o);
   else if (dest === 'top') S.zones.lib[i].unshift(o);
@@ -325,7 +330,7 @@ function shuffleLibrary(i) {
 function zoneMove(i, zone, at, dest, { field = i, tapped = false, host = null } = {}) {
   const o = S.zones[zone][i][at];
   if (o === undefined) return;
-  const s = stub(o), from = zone === 'hand' ? 'hand' : 'library', who = S.fields[i].name;
+  const s = stub(o, i), from = zone === 'hand' ? 'hand' : 'library', who = S.fields[i].name;
   if (['field', 'stack'].includes(dest) && !CardDB.info(o)) return toast('This card is not in the saved card list.');
   let made = null;
   const label = dest === 'field' ? null : dest === 'stack' ? `${who} puts ${s.n} on the stack from ${from}`
@@ -334,7 +339,7 @@ function zoneMove(i, zone, at, dest, { field = i, tapped = false, host = null } 
     EV.quiet = true;
     S.zones[zone][i].splice(at, 1);
     if (dest === 'field') {
-      const c = newCard({ o, n: s.n, faces: s.faces, token: false }, field);
+      const c = newCard({ o, n: s.n, faces: s.faces, token: false, pn: s.pn }, field);
       c.owner = i; c.tapped = tapped; c.group = newGroup();
       (EV.from = new Map()).set(c.id, `From ${from}`);
       normalize();
@@ -354,7 +359,7 @@ function libMany(i, ats, dest, random = false) {
   const lib = S.zones.lib[i], list = ats.map(at => lib[at]).filter(o => o !== undefined);
   if (!list.length) return [];
   if (dest === 'field' && list.some(o => !CardDB.info(o))) return toast('A ticked card is not in the saved card list.'), [];
-  const who = S.fields[i].name, names = list.map(o => stub(o).n).join(', '), made = [];
+  const who = S.fields[i].name, names = list.map(o => stub(o, i).n).join(', '), made = [];
   const label = dest === 'field' ? null : ['hand', 'top', 'bottom'].includes(dest)
     ? `${who}: ${list.length} card${list.length > 1 ? 's' : ''} from library to ${HIDDEN_DEST[dest] || dest}${random ? ', random order' : ''}`
     : `${who}: ${names} from library to ${dest === 'grave' ? 'graveyard' : dest}`;
@@ -365,12 +370,12 @@ function libMany(i, ats, dest, random = false) {
     if (dest === 'field') {
       EV.from = new Map();
       for (const o of l) {
-        const s = stub(o), c = newCard({ o, n: s.n, faces: s.faces, token: false }, i);
+        const s = stub(o, i), c = newCard({ o, n: s.n, faces: s.faces, token: false, pn: s.pn }, i);
         c.owner = i; c.group = newGroup(); EV.from.set(c.id, 'From library'); made.push(c.id);
       }
       normalize();
       made.forEach(id => joinPile(S.cards[id]));
-    } else if (dest === 'grave' || dest === 'exile') l.forEach(o => addToPile(dest, i, stub(o)));
+    } else if (dest === 'grave' || dest === 'exile') l.forEach(o => addToPile(dest, i, stub(o, i)));
     else if (dest === 'hand') S.zones.hand[i].push(...l);
     else if (dest === 'top') S.zones.lib[i].unshift(...l);
     else S.zones.lib[i].push(...l);
@@ -381,7 +386,7 @@ function libMany(i, ats, dest, random = false) {
 /* A grid of cards; each is { o, at, n } and a tap calls pick.
    extra.menu(x, event): a right-click with the mouse on a card. extra.ticks {has(x), flip(x)}: a tick box on every card (v23). */
 const zoneGrid = (list, pick, chosen = null, src = null, extra = {}) => el('div', { class: 'pilebody' }, list.length ? el('div', { class: 'pilegrid' }, ...list.map(x => {
-  const s = stub(x.o), ticked = !!extra.ticks?.has(x);
+  const s = stub(x.o, src?.i ?? null), ticked = !!extra.ticks?.has(x);
   const card = el('button', { type: 'button', class: 'pilecard' + (chosen?.has(x.at) || ticked ? ' chosen' : ''), data: { at: x.at, ...(src || {}) }, 'aria-label': src?.back ? 'Card in hand' : s.n, onclick: () => pick(x) },
     src?.back ? cardBack() : cardImage(s), x.n > 1 ? el('span', { class: 'times' }, `×${x.n}`) : null);
   if (extra.menu) card.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); if (lastPointer === 'mouse') extra.menu(x, e); });
@@ -469,7 +474,7 @@ function handView(i) {
       !hand.length && lib.length ? btn(`Opening hand (${rule === 'ten' ? 10 : 7})`, () => newHand(i, false), { class: 'add', id: 'openinghand' }) : null,
       lib.length && !(opening && hand.length) ? btn('Draw', () => { drawCards(i, 1); handView(i); }, { class: 'add' }) : null,
       !opening && hand.length ? btn('Discard at random', () => { zoneMove(i, 'hand', rand(S.zones.hand[i].length), 'grave'); handView(i); }) : null,
-      !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o))); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
+      !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o, i))); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
       !opening && hand.length ? btn('Shuffle into library', () => { change(() => { EV.quiet = true; S.zones.lib[i] = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]); S.zones.hand[i] = []; }, `${S.fields[i].name} shuffles their hand into the library`); shimmy(i); handView(i); }) : null,
       shut && hand.length ? btn('Show cards', show, { id: 'showhand' }) : null,
       !hand.length && !lib.length ? btn('Import a deck…', () => importDialog(i), { class: 'add' }) : null),
@@ -482,7 +487,7 @@ function libraryView(i) {
   const many = n > 1 ? howMany(n, 1) : null, x = () => many ? many.value() : 1;
   const mill = (dest, word) => () => {
     const k = x();
-    change(() => { EV.quiet = true; S.zones.lib[i].splice(0, k).forEach(o => addToPile(dest, i, stub(o))); }, `${S.fields[i].name}: top ${k} to ${word}`);
+    change(() => { EV.quiet = true; S.zones.lib[i].splice(0, k).forEach(o => addToPile(dest, i, stub(o, i))); }, `${S.fields[i].name}: top ${k} to ${word}`);
     libraryView(i); toast(`Top ${k} to ${word}`);
   };
   openId = null;
@@ -549,7 +554,7 @@ function searchLibrary(i, keep = false) {
     libQuery = input.value;
     const q = libQuery.trim().toLowerCase(), seen = new Map();
     S.zones.lib[i].forEach((o, at) => { if (seen.has(o)) seen.get(o).n++; else seen.set(o, { o, at, n: 1 }); });
-    const list = [...seen.values()].map(x => ({ ...x, s: stub(x.o) })).filter(x => !q || x.s.n.toLowerCase().includes(q) || x.s.faces.some(f => f.t.toLowerCase().includes(q)))
+    const list = [...seen.values()].map(x => ({ ...x, s: stub(x.o, i) })).filter(x => !q || x.s.n.toLowerCase().includes(q) || x.s.pn?.toLowerCase().includes(q) || x.s.faces.some(f => f.t.toLowerCase().includes(q)))
       .sort((a, b) => a.s.n.localeCompare(b.s.n));
     box.replaceChildren(zoneGrid(list, x => zoneCard(i, 'lib', S.zones.lib[i].indexOf(x.o), () => searchLibrary(i, true)), null, { src: 'lib', i },
       { menu: (x, e) => libCardMenu(i, S.zones.lib[i].indexOf(x.o), e.clientX, e.clientY, () => searchLibrary(i, true)) }));
@@ -564,7 +569,7 @@ function searchLibrary(i, keep = false) {
 function zoneCard(i, zone, at, back) {
   const o = S.zones[zone][i][at];
   if (o === undefined) return back();
-  const s = stub(o), many = S.players > 1;
+  const s = stub(o, i), many = S.players > 1;
   const go = (dest, opts) => () => {
     const made = zoneMove(i, zone, at, dest, opts);
     if (made && chooserRule(S.cards[made])) askType([made], { then: () => back(dest) });
@@ -647,7 +652,9 @@ function parseDeck(text) {
     if (!name) continue;
     const hit = CardDB.byName(name) || (/\//.test(name) ? CardDB.byName(name.split(/\s*\/+\s*/)[0]) : null);
     if (!hit) { missing.push({ name, qty, into }); continue; }
-    (into === 'cmd' ? cmd : cards).push({ o: hit.o, n: hit.n, qty });
+    // v26: a line written with a printed name ("Shadowbringers") keeps it, so those cards show as printed.
+    const printed = CardDB.printedOf(name) || (/\//.test(name) ? CardDB.printedOf(name.split(/\s*\/+\s*/)[0]) : null);
+    (into === 'cmd' ? cmd : cards).push({ o: hit.o, n: hit.n, qty, ...(printed?.o === hit.o ? { pn: printed.pn } : {}) });
   }
   return { cards, cmd, missing };
 }
@@ -697,17 +704,20 @@ function reviewDeck(i, text, deck) {
       for (const o of lead) list.splice(list.indexOf(o), 1);
       if (list.length > MAX_DECK) return toast(`A deck can hold ${MAX_DECK} cards here.`);
       if (!list.length) return toast('No cards to add.');
-      useDeck(i, list, lead, text);
+      useDeck(i, list, lead, text, printedMap([...deck.cards, ...deck.cmd]));
     }, { class: 'add', id: 'usedeck' }));
 }
-function useDeck(i, list, lead, text) {
+/* Deck lines written with a printed name: { oracle id: printed name }. */
+const printedMap = lines => Object.fromEntries(lines.filter(c => c.pn).map(c => [c.o, c.pn]));
+function useDeck(i, list, lead, text, pa = {}) {
   const all = readStore(DECK_STORE, {});
-  all[i] = { list, cmd: lead, text };
+  all[i] = { list, cmd: lead, text, ...(Object.keys(pa).length ? { pa } : {}) };
   writeStore(DECK_STORE, all);
   let left = 0;
   change(() => {
     EV.quiet = true;
     S.zones.lib[i] = shuffled(list); S.zones.hand[i] = []; S.mull[i] = null;
+    if (Object.keys(pa).length) S.fields[i].pa = pa; else delete S.fields[i].pa;
     if (!lead.length) return;
     // The new deck's commanders replace those waiting in the command zone. One that is out on the field stays.
     for (const c of commandersOf(i)) if (waiting(c) && !lead.includes(c.o)) delete S.cards[c.id];
@@ -715,7 +725,7 @@ function useDeck(i, list, lead, text) {
       const have = commandersOf(i);
       if (have.some(c => (c.orig?.o ?? c.hid?.o ?? c.o) === o)) continue;
       if (have.length >= MAX_COMMANDERS) { left++; continue; }
-      const s = stub(o), c = newCard({ o, n: s.n, faces: s.faces, token: false }, i);
+      const s = stub(o, i), c = newCard({ o, n: s.n, faces: s.faces, token: false, pn: s.pn }, i);
       c.commander = true; c.section = 'Commander'; c.group = newGroup();
     }
   }, `${S.fields[i].name} imports a deck of ${list.length + lead.length}`);
@@ -730,7 +740,7 @@ const newStackId = () => 's' + S.nextId++;
 const PERMANENT = ['Creature', 'Artifact', 'Enchantment', 'Planeswalker', 'Land', 'Battle'];
 const stackItem = id => S.stack.find(x => x.id === id);
 const stackName = x => x.kind === 'ability' ? `${x.n} (ability)` : x.kind === 'copy' ? `${x.n} (copy)` : x.n;
-const stackStub = x => ({ ...stub(x.o), n: x.n, face: x.fi || 0, ...(CardDB.info(x.o) || !x.faces ? {} : { faces: x.faces }) });
+const stackStub = x => ({ ...stub(x.o, x.owner ?? null), n: x.n, face: x.fi || 0, ...(CardDB.info(x.o) || !x.faces ? {} : { faces: x.faces }) });
 function addToStack(entry, by) {
   change(() => { S.stack.push({ id: newStackId(), o: entry.o, n: entry.n, by, owner: by, kind: 'spell', fi: 0 }); }, `${S.fields[by].name} casts ${entry.n}`);
   openStack();
@@ -772,7 +782,7 @@ function offStack(id, dest) {
       return;
     }
     if (dest === 'resolve' && permanent) {
-      const c = newCard({ o: x.o, n: s.n, faces: s.faces, token: x.kind === 'copy' }, x.by);
+      const c = newCard({ o: x.o, n: s.n, faces: s.faces, token: x.kind === 'copy', pn: s.pn }, x.by);
       c.owner = x.owner; c.tcopy = x.kind === 'copy'; c.group = newGroup();
       (EV.from = new Map()).set(c.id, 'From the stack');
       normalize();
@@ -879,7 +889,8 @@ function finishArrow(b) {
 }
 function removeArrow(x) { S.arrows = S.arrows.filter(y => y !== x); persist(); drawArrows(); }
 function clearArrows() { S.arrows = []; persist(); render(); }
-const arrowNode = id => playerOf(id) !== null ? document.querySelector(`#board .field[data-field="${playerOf(id)}"] .name`)
+// v26: a line to a player ends at their life total when it shows, otherwise at their name, and points at its middle.
+const arrowNode = id => playerOf(id) !== null ? document.querySelector(`#board .field[data-field="${playerOf(id)}"] .lifenum`) || document.querySelector(`#board .field[data-field="${playerOf(id)}"] .name`)
   : document.querySelector(`#board .card[data-id="${id}"], #stackpop [data-item="${id}"]`)
   || [...document.querySelectorAll('#board .stack.compact')].find(n => n.dataset.ids.split(',').includes(id))?.querySelector('.card') || null;
 /* The part of a card that shows: behind a fan only its name strip. Null when it is scrolled out of sight. */
@@ -887,10 +898,10 @@ function arrowSpot(id) {
   const n = arrowNode(id);
   if (!n) return null;
   const r = n.getBoundingClientRect(), strip = n.matches('.attached, .piled'), player = playerOf(id) !== null;
-  const x = r.left + r.width / 2, y = player ? r.bottom - 4 : strip ? r.top + 8 : r.top + r.height / 2;
+  const x = r.left + r.width / 2, y = strip ? r.top + 8 : r.top + r.height / 2;
   const boxes = n.closest('#stackpop') ? [n.closest('.stackrow')] : [n.closest('.body'), $('#board')].filter(Boolean);
   if (boxes.some(b => { const q = b.getBoundingClientRect(); return x < q.left || x > q.right || y < q.top || y > q.bottom; })) return null;
-  return { x, y, r: player ? 4 : strip ? 8 : Math.min(r.width, r.height) * .3 };
+  return { x, y, r: player ? Math.min(r.height / 2, 18) : strip ? 8 : Math.min(r.width, r.height) * .3 };
 }
 function drawArrows() {
   const svg = $('#arrows'), before = S.arrows.length;
@@ -1044,6 +1055,7 @@ function resetExtras() {
       if (uses('library')) S.opts.mull = mull.value;
       const keep = uses('library') && again.checked;
       S.zones = { lib: perPlayer((_, i) => keep && have.includes(i) ? shuffled(decks[i].list) : []), hand: perPlayer(() => []) };
+      S.fields.forEach((f, i) => { if (keep && have.includes(i) && decks[i].pa) f.pa = decks[i].pa; else delete f.pa; });
       S.mull = perPlayer(() => null); S.stack = []; delete S.opts.topUp; S.arrows = []; S.phase = { seq: 0, i: 0 }; S.started = null;
       for (const f of S.fields) Object.assign(f, { life: START_LIFE, pc: {}, cd: {}, mana: {} });
     }

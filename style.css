@@ -623,3 +623,5 @@ body.targeting #arrows .hit { pointer-events:none; } body.targeting .field { cur
 .missrow { flex-wrap:wrap; } .missrow > span { flex:1 1 140px; } .missrow button { flex:none; }
 .results small.via { color:#9fd0ff; font-style:italic; }
 .matched .noterow { margin:4px 0; } .matched .noterow span { overflow-wrap:anywhere; }
+/* v26: a card shown by its printed name names the real card under it */
+h2 .realname { display:block; font-size:13px; font-weight:600; color:var(--dim); margin-top:2px; }
