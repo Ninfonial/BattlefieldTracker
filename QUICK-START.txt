@@ -47,7 +47,8 @@ counter and graveyard. Life, mana, library and more are optional: see
    Attach to..., Phase, Destroy, Exile, Remove.
  - PRESS, HOLD a moment, then DRAG to move a card to another field,
    section or pile.
- - Drop a card on a creature to attach an aura or equipment.
+ - Drop a card on a creature to attach an aura or equipment. It shows as a
+   thin tab on the card's edge; tap a tab or the clip badge to list them.
  - Identical tokens stack. Drag the handle (x N) to move the whole stack.
 
 

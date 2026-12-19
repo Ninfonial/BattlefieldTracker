@@ -297,22 +297,39 @@ function nextStep() {
   if (i === DAMAGE_STEP && combatPending()) { resolveCombat(() => setStep(MAIN2_STEP)); return; }   // v29: Resolve damage
   if (i >= STEPS.length - 1) tryEndTurn(); else setStep(i + 1);
 }
+/* v31: the tracker sits as a pill in the top bar ("Main 1 ▾" and Next). Tapping the name opens the full bar under the top bar;
+   picking a step or ▴ closes it again. Open or closed is not saved: it starts closed. */
+let stepsOpen = false;
+const nextLabel = now => now === STEPS.length - 1 ? 'End turn' : now === DAMAGE_STEP && combatPending() ? 'Resolve damage' : 'Next';
+function openSteps(on) { stepsOpen = on; drawSteps(); fitHeaders(); drawArrows(); }
 function drawSteps() {
-  const bar = $('#steps');
-  bar.hidden = !uses('phases');
-  if (bar.hidden) return bar.replaceChildren();
+  const bar = $('#steps'), pill = $('#steppill');
+  const on = uses('phases');
+  if (!on) stepsOpen = false;
+  bar.hidden = !on || !stepsOpen;
+  pill.hidden = !on || stepsOpen;
   const now = stepNow();
-  const step = (i, cls = 'step') => btn(STEPS[i][0], () => setStep(i), { class: cls + (i === now ? ' now' : ''), 'aria-pressed': String(i === now) });
+  if (pill.hidden) pill.replaceChildren();
+  else {
+    const name = COMBAT_STEPS.includes(now) ? `Combat · ${STEPS[now][0]}` : STEPS[now][0];
+    pill.replaceChildren(dot(S.active),
+      btn(`${name} ▾`, () => openSteps(true), { class: 'pillname', title: 'Show every step', 'aria-label': `Step: ${name}. Show every step`, 'aria-expanded': 'false' }),
+      btn(`${nextLabel(now)} ▸`, nextStep, { class: 'add pillnext', id: 'pillnext', title: nextLabel(now) }));
+  }
+  if (bar.hidden) return bar.replaceChildren();
+  const pick = i => { setStep(i); openSteps(false); };
+  const step = (i, cls = 'step') => btn(STEPS[i][0], () => pick(i), { class: cls + (i === now ? ' now' : ''), 'aria-pressed': String(i === now) });
   // Combat steps: short labels (Atk, Blk, Dmg) when the bar is narrow.
-  const sub = i => el('button', { type: 'button', onclick: () => setStep(i), class: 'step sub' + (i === now ? ' now' : ''), 'aria-pressed': String(i === now), 'aria-label': STEPS[i][0] },
+  const sub = i => el('button', { type: 'button', onclick: () => pick(i), class: 'step sub' + (i === now ? ' now' : ''), 'aria-pressed': String(i === now), 'aria-label': STEPS[i][0] },
     el('span', { class: 'lf' }, STEPS[i][0]), el('span', { class: 'ls' }, SHORT_STEPS[i]));
   const inCombat = COMBAT_STEPS.includes(now);
   const combat = el('div', { class: 'combatgroup' + (inCombat ? ' now' : ''), role: 'group', 'aria-label': 'Combat' },
-    btn('Combat', () => setStep(COMBAT_STEPS[0]), { class: 'step combathead' + (inCombat ? ' now' : ''), 'aria-label': 'Combat: go to Attack' }),
+    btn('Combat', () => pick(COMBAT_STEPS[0]), { class: 'step combathead' + (inCombat ? ' now' : ''), 'aria-label': 'Combat: go to Attack' }),
     el('div', { class: 'substeps' }, ...COMBAT_STEPS.map(sub)));
   const plain = i => step(i);
   bar.replaceChildren(dot(S.active), ...[0, 1, 2, 3].map(plain), combat, ...[7, 8].map(plain),
-    btn(now === STEPS.length - 1 ? 'End turn' : now === DAMAGE_STEP && combatPending() ? 'Resolve damage' : 'Next', nextStep, { class: 'add', id: 'nextstep' }));
+    btn(nextLabel(now), nextStep, { class: 'add', id: 'nextstep' }),
+    btn('▴', () => openSteps(false), { class: 'stepsclose', id: 'stepsclose', 'aria-label': 'Hide the steps', title: 'Hide the steps' }));
 }
 
 /* ---------- library and hand ----------
@@ -1016,13 +1033,15 @@ function removeArrow(x) { S.arrows = S.arrows.filter(y => y !== x); persist(); d
 function clearArrows() { S.arrows = []; persist(); render(); }
 // v26: a line to a player ends at their life total when it shows, otherwise at their name, and points at its middle.
 const arrowNode = id => playerOf(id) !== null ? document.querySelector(`#board .field[data-field="${playerOf(id)}"] .lifenum`) || document.querySelector(`#board .field[data-field="${playerOf(id)}"] .name`)
-  : document.querySelector(`#board .card[data-id="${id}"], #stackpop [data-item="${id}"]`)
+  : tabHost(document.querySelector(`#board .card[data-id="${id}"], #stackpop [data-item="${id}"]`))
   || [...document.querySelectorAll('#board .stack.compact')].find(n => n.dataset.ids.split(',').includes(id))?.querySelector('.card') || null;
+// v31: an attachment past the fourth tab has no tab; its line goes to the card it is on.
+const tabHost = n => n?.classList.contains('tabmore') ? n.closest('.stack').querySelector('.card.host') : n;
 /* The part of a card that shows: behind a fan only its name strip. Null when it is scrolled out of sight. */
 function arrowSpot(id) {
   const n = arrowNode(id);
   if (!n) return null;
-  const strip = n.matches('.attached, .piled'), player = playerOf(id) !== null;
+  const strip = n.matches('.attached:not(.tab), .piled'), player = playerOf(id) !== null;
   // v26.1: a player is the text itself ("♥ 34" or the name), not the whole button, so the tip lands on the number.
   let r = n.getBoundingClientRect();
   if (player) { const t = document.createRange(); t.selectNodeContents(n); const q = t.getBoundingClientRect(); if (q.width && q.height) r = q; }

@@ -62,6 +62,29 @@ button:disabled { opacity:.35; }
 .pt { font-size:max(13px, calc(var(--cw) * .216)); padding:1px 4px; background:#fff; color:#000; }
 .card.attached.hasmod .badges { justify-content:flex-start; flex-direction:row; flex-wrap:wrap; align-items:flex-start; justify-content:flex-end; }
 .card.attached .badges .chip, .card.attached .badges .pt { font-size:10px; }
+/* v31: tucked attachments. The host keeps its size; one thin tab per attachment peeks out of its right edge (bottom edge when tapped). */
+.stack.tucked { --tabw:max(9px, calc(var(--cw) * .13)); --tabh:max(12px, calc(var(--ch) * .19)); height:var(--ch); width:calc(var(--cw) + var(--tabw) - 2px); }
+.stack.tucked.hosttapped { width:var(--ch); }
+.stack.tucked .card.host { z-index:1; }
+.stack.tucked .card.tab { top:calc(var(--ch) * .06 + var(--i) * (var(--tabh) + 3px)); bottom:auto; left:calc(var(--cw) - 2px); width:var(--tabw); height:var(--tabh);
+  background:var(--tc); border:1px solid #000b; border-left:0; border-radius:0 5px 5px 0; box-sizing:border-box; z-index:0; }
+.stack.tucked .card.tab > * { display:none; }
+.stack.tucked .card.tab.tapped { filter:brightness(.55); }
+.stack.tucked .card.tab.foe { border:2px solid #e0626c; border-left:0; }
+.stack.tucked .card.tab.foe > .dot.owner { display:block; width:6px; height:6px; top:auto; bottom:2px; left:calc(50% - 4px); box-shadow:none; }
+.stack.tucked .card.tab.tabmore { display:none; }
+.stack.tucked.hosttapped .card.host { bottom:var(--tabw); }
+.stack.tucked.hosttapped .card.tab { top:auto; bottom:0; left:calc(var(--ch) * .06 + var(--i) * (var(--tabh) + 3px)); width:var(--tabh); height:var(--tabw); border:1px solid #000b; border-top:0; border-radius:0 0 5px 5px; }
+.stack.tucked.hosttapped .card.tab.foe { border:2px solid #e0626c; border-top:0; }
+.stack.tucked .card.tab.over { outline:2px solid var(--accent); }
+.card .clip { position:absolute; left:2px; bottom:2px; z-index:3; font-size:max(10px, calc(var(--cw) * .14)); font-weight:800; line-height:1.2; padding:0 3px; border-radius:5px; background:#0f1115e6; color:var(--accent); border:1px solid #000; cursor:pointer; }
+.attachrows { display:flex; flex-direction:column; }
+.attachrow { display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--line); }
+.attachrow .swatch { width:8px; height:26px; border-radius:2px; flex:none; border:1px solid #000b; }
+.attachrow.foe .swatch { outline:2px solid #e0626c; }
+.attachrow .dot { margin:0; }
+.attachrow .link { flex:1; text-align:left; min-width:0; overflow-wrap:anywhere; }
+.attachrow small { color:var(--dim); white-space:nowrap; }
 
 #overlay { position:fixed; inset:0; z-index:10; background:#000c; display:flex; padding:12px; }
 #overlay.center, #overlay.preview { align-items:center; justify-content:center; }
@@ -505,6 +528,12 @@ body.dragging #alerts { display:none; }
 @media (max-width:1100px) { #steps .sub .lf { display:none; } #steps .sub .ls { display:inline; } }
 @media (max-width:599px) { #steps { gap:2px; } #steps button { font-size:11px; letter-spacing:-.02em; padding:2px 0; }  #steps .combatgroup { flex-grow:2.1; } #steps #nextstep { flex-grow:.75; } #steps .substeps { gap:1px; } #steps .substeps button { font-size:10px; } #steps .combathead { font-size:10px; } }
 #cleararrows { background:#4a2a2e; }
+/* v31: phase tracker as a pill in the top bar */
+#steppill { display:inline-flex; align-items:center; gap:4px; } #steppill[hidden] { display:none; }
+#steppill .pillname { border-radius:18px; background:var(--accent); color:#171204; font-weight:800; white-space:nowrap; padding:4px 12px; }
+#steppill .pillnext { border-radius:18px; white-space:nowrap; padding:4px 12px; }
+#steps .stepsclose { flex:0 0 auto; min-width:40px; }
+@media (max-width:599px) { #steps { padding:4px 2px; } #steps .stepsclose { min-width:22px; padding:0; } #steps > .dot { display:none; } #steps #nextstep { flex-grow:.6; } }
 .cardtext p { margin:0; font-size:14px; overflow-wrap:anywhere; -webkit-user-select:text; user-select:text; } .rulings { display:flex; flex-direction:column; gap:8px; } .rulings p { font-size:13px; } .rulings small { color:var(--dim); }
 .pilecard.chosen .art, .print.chosen { outline:4px solid var(--accent); } .libhits { display:flex; flex-direction:column; flex:0 1 auto !important; min-height:0; }
 .print { width:132px; padding:3px; display:flex; flex-direction:column; gap:3px; background:none; border:0; } .print img { width:100%; aspect-ratio:5 / 6.98; border-radius:5px; background:#2b303b; } .print small { color:var(--dim); font-size:11px; line-height:1.2; }

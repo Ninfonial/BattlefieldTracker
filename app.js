@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 30.1;
+const VERSION = 31;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -1855,7 +1855,7 @@ function boxHits(b) {
     nodes.forEach((n, i) => {
       const a = n.getBoundingClientRect();
       // Cards fanned out behind another show only a strip.
-      const bottom = nodes[i + 1] ? Math.min(a.bottom, nodes[i + 1].getBoundingClientRect().top) : a.bottom;
+      const bottom = nodes[i + 1] && !n.classList.contains('tab') ? Math.min(a.bottom, nodes[i + 1].getBoundingClientRect().top) : a.bottom;
       if (a.left < R && a.right > L && a.top < B && bottom > T) ids.push(...(tileIds(n) || [n.dataset.id]));
     });
   });
@@ -2028,22 +2028,52 @@ function cardNode(c) {
   return el('div', { class: 'card' + cardClass(c), data: { id: c.id }, 'aria-label': face(c).n },
     el('div', { class: 'turn' }, cardImage(c)), badges(c), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), commanderBadge(c), markTag(c), legBadge(c), phaseTag(c));
 }
-/* A host card with everything attached to it fanned out behind, name strips showing. */
+/* A host card with everything attached to it. v31: attachments are tucked: a thin tab in the card's color peeks out of the host's
+   right edge for each one (at most TABS show; the clip badge has the real count). An Aura or Equipment of another player has a
+   red edge and its owner's dot. Tapping a tab or the badge lists them all; dragging a tab pulls that card off as before. */
+const TABS = 4;
+const TAB_COLORS = { W: '#f5efcf', U: '#8ec6ee', B: '#8d8592', R: '#f09a7f', G: '#8fce9c' };
+const tabColor = c => { const k = colorsOf(c); return k.length > 1 ? '#d9b45a' : TAB_COLORS[k] || '#c9c5c0'; };
+const foreign = (a, root) => a.owner !== root.field;
 function stackNode(root) {
-  const attached = subtree(root.id).slice(1).reverse();
-  const stack = el('div', { class: 'stack' + (root.tapped ? ' hosttapped' : ''), data: { unit: root.id } });
-  stack.style.setProperty('--n', attached.length);
+  const attached = subtree(root.id).slice(1);
+  const stack = el('div', { class: 'stack tucked' + (root.tapped ? ' hosttapped' : ''), data: { unit: root.id } });
+  stack.style.setProperty('--n', Math.min(attached.length, TABS));
   attached.forEach((a, i) => {
     const node = cardNode(a);
-    node.classList.add('attached');
+    node.classList.add('attached', 'tab');
+    if (i >= TABS) node.classList.add('tabmore');
+    if (foreign(a, root)) node.classList.add('foe');
     node.style.setProperty('--i', i);
-    if (modified(a)) node.classList.add('hasmod');
+    node.style.setProperty('--tc', tabColor(a));
+    node.title = face(a).n;
     stack.append(node);
   });
   const host = cardNode(root);
   host.classList.add('host');
+  if (attached.length) host.append(el('span', { class: 'clip', title: 'Attached: tap to list', 'aria-label': `${attached.length} attached` }, `📎${attached.length}`));
   stack.append(host);
   return stack;
+}
+/* v31: what is attached to a card, one row each. Pointing at a row shows the card large; tapping it opens the card. */
+function attachList(rootId) {
+  const root = S.cards[rootId];
+  if (!root) return;
+  const list = subtree(rootId).slice(1);
+  if (!list.length) return showCard(rootId);
+  const kind = a => isAura(a) ? 'Aura' : isEquipment(a) ? 'Equipment' : face(a).t?.split('—')[0].trim() || '';
+  dialog(`Attached to ${face(root).n}`,
+    el('div', { class: 'attachrows' }, ...list.map(a => {
+      const row = el('div', { class: 'attachrow' + (foreign(a, root) ? ' foe' : ''), data: { id: a.id } },
+        el('span', { class: 'swatch', style: `background:${tabColor(a)}` }),
+        foreign(a, root) ? dot(a.owner) : null,
+        btn(face(a).n, () => { closeOverlay(); showCard(a.id); }, { class: 'link' }),
+        el('small', {}, [kind(a), a.tapped ? 'tapped' : ''].filter(Boolean).join(' · ')),
+        btn('Detach', () => { detach(a.id); attachList(rootId); }));
+      row.peek = artOf(a.o)?.[0] || face(a);
+      return row;
+    })),
+    btn('Open ' + face(root).n, () => { closeOverlay(); showCard(rootId); }));
 }
 /* Matching tokens overlapped top to bottom, with a handle that drags them all. */
 function pileNode(list) {
@@ -3257,6 +3287,8 @@ document.addEventListener('pointerdown', e => {
     ids = [lead, ...[...sel].filter(id => id !== lead && S.cards[id])];
   }
   press = { ...at, id: ids[0], ids, tile, wholeTile: !!tile && ids === tile, handle: !!handle, node, big: node.classList.contains('big') };
+  // v31: a tap on a tucked tab or the clip badge lists the attachments.
+  if (!handle && (node.classList.contains('tab') || e.target.closest('.clip'))) press.list = node.closest('.stack')?.dataset.unit || null;
   press.timer = setTimeout(ready, HOLD);
 });
 document.addEventListener('pointermove', e => {
@@ -3288,7 +3320,11 @@ document.addEventListener('pointerup', e => {
     const p = press;
     cancelPress();
     swallowClick = true;
-    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) <= SLOP) tapCard(p, e.ctrlKey || e.metaKey || e.shiftKey);
+    const plain = !(e.ctrlKey || e.metaKey || e.shiftKey || selecting || attaching || exiling || arrowing);
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) <= SLOP) {
+      if (p.list && plain) setTimeout(() => attachList(p.list), 0);
+      else tapCard(p, e.ctrlKey || e.metaKey || e.shiftKey);
+    }
   }
   cancelPress();
 });
