@@ -2037,7 +2037,7 @@ const tabColor = c => { const k = colorsOf(c); return k.length > 1 ? '#d9b45a' :
 const foreign = (a, root) => a.owner !== root.field;
 function stackNode(root) {
   const attached = subtree(root.id).slice(1);
-  const stack = el('div', { class: 'stack tucked' + (root.tapped ? ' hosttapped' : ''), data: { unit: root.id } });
+  const stack = el('div', { class: 'stack' + (attached.length ? ' tucked' : '') + (root.tapped ? ' hosttapped' : ''), data: { unit: root.id } });
   stack.style.setProperty('--n', Math.min(attached.length, TABS));
   attached.forEach((a, i) => {
     const node = cardNode(a);
