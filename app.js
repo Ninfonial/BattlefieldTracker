@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 29;
+const VERSION = 30;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -396,7 +396,7 @@ function noAbilities() {
       if (p.fd) continue;
       for (const r of printedRules(p)) {
         if (!r.la || needsFx(r.w) || !holds(r, p)) continue;
-        for (const t of live) if (reaches(r.w, p, t) && (p.ts || 0) >= (out.get(t.id)?.t ?? -1)) out.set(t.id, { t: p.ts || 0, from: face(p).n });
+        for (const t of live) if (reaches(r.w, p, t) && holds(r, p, t) && (p.ts || 0) >= (out.get(t.id)?.t ?? -1)) out.set(t.id, { t: p.ts || 0, from: face(p).n });
       }
     }
   } finally { naBusy = false; }
@@ -457,6 +457,8 @@ function reaches(w, p, t) {
   if (w.nb && hasTribe(t, w.nb)) return false;
   if (w.cc && !(COLOR_KEYS[p.ctype] && colorsOf(t).includes(COLOR_KEYS[p.ctype]))) return false;
   if (w.atk && !t.atk) return false;
+  if (w.blk && !t.blk) return false;
+  if (w.cb && !t.atk && !t.blk) return false;
   if (w.eq && !kids(t.id).some(isEquipment)) return false;
   if (w.en && !kids(t.id).some(isAura)) return false;
   // Modified: a counter on it, Equipment on it, or an Aura its controller controls.
@@ -505,13 +507,16 @@ function amountOf(k, p, t) {
   if (k.dom) { const have = new Set(live.filter(x => is(x, 'Land') && sideOf(x) === sideOf(p)).flatMap(subtypesOf)); return BASICS.filter(b => have.has(b)).length; }
   return live.filter(x => reaches(k.w, p, x)).length;
 }
-/* Are all conditions of a rule met? */
-const holds = (r, p) => !r.if || r.if.every(c => {
+/* Are all conditions of a rule met? t: the card that gets it, for conditions on each such card (of 't');
+   without t those count as met, and are checked again per card. */
+const perCard = r => !!r.if?.some(c => c.of === 't');
+const holds = (r, p, t = null) => !r.if || r.if.every(c => {
   const host = p.host && S.cards[p.host];
+  if (c.of === 't' && !t) return true;
   if (c.k === 'turn') return (sideOf(p) === S.active) !== !!c.no;
   if (c.k === 'mon') return S.monarch === sideOf(p);
   if (c.k === 'host') return !!host && reaches({ ...c.w, s: 'a', x: 0 }, p, host);
-  if (c.k === 'is') { const x = c.of === 'h' ? host : p; return !!x && reaches({ s: 'a', [c.a[0]]: c.a[1] }, { ...p, id: null }, x); }
+  if (c.k === 'is') { const x = c.of === 'h' ? host : c.of === 't' ? t : p; return !!x && reaches({ s: 'a', [c.a[0]]: c.a[1] }, { ...p, id: null }, x) !== !!c.no; }
   if (c.k === 'ctr') return countersOn(p, c.c) >= c.n;
   const n = amountOf(c.c, p, p);
   return c.max != null ? n <= c.max : n >= c.n;
@@ -555,7 +560,9 @@ function effects() {
     if (r.k === 'cg' && r.cn) { mult = Object.entries(p.custom || {}).reduce((n, [k, v]) => n + (k.toLowerCase() === r.cn.toLowerCase() ? v : 0), 0); if (!mult) return; }
     const each = r.per && (r.per.of === 't' || r.per.col);   // counted on the card that gets it
     if (r.per && !each) mult = amountOf(r.per, p, p);
+    const per = perCard(r);
     for (const t of list) {
+      if (per && !holds(r, p, t)) { at(t.id).off.push({ from, text: grantText(r), why: r.ift || '' }); continue; }
       const e = at(t.id), n = each ? amountOf(r.per, p, t) : mult;
       // "Has base power and toughness N/N": the newest one wins.
       if (r.sb && (!e.sb || (p.ts || 0) >= e.sb.t)) e.sb = { p: String(r.sb[0]), h: String(r.sb[1]), t: p.ts || 0, from };
@@ -1392,7 +1399,8 @@ function setBack(ids, on) {
 const PHASES = { u: ['UP', 'Upkeep', 'upkeep'], c: ['COM', 'Combat', 'combat'], e: ['END', 'End step', 'end'] };
 /* Is this card's reminder for the active player's turn? o: see phaseTurn in cards.js. Without it (older card data) it always shows. */
 const onTurn = (o, c) => o === 'y' ? sideOf(c) === S.active : o === 'f' ? c.field === S.active : o === 'o' ? sideOf(c) !== S.active : true;
-const caresAttack = r => ['g', 'cg'].includes(r.k) && (r.w?.atk || r.if?.some(c => c.a?.[0] === 'atk' || c.c?.w?.atk)) || !!r.ap?.w?.atk;
+const FIGHT = ['atk', 'blk', 'cb'];
+const caresAttack = r => ['g', 'cg'].includes(r.k) && (FIGHT.some(k => r.w?.[k]) || r.if?.some(c => FIGHT.includes(c.a?.[0]) || FIGHT.some(k => c.c?.w?.[k]))) || !!r.ap?.w?.atk;
 /* What a phase holds: [{ c, n: cards with that name, ids, text, ap, part }]. part (combat): 's' start, 'a' attacking, 'd' damage. */
 function phaseItems(key) {
   const found = new Map();
@@ -3001,7 +3009,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 15 ? 'Update from Scryfall so cards imported by a printed name, such as “Shadowbringers”, show as that printing on the field (new in version 26).'
+      ? CardDB.schemaNow >= 16 ? 'Update from Scryfall so bonuses that last “as long as it’s not attacking or blocking” (The Muckslinger Gang) and Auras like Tahngarth’s Rage and Spectral Cloak check each creature (new in version 30).'
+      : CardDB.schemaNow >= 15 ? 'Update from Scryfall so cards imported by a printed name, such as “Shadowbringers”, show as that printing on the field (new in version 26).'
       : CardDB.schemaNow >= 14 ? 'Update from Scryfall so deck lists and search know the names printed on special printings, such as “Shadowbringers” for Dovin’s Veto, and show those cards as printed (new in versions 25 and 26).'
       : CardDB.schemaNow >= 13 ? 'Update from Scryfall to see each card’s rules text on the enlarged card, and so Untap all can skip cards that say they don’t untap (new in version 19).'
       : 'Update from Scryfall to read card text, graveyard bonuses (Anger), conditions, “for each” counting, power filters, lost and given abilities, attack and combat damage reminders, and whose upkeep it is.'
@@ -3658,7 +3667,7 @@ CardDB.load().then(ok => {
   if (!CardDB.current) {
     let seen = false;
     try { seen = localStorage.getItem('battlefield-rules-hint') === String(VERSION); localStorage.setItem('battlefield-rules-hint', String(VERSION)); } catch {}
-    if (!seen) toast('New in this version: open Card data and update from Scryfall, to read card text on the enlarged card. See Features in the top bar for the rest.', 7000);
+    if (!seen) toast('New in this version: open Card data and update from Scryfall, so more cards apply their effects automatically. See Features in the top bar for the rest.', 7000);
   }
 });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

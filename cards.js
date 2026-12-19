@@ -16,7 +16,9 @@ const CardDB = (() => {
   // 15 reads Scryfall's Default Cards file (every printing): one record per card on its best plain paper printing, plus the
   // names printed on other printings (flavor names such as "Shadowbringers" for Dovin's Veto) and every printing of each token.
   // 16 keeps each printed name's own picture, so a card imported by that name shows as it is printed.
-  const SCHEMA = 16;
+  // 17 reads "blocking" and "not", and checks "as long as it's …" on each card that gets the bonus when "it" means them
+  // (The Muckslinger Gang, Tahngarth's Rage, Spectral Cloak).
+  const SCHEMA = 17;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -135,7 +137,7 @@ const CardDB = (() => {
     else { const kw = keywordList(what); if (!kw || kw.length > 1) return null; w.kf = kw[0]; }
     return t.replace(m[0], '');
   }
-  const ADJECTIVES = { tapped: ['p', 'tapped'], untapped: ['p', 'untapped'], legendary: ['l', 1], attacking: ['atk', 1], equipped: ['eq', 1], enchanted: ['en', 1],
+  const ADJECTIVES = { tapped: ['p', 'tapped'], untapped: ['p', 'untapped'], legendary: ['l', 1], attacking: ['atk', 1], blocking: ['blk', 1], equipped: ['eq', 1], enchanted: ['en', 1],
     modified: ['mod', 1], multicolored: ['mc', 2], monocolored: ['mc', 1], historic: ['hi', 1], snow: ['sn', 1], commander: ['cmd', 1], 'face-down': ['fd', 1] };
   /* "other white Elf creatures you control" → who it reaches. Null when any word is not understood. */
   function subjectOf(text) {
@@ -249,8 +251,9 @@ const CardDB = (() => {
     if (/^it's your turn$/i.test(t)) return { k: 'turn' };
     if (/^it's not your turn$/i.test(t)) return { k: 'turn', no: 1 };
     if (/^you're the monarch$/i.test(t)) return { k: 'mon' };
-    if ((m = t.match(/^(~|it|equipped creature|enchanted creature)(?:'s| is) (tapped|untapped|attacking|equipped|enchanted|modified)$/i)))
-      return { k: 'is', of: /creature$/i.test(m[1]) ? 'h' : 's', a: ADJECTIVES[m[2].toLowerCase()] };
+    // "attacking or blocking" is ['cb', 1]; no: "isn't" / "is not".
+    if ((m = t.match(/^(~|it|equipped creature|enchanted creature)(?:'s| is)(n't| not)? (tapped|untapped|attacking or blocking|attacking|blocking|equipped|enchanted|modified)$/i)))
+      return { k: 'is', of: /creature$/i.test(m[1]) ? 'h' : 's', a: /or blocking/i.test(m[3]) ? ['cb', 1] : ADJECTIVES[m[3].toLowerCase()], ...(m[2] ? { no: 1 } : {}) };
     if ((m = t.match(/^(equipped|enchanted) (?:creature|permanent|artifact) is (?:an? )?(.+)$/i))) {
       const w = subjectOf(/creature|artifact|permanent/i.test(m[2]) || !/^[a-z]/.test(m[2]) ? m[2] : `${m[2]} creature`);
       return w && { k: 'host', w };
@@ -457,6 +460,12 @@ const CardDB = (() => {
       conds = condsOf(ift);
       if (!conds) return false;
       it = /^(equipped|enchanted) (creature|permanent|artifact)/i.test(ift) ? { s: 'h', y: 1 } : { s: 's' };
+      // "Each other creature you control gets +3/+3 as long as it's not attacking": "it" is each card that gets it (of: 't').
+      const who = m1 && s.match(/^(.+?) (?:also )?(?:gets?|has|have|loses?) /i)?.[1].trim();
+      if (who && who !== '~' && !/^it$/i.test(who) && /^it(?:'s| is)\b/i.test(ift)) {
+        if (!conds.every(c => c.k === 'is' && c.of === 's')) return false;
+        conds = conds.map(c => ({ ...c, of: 't' }));
+      }
     }
     if (!conds && TRIGGER.test(s)) return false;
     const gy = !!conds?.some(c => c.k === 'gy');
