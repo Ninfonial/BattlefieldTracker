@@ -63,21 +63,30 @@ button:disabled { opacity:.35; }
 .card.attached.hasmod .badges { justify-content:flex-start; flex-direction:row; flex-wrap:wrap; align-items:flex-start; justify-content:flex-end; }
 .card.attached .badges .chip, .card.attached .badges .pt { font-size:10px; }
 /* v31: tucked attachments. The host keeps its size; one thin tab per attachment peeks out of its right edge (bottom edge when tapped). */
-.stack.tucked { --tabw:max(9px, calc(var(--cw) * .13)); --tabh:max(12px, calc(var(--ch) * .19)); height:var(--ch); width:calc(var(--cw) + var(--tabw) - 2px); }
+.stack.tucked { --tabw:max(14px, calc(var(--cw) * .22)); --tabh:min(calc(var(--ch) * .45), calc((var(--ch) * .96 - (var(--n) - 1) * 2px) / var(--n)));
+  height:var(--ch); width:calc(var(--cw) + var(--tabw) - 2px); }
 .stack.tucked.hosttapped { width:var(--ch); }
 .stack.tucked .card.host { z-index:1; }
-.stack.tucked .card.tab { top:calc(var(--ch) * .06 + var(--i) * (var(--tabh) + 3px)); bottom:auto; left:calc(var(--cw) - 2px); width:var(--tabw); height:var(--tabh);
-  background:var(--tc); border:1px solid #000b; border-left:0; border-radius:0 5px 5px 0; box-sizing:border-box; z-index:0; }
+.stack.tucked .card.tab { top:calc(var(--ch) * .02 + var(--i) * (var(--tabh) + 2px)); bottom:auto; left:calc(var(--cw) - 2px); width:var(--tabw); height:var(--tabh);
+  background:var(--tc); border:1px solid #000b; border-left:0; border-radius:0 5px 5px 0; box-sizing:border-box; z-index:0; overflow:hidden; }
 .stack.tucked .card.tab > * { display:none; }
+/* v31.1: the card's name, written sideways and cut short */
+.stack.tucked .card.tab > .tabname { display:block; position:absolute; inset:2px 0 2px 0; writing-mode:vertical-rl; text-align:start; white-space:nowrap; overflow:hidden;
+  font-size:max(9px, calc(var(--cw) * .145)); font-weight:800; line-height:calc(var(--tabw) - 3px); color:#15130f; letter-spacing:0; pointer-events:none; }
 .stack.tucked .card.tab.tapped { filter:brightness(.55); }
-.stack.tucked .card.tab.foe { border:2px solid #e0626c; border-left:0; }
-.stack.tucked .card.tab.foe > .dot.owner { display:block; width:6px; height:6px; top:auto; bottom:2px; left:calc(50% - 4px); box-shadow:none; }
+.stack.tucked .card.tab.foe { border:1px solid #e0626c; border-right-width:3px; border-left:0; }
+.stack.tucked .card.tab.foe > .tabname { bottom:7px; line-height:calc(var(--tabw) - 4px); }
+.stack.tucked .card.tab.foe > .dot.owner { display:block; width:5px; height:5px; top:auto; bottom:1px; left:calc(50% - 4px); box-shadow:none; }
 .stack.tucked .card.tab.tabmore { display:none; }
 .stack.tucked.hosttapped .card.host { bottom:var(--tabw); }
-.stack.tucked.hosttapped .card.tab { top:auto; bottom:0; left:calc(var(--ch) * .06 + var(--i) * (var(--tabh) + 3px)); width:var(--tabh); height:var(--tabw); border:1px solid #000b; border-top:0; border-radius:0 0 5px 5px; }
-.stack.tucked.hosttapped .card.tab.foe { border:2px solid #e0626c; border-top:0; }
+.stack.tucked.hosttapped .card.tab { top:auto; bottom:0; left:calc(var(--ch) * .02 + var(--i) * (var(--tabh) + 2px)); width:var(--tabh); height:var(--tabw); border:1px solid #000b; border-top:0; border-radius:0 0 5px 5px; }
+.stack.tucked.hosttapped .card.tab > .tabname { writing-mode:horizontal-tb; inset:0 2px; line-height:calc(var(--tabw) - 1px); }
+.stack.tucked.hosttapped .card.tab.foe { border:1px solid #e0626c; border-bottom-width:3px; border-top:0; }
+.stack.tucked.hosttapped .card.tab.foe > .tabname { inset:0 7px 0 2px; line-height:calc(var(--tabw) - 4px); }
+.stack.tucked.hosttapped .card.tab.foe > .dot.owner { bottom:calc(50% - 3px); left:auto; right:1px; }
 .stack.tucked .card.tab.over { outline:2px solid var(--accent); }
-.card .clip { position:absolute; left:2px; bottom:2px; z-index:3; font-size:max(10px, calc(var(--cw) * .14)); font-weight:800; line-height:1.2; padding:0 3px; border-radius:5px; background:#0f1115e6; color:var(--accent); border:1px solid #000; cursor:pointer; }
+.big .clip { display:none; }
+.card .clip { position:absolute; left:2px; top:calc(max(10px, var(--cw) * .17) + 3px); z-index:3; font-size:max(10px, calc(var(--cw) * .14)); font-weight:800; line-height:1.2; padding:0 3px; border-radius:5px; background:#0f1115e6; color:var(--accent); border:1px solid #000; cursor:pointer; }
 .attachrows { display:flex; flex-direction:column; }
 .attachrow { display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--line); }
 .attachrow .swatch { width:8px; height:26px; border-radius:2px; flex:none; border:1px solid #000b; }
