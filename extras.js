@@ -250,7 +250,7 @@ const worstCommander = f => Object.values(f.cd).filter(x => x.n > 0).sort((a, b)
 /* v34: mana is a floating column above the commander zone (strip.js stripNode): a circle per colour showing the amount,
    − on its left and + on its right, no panel behind it. A thin handle under it folds the column down and opens it again.
    Open or folded is kept per field on this device (MANA_TRAY), not in the game and not in Undo. */
-const bumpMana = (i, k, d) => { const m = S.fields[i].mana; m[k] = Math.max(0, (m[k] || 0) + d); persist(); render(); };
+function bumpMana(i, k, d) { const m = S.fields[i].mana; m[k] = Math.max(0, (m[k] || 0) + d); persist(); render(); }   // a function so PlayCommander can wrap it
 const MANA_TRAY = 'battlefield-manatray-v1';
 const MANA_NAMES = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green', C: 'colorless' };
 const manaShut = i => !!readStore(MANA_TRAY, {})[i];
