@@ -273,8 +273,9 @@ function manaTray(i) {
    Heights: n rows of circles, n - 1 gaps of a quarter circle, the handle (its margin is .08 of a circle). */
 const MANA_MIN = 20, MANA_MIN2 = 16;
 function fitManaTrays() {
-  for (const t of document.querySelectorAll('#board .manatray:not(.shut)')) {
-    t.style.removeProperty('--mp'); t.classList.remove('two');
+  for (const t of document.querySelectorAll('#board .manatray')) {
+    t.style.removeProperty('--mp'); t.classList.remove('two'); t.style.removeProperty('translate');
+    if (t.classList.contains('shut')) continue;
     const body = t.closest('.field')?.querySelector('.body');
     if (!body) continue;
     const box = () => t.getBoundingClientRect();
@@ -286,6 +287,12 @@ function fitManaTrays() {
     if (one >= MANA_MIN) { t.style.setProperty('--mp', one + 'px'); continue; }
     t.classList.add('two');
     t.style.setProperty('--mp', Math.max(MANA_MIN2, Math.min(natural, Math.floor((room - fixed) / per(3)))) + 'px');
+  }
+  // v35: centred over the commander card, but on a narrow field the + on the right would be cut off: move it left just enough.
+  for (const t of document.querySelectorAll('#board .manatray:not(.shut)')) {
+    const edge = t.closest('.field').getBoundingClientRect().right - 3;
+    const right = Math.max(...[...t.querySelectorAll('.mrow')].map(r => r.getBoundingClientRect().right));
+    if (right > edge) t.style.translate = `${Math.floor(edge - right)}px 0`;
   }
 }
 /* v24: commander damage and player counters live in a tray that drops down under the life total (the tab under it),
@@ -1389,7 +1396,7 @@ function resetExtras() {
 
 /* ---------- keyboard ---------- */
 const SHORTCUTS = [
-  ['Turn and view', [['Space', 'End turn'], ['Q', 'Next phase', 'phases'], ['U', 'Untap all, active player'], ['1 – 8', 'Show one player full size'], ['0', 'Show all players'], ['[  ]', 'Smaller / bigger cards'],
+  ['Turn and view', [['Space', 'End turn'], ['Q', 'Next phase', 'phases'], ['U', 'Untap all, active player'], ['1 – 8', 'Show one player full size'], ['9', 'Show the active player full size'], ['0', 'Show all players'], ['[  ]', 'Smaller / bigger cards'],
     ['Shift+G', 'View graveyard *'], ['Shift+E', 'View exile *'], ['N', 'Create a token *'], ['O', 'Flip a coin'], ['I', 'This list'], ['Esc', 'Close, or clear the selection']]],
   ['Cards under the mouse, or selected', [['T', 'Tap / untap'], ['F', 'Flip a double-faced card'], ['Z', 'Turn face down / up'], ['X', 'Make a token copy'], ['W', 'Draw lines, then click a card or a player’s field'], ['K', 'To the stack (also from the hand)', 'stack'],
     ['G', 'To graveyard'], ['E', 'To exile'], ['R', 'Remove'], ['H', 'To hand', 'library'], ['L', 'To library top', 'library'], ['B', 'To library bottom', 'library'], ['Ctrl+A', 'Select all *']]],
@@ -1424,8 +1431,8 @@ function globalKey(e, key, ctrl) {
   if (e.shiftKey && (key === 'g' || key === 'e')) { if (!e.repeat) pileView(key === 'g' ? 'grave' : 'exile', i); return true; }
   if (e.shiftKey && /^[a-z]$/.test(key)) return false;
   if (key === '[' || key === ']') { S.size = Math.max(0, Math.min(SIZES.length - 1, S.size + (key === ']' ? 1 : -1))); persist(); render(); return true; }
-  if (/^[0-8]$/.test(key)) {
-    const p = Number(key) - 1;
+  if (/^[0-9]$/.test(key)) {
+    const p = key === '9' ? S.active : Number(key) - 1;   // v35: 9 = whoever's turn it is
     if (p < S.players) { focus = p < 0 || focus === p ? null : p; render(); }
     return true;
   }

@@ -337,11 +337,19 @@ function stripMenu(e) {
   return true;
 }
 function moreMenu(i, node) {
-  const r = node.getBoundingClientRect();
+  const r = node.getBoundingClientRect(), f = S.fields[i];
   const phasing = phaseable(i), allOut = phasing.length > 0 && phasing.every(c => c.phased);
-  menuAt(r.left, r.bottom + 4, S.fields[i].name, btn('+ Emblem', inMenu(() => openSearch(i, 'emblem')), { class: 'emblembtn' }),
+  // v35: the field-wide buttons that used to sit in the header live here; Destroy and Exile last, under a line.
+  menuAt(r.left, r.bottom + 4, f.name,
+    btn('Counters…', inMenu(() => counterDialog({ field: i })), { class: 'mcounters' }),
+    btn('Boost all creatures…', inMenu(() => fieldBoost(i)), { class: 'mboost', 'aria-label': 'Boost all creatures until end of turn' }),
+    btn(S.monarch === i ? 'Not the monarch' : 'Become the monarch', inMenu(() => setMonarch(i, S.monarch !== i)), { class: 'mmonarch' }),
+    btn('+ Emblem', inMenu(() => openSearch(i, 'emblem')), { class: 'emblembtn' }),
     btn(allOut ? 'Phase all in' : 'Phase all out', inMenu(() => phaseField(i)), { class: 'phasebtn', 'aria-label': allOut ? 'Phase everything in' : 'Phase everything out' }),
-    btn('Rename…', inMenu(() => rename(i))));
+    btn('Rename…', inMenu(() => rename(i)), { class: 'mrename' }),
+    el('hr', { class: 'menusep' }),
+    btn('Destroy…', inMenu(() => destroyDialog([i], f.name)), { class: 'mdestroy' }),
+    btn('Exile…', inMenu(() => destroyDialog([i], f.name, 'exile')), { class: 'mexile' }));
 }
 
 /* ---------- keys ----------

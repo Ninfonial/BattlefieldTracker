@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 34;
+const VERSION = 35;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -2135,17 +2135,6 @@ function sectionNodes(field, section, list) {
   }
   return out;
 }
-/* Creature count and total power. Phased-out creatures are left out; a * power counts only its bonuses. */
-function totals(field) {
-  const list = Object.values(S.cards).filter(c => c.field === field && inPlay(c) && !isEmblem(c) && isCreature(c));
-  let power = 0, unknown = false;
-  for (const c of list) {
-    const extra = c.counters + c.dp + fxOf(c).dp;
-    if (!num(liveP(c))) unknown = true;
-    power += Math.max(0, (num(liveP(c)) ? Number(liveP(c)) : 0) + extra);
-  }
-  return { count: list.length, power: `${power}${unknown ? '+?' : ''}` };
-}
 function fieldNode(i, seat) {
   const f = S.fields[i];
   const body = el('div', { class: 'body' });
@@ -2160,33 +2149,24 @@ function fieldNode(i, seat) {
     }
   });
   if (!Object.values(S.cards).some(c => c.field === i)) body.append(el('p', { class: 'nocards' }, 'No cards yet'));
-  const mon = el('input', { type: 'checkbox', 'aria-label': `${f.name} is the monarch` });
-  mon.checked = S.monarch === i;
-  mon.addEventListener('change', () => setMonarch(i, mon.checked));
-  const t = totals(i);
   const active = S.active === i;
-  return el('article', { class: 'field' + (S.monarch === i ? ' monarch' : '') + (active ? ' active' : ''), data: { field: i }, style: seat ? `grid-column:${seat.col};grid-row:${seat.row}` : false },
+  // v35: one quiet row. The count, the monarch tick box and the field-wide buttons are gone from here: Counters, Boost,
+  // the monarch, Destroy and Exile are in ⋯ (strip.js moreMenu). End turn only on the active field, the crown only on the monarch's.
+  return el('article', { class: 'field' + (S.monarch === i ? ' monarch' : '') + (active ? ' active' : ''), data: { field: i }, style: (seat ? `grid-column:${seat.col};grid-row:${seat.row};` : '') + `--pc:${COLORS[i][1]}` },
     el('header', {},
       el('div', { class: 'ident' }, dot(i),
         // The monarch banner: from just right of the dot up to the buttons.
         el('div', { class: 'mbanner' },
           el('button', { type: 'button', class: 'name', title: focus === i ? 'Back to all fields' : 'Show this field full screen',
             onclick: () => { focus = focus === i ? null : i; render(); } }, f.name),
-          el('span', { class: 'totals', title: `${t.count} creatures, ${t.power} total power`, 'aria-label': `${t.count} creatures, ${t.power} total power` },
-            el('b', {}, String(t.count)), ' cr · ', el('b', {}, t.power), ' pow'),
-          el('label', { class: 'monarchbox', title: 'Monarch' }, mon, el('span', {}, '♛')))),
-      btn('End turn', () => active ? tryEndTurn() : toast(`It is ${S.fields[S.active].name}'s turn.`),
-        { class: 'endturn' + (active ? ' now' : ''), 'aria-label': active ? `End ${f.name}'s turn` : `End turn (it is ${S.fields[S.active].name}'s turn)` }),
+          S.monarch === i ? el('span', { class: 'crown', title: 'Monarch', 'aria-label': `${f.name} is the monarch` }, '♛') : null)),
+      active ? btn('End turn', () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
         { class: 'zoom', 'aria-label': focus === i ? 'Back to all fields' : 'Show this field full screen' }),
       el('div', { class: 'tools' },
         btn('+ Card', () => openSearch(i, false), { class: 'add' }),
         btn('+ Token', () => openSearch(i, true), { class: 'token' }),
-        btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Emblem, phase all, rename', 'aria-label': `More for ${f.name}` }),
-        btn('Counters', () => counterDialog({ field: i }), { class: 'counterbtn' }),
-        btn('Boost', () => fieldBoost(i), { class: 'boostbtn', 'aria-label': 'Boost all creatures until end of turn' }),
-        btn('Destroy', () => destroyDialog([i], f.name), { class: 'danger' }),
-        btn('Exile', () => destroyDialog([i], f.name, 'exile'), { class: 'exilebtn' }))),
+        btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Counters, boost, monarch, emblem, phase all, rename, destroy, exile', 'aria-label': `More for ${f.name}` }))),
     playerBar(i), body, stripNode(i));
 }
 function render() {
@@ -2351,11 +2331,9 @@ function pileView(zone, owner) {
   const pile = S.piles[zone][owner];
   const total = pileTotal(zone, owner);
   const types = CARD_TYPES.map(t => [t, pile.reduce((n, r) => n + (pileTypes(r).includes(t) ? r.count : 0), 0)]).filter(([, n]) => n);
-  const groups = ['Creature', 'Noncreature', 'Land'].map(name => {
-    const list = pile.filter(r => pileGroup(r) === name).sort((a, b) => a.n.localeCompare(b.n) || ctKey(a.ct).localeCompare(ctKey(b.ct)));
-    if (!list.length) return null;
-    return el('section', { class: 'pilegroup', data: { group: name } },
-      el('h3', {}, `${name} (${list.reduce((n, r) => n + r.count, 0)})`),
+  const groups = pileSections(zone, owner).map(([name, list]) => {
+    return el('section', { class: 'pilegroup', data: { group: name || 'All' } },
+      name ? el('h3', {}, `${name} (${list.reduce((n, r) => n + r.count, 0)})`) : null,
       el('div', { class: 'pilegrid' }, ...list.map(r => {
         const chips = counterChips(r);
         return el('button', { type: 'button', class: 'pilecard', data: { src: zone, i: owner, key: recKey(r) }, 'aria-label': `${r.n}, ${r.count}${chips.length ? `, ${chips.join(', ')}` : ''}`,
@@ -2366,7 +2344,7 @@ function pileView(zone, owner) {
   });
   openId = null;
   overlay('center', el('div', { class: 'pileview', role: 'dialog', 'aria-label': ZONES[zone] },
-    el('div', { class: 'pilehead' }, el('h2', {}, dot(owner), `${S.fields[owner].name} · ${ZONES[zone]}`), btn('Close', closeOverlay)),
+    el('div', { class: 'pilehead' }, el('h2', {}, dot(owner), `${S.fields[owner].name} · ${ZONES[zone]}`), total ? pileSortPick(() => pileView(zone, owner)) : null, btn('Close', closeOverlay)),
     el('p', { class: 'typecount' }, el('b', {}, `Total ${total}`), types.length ? ` · ${types.map(([t, n]) => `${t} ${n}`).join(' · ')}` : ''),
     total ? el('div', { class: 'pileactions' },
       zone === 'grave' ? btn('Move all to exile', () => {
@@ -2383,9 +2361,28 @@ function pileView(zone, owner) {
       : el('div', { class: 'pilebody' }, ...groups, total ? null : el('p', { class: 'nocards' }, 'Empty'))));
   withToggle($('#overlay .pileview'), () => pileView(zone, owner));
 }
-/* Rows for the list view (v27): the grid's order, creatures, then other spells, then lands. */
-const pileItems = (zone, owner) => ['Creature', 'Noncreature', 'Land'].flatMap(g => S.piles[zone][owner].filter(r => pileGroup(r) === g)
-  .sort((a, b) => a.n.localeCompare(b.n) || ctKey(a.ct).localeCompare(ctKey(b.ct))))
+/* v35: how a graveyard or exile window is sorted. Only the view: the pile itself stays in the order the cards arrived (z).
+   Copies of one card share a record, so "newest" goes by the copy that arrived last. Remembered on this device. */
+const PILE_SORT = 'battlefield-pilesort-v1';
+const PILE_SORTS = [['type', 'Type'], ['new', 'Newest first'], ['old', 'Oldest first'], ['name', 'Name'], ['mv', 'Mana value']];
+const pileSort = () => { try { const v = localStorage.getItem(PILE_SORT); return PILE_SORTS.some(([k]) => k === v) ? v : 'type'; } catch { return 'type'; } };
+function pileSortPick(again) {
+  const pick = el('select', { class: 'pilesort', 'aria-label': 'Sort by' }, ...PILE_SORTS.map(([k, label]) => el('option', { value: k }, `Sort: ${label}`)));
+  pick.value = pileSort();
+  pick.addEventListener('change', () => { try { localStorage.setItem(PILE_SORT, pick.value); } catch {} again(); });
+  return pick;
+}
+const pileByName = (a, b) => a.n.localeCompare(b.n) || ctKey(a.ct).localeCompare(ctKey(b.ct));
+/* [[heading or null, records]]: Type keeps the old groups (creatures, other spells, lands, each by name); the rest is one list. */
+function pileSections(zone, owner) {
+  const pile = S.piles[zone][owner], how = pileSort();
+  if (how === 'type') return ['Creature', 'Noncreature', 'Land'].map(g => [g, pile.filter(r => pileGroup(r) === g).sort(pileByName)]).filter(([, l]) => l.length);
+  const mv = r => CardDB.info(r.o)?.m ?? 0;
+  const order = { new: (a, b) => (b.z || 0) - (a.z || 0), old: (a, b) => (a.z || 0) - (b.z || 0), name: pileByName, mv: (a, b) => mv(a) - mv(b) || pileByName(a, b) }[how];
+  return pile.length ? [[null, [...pile].sort(order)]] : [];
+}
+/* Rows for the list view (v27): the same order as the grid. */
+const pileItems = (zone, owner) => pileSections(zone, owner).flatMap(([, l]) => l)
   .map(r => ({ key: recKey(r), o: r.o, faces: r.faces, pn: r.pn, count: r.count, chips: counterChips(r),
     open: () => pileCard(zone, owner, recKey(r)), menu: (x, y) => pileMenu(zone, owner, recKey(r), x, y) }));
 /* Everything leaves the pile for hand, library or anywhere else that is not tracked here. */

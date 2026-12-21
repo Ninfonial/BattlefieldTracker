@@ -522,7 +522,7 @@ body.dragging #alerts { display:none; }
 /* v34: the mana tracker floats above the commander zone (extras.js manaTray): circles with the amount, bare − and +, no panel.
    --mp: circle size, half the strip's card width. The thin handle folds the column down and opens it again. */
 .cmdwrap { position:relative; display:flex; align-items:flex-end; flex:none; }
-.manatray { --mp:clamp(24px, calc(var(--sw) * .5), 52px); position:absolute; bottom:100%; left:7px; right:0; display:flex; flex-direction:column; align-items:center; gap:calc(var(--mp) * .25); padding-bottom:4px; pointer-events:none; }
+.manatray { --mp:calc(clamp(24px, calc(var(--sw) * .5), 52px) * .8); position:absolute; bottom:100%; left:7px; right:0; display:flex; flex-direction:column; align-items:center; gap:calc(var(--mp) * .25); padding-bottom:4px; pointer-events:none; }
 .manatray.shut { gap:0; }
 .manatray.two { left:auto; right:0; display:grid; grid-template-rows:repeat(3, auto); grid-auto-flow:column; justify-items:center; column-gap:6px; }
 .manatray.two .mhandle { grid-row:4; grid-column:1 / -1; width:100%; max-width:none; }
@@ -740,3 +740,26 @@ body.targeting #arrows .dmgtag { pointer-events:none; }
 .dmgrow button { min-width:44px; min-height:36px; }
 .splitrow { display:grid; grid-template-columns:1fr 48px 40px 48px; gap:6px; align-items:center; } .splitrow b { text-align:center; font-size:20px; }
 .dealtchip { background:#5a1820; border-color:#e0384a; color:#fff; }
+
+/* ---------- v35: a quieter header, player tints ----------
+   One row: dot · name · ♛ (monarch only) · life (when it fits) … + Card · + Token · ⋯ · End turn (active field only) · ⛶.
+   Wraps on a narrow field; fitHeaders still measures it on one row (.field.fitting). Colour only on the active End turn. */
+.field header { flex-wrap:wrap; }
+.field header .ident { order:0; }
+.field header .tools { order:4; flex:none; flex-wrap:nowrap; margin-left:auto; gap:3px; }
+.field header .tools button { flex:none; min-width:0; padding:1px 8px; font-size:13px; white-space:nowrap; background:transparent; border-color:var(--line); }
+.field header .tools .add { border-color:#3f7f67; color:#9fd9bf; }
+.field header .tools .morebtn { min-width:34px; }
+.field header .endturn, .field header button.endturn { order:5; margin-left:0; opacity:1; }
+.field header .zoom { order:6; margin-left:0; background:transparent; }
+.field header .pbar button { background:transparent; }
+.crown { flex:none; padding:0 5px 0 2px; color:var(--accent); font-size:18px; line-height:1; }
+.field.monarch .mbanner .crown { color:#ffe14d; }
+.menusep { width:100%; margin:2px 0; border:0; border-top:1px solid var(--line); }
+#ctx .mdestroy { color:#f09595; } #ctx .mexile { color:#b9a8f0; }
+@container (max-width:360px) { .field header .tools button { padding:1px 5px; font-size:12px; } .field header .tools .morebtn { flex:none; min-width:28px; } }
+/* Each field carries a faint wash of its player's colour (--pc, set in fieldNode); the header a little more. */
+.field { background:color-mix(in srgb, var(--pc, transparent) 4%, var(--panel)); }
+.field header { background:color-mix(in srgb, var(--pc, transparent) 7%, var(--panel)); }
+.pilehead .pilesort { margin-left:auto; min-height:36px; padding:2px 6px; font-size:14px; }
+.field header div.ident { min-width:min(7em, 100%); }   /* a short name wraps the buttons to a second row instead of shrinking to "P." */

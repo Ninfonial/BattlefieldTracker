@@ -49,20 +49,18 @@ To refresh later, open **Card data → Update from Scryfall**. Do this once when
 
 ### Set up
 - Choose **Players** (4 to 8) in the top bar.
-- Rename a field with **⋯ → Rename…** in its header. Tapping a player's name shows that field full screen.
+- Rename a field with **⋯ → Rename…** in its header. Tapping a player's name shows that field full screen (**9** on the keyboard shows the active player's field).
 - **Seating** matches the screen to your real table: pick seats on the left and right ends and how many sit along the top. Seats are numbered clockwise from the top left.
 - **A− / A+** make cards smaller or larger so everyone can read them across the table.
 
 ### Add things
-Every field has its own buttons:
+Every field's header is one row: the player's dot and name (♛ on the monarch), life when it fits, then its own buttons. **End turn** shows only on the field whose turn it is. Each field is faintly tinted in its player's colour.
 
 | Button | What it does |
 |---|---|
 | **+ Card** | Search any card. **Face down** (next to Filters) adds a face-down 2/2. |
 | **+ Token** | Search tokens, with a quantity box. |
-| **⋯** | Add an emblem, phase everything on the field out (or back in), or rename the field. |
-| **Counters** | Add counters to every creature on that field. |
-| **Destroy / Exile** | Send the whole field to graveyards or exile. |
+| **⋯** | **Counters…** (on every creature on that field), **Boost all creatures…**, **Become the monarch**, **+ Emblem**, **Phase all out / in**, **Rename…**, and under a line **Destroy…** / **Exile…** (the whole field to graveyards or exile). |
 | **Untap** | In the strip at the bottom. Untaps all of that player's cards. |
 
 ### Work with a card
@@ -97,7 +95,7 @@ The last place in the strip is the command zone. Drag a commander out to the fie
 - **Destroy** sends cards to the owner's graveyard; **Exile** to their exile pile. Both work per card, per field and for the whole table. Emblems are never affected.
 - **Remove** deletes a card without a pile (bounced cards, mistakes).
 - Tokens vanish when they leave the battlefield, and commanders return to the command zone.
-- Open a pile to return cards to any field, move cards between graveyard and exile, or add counters.
+- Open a pile to return cards to any field, move cards between graveyard and exile, or add counters. **Sort** in the window's head shows the cards by type (the default), newest or oldest first, name or mana value; it only changes the view (the pile keeps the order cards arrived in) and is remembered on this device.
 
 ### Oops?
 Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even after closing the app. Quick taps on life or a player counter count as one step.
@@ -133,7 +131,7 @@ Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even 
 | **F** | Flip a double-faced card | **W** | Draw lines |
 | **U** | Untap all, active player | **Ctrl+A** | Select all |
 | **N** | Create a token | **O** | Flip a coin |
-| **1 – 8 / 0** | One player full size / all | **[ / ]** | Smaller / bigger cards |
+| **1 – 8 / 9 / 0** | One player full size / the active player / all | **[ / ]** | Smaller / bigger cards |
 | **Shift+G / Shift+E** | View graveyard / exile | **I** | List of shortcuts |
 | **Q** | Next phase ¹ | **K** | Send to the stack ¹ |
 | **D / S / V / P** | Draw, shuffle, view library, look at the top ¹ | **H / L / B** | To hand, library top, library bottom ¹ |

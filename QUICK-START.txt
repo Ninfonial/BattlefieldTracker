@@ -89,7 +89,7 @@ counter and graveyard. Life, mana, library and more are optional: see
    legendary" for copies, or tap "Keep this one".
  - Planeswalkers and battles start at their printed loyalty/defense.
  - Phase (card, or the field's ... menu): dims cards and removes their effects.
- - Monarch: tick the crown next to a player's name (one at a time).
+ - Monarch: ⋯ (in the field's header) → Become the monarch (one at a time).
  - Helm of the Host and similar cards have a "Token copy of..." button.
 
 
