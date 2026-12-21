@@ -28,7 +28,7 @@ function featuresDialog() {
     el('small', { class: 'hint' }, 'Switching one off hides it. Its numbers and cards are kept.'),
     el('h4', {}, 'Tools'),
     el('div', { class: 'actions' },
-      btn('Flip a coin', () => coinDialog()), btn('Match history', matchesDialog),
+      btn('Flip a coin', () => coinDialog()), btn('Roll dice', () => diceDialog()), btn('Match history', matchesDialog),
       btn('Keyboard shortcuts', shortcutsDialog), btn('Scryfall log', scryfallDialog), btn('Clear lines', () => { closeOverlay(); clearArrows(); }, { disabled: S.arrows.length ? false : '' })),
     btn('Done', closeOverlay, { class: 'add' })));
 }
@@ -85,16 +85,122 @@ function shuffled(list) {
   for (let i = out.length - 1; i > 0; i--) { const j = rand(i + 1); [out[i], out[j]] = [out[j], out[i]]; }
   return out;
 }
-function coinDialog() {
-  const qty = quantity();
-  const result = el('p', { class: 'coin', role: 'status' });
-  const flip = () => {
-    const list = Array.from({ length: qty.value() }, () => rand(2) ? 'Heads' : 'Tails'), heads = list.filter(x => x === 'Heads').length;
-    result.replaceChildren(el('b', {}, list.length === 1 ? list[0] : `${heads} heads, ${list.length - heads} tails`),
-      list.length > 1 ? el('small', {}, list.map(x => x[0]).join(' ')) : '');
+/* ---------- coins and dice (v33) ----------
+   One entry per flip or roll: { k: 'coin' | 'd6' | 'd20', r: [results], t: time, by?: who }. Coin results are 1 heads, 2 tails.
+   chanceRoll makes the results; PlayCommander replaces it so the room makes them and every device shows them (chanceGot).
+   At most CHANCE_SHOWN coins or dice are animated; every result is written out underneath. */
+const CHANCE_KEY = 'battlefield-chance-v1', CHANCE_SHOWN = 5, CHANCE_MS = 1000, CHANCE_GAP = 90;
+const SIDES = { coin: 2, d6: 6, d20: 20 };
+let chanceLog = (() => { try { const l = JSON.parse(localStorage.getItem(CHANCE_KEY)); return Array.isArray(l) ? l : []; } catch { return []; } })();
+let chanceNow = null;   // the open popup: { kind: 'coin' | 'dice', stage, summary, recent }
+const isCoin = k => k === 'coin';
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function chanceRoll(k, n) {
+  chanceGot({ k, r: Array.from({ length: n }, () => rand(SIDES[k]) + 1), t: Date.now() });
+}
+function chanceGot(e) {
+  chanceLog = [e, ...chanceLog.filter(x => x.t !== e.t || x.by !== e.by)].slice(0, 20);
+  try { localStorage.setItem(CHANCE_KEY, JSON.stringify(chanceLog)); } catch { /* full or blocked: the list just isn't kept */ }
+  if (chanceNow && chanceNow.kind === (isCoin(e.k) ? 'coin' : 'dice') && chanceNow.stage.isConnected) chancePlay(chanceNow, e);
+  else chanceElsewhere(e);
+}
+/* Where a flip or roll goes when its popup isn't open. Solo: nowhere (only this device rolls). */
+function chanceElsewhere() {}
+const coinWord = (x, many) => x === 1 ? (many ? 'heads' : 'Heads') : (many ? 'tails' : 'Tails');
+function chanceText(e) {
+  const n = e.r.length;
+  if (isCoin(e.k)) {
+    if (n === 1) return coinWord(e.r[0]);
+    const h = e.r.filter(x => x === 1).length;
+    return `${h} heads, ${n - h} tails`;
+  }
+  return n === 1 ? String(e.r[0]) : `Total ${e.r.reduce((a, b) => a + b, 0)}`;
+}
+/* One line of the "last three" list, e.g. "Ann · 2 d20: 14, 3". */
+function chanceLine(e) {
+  const n = e.r.length;
+  const what = isCoin(e.k) ? (n === 1 ? 'Coin' : `${n} coins`) : `${n === 1 ? '' : `${n} `}${e.k}`;
+  const res = isCoin(e.k) ? (n === 1 ? coinWord(e.r[0]) : chanceText(e)) : e.r.join(', ');
+  return `${e.by ? `${e.by} · ` : ''}${what}: ${res}`;
+}
+const nat = (e, x) => e.k === 'd20' && (x === 20 || x === 1) ? (x === 20 ? 'nat20' : 'nat1') : '';
+function chanceToken(e, x, i) {
+  if (isCoin(e.k)) return el('div', { class: 'coin3d', data: { r: x }, style: `--d:${i * CHANCE_GAP}ms` },
+    el('span', { class: 'face heads' }, 'H'), el('span', { class: 'face tails' }, 'T'));
+  return el('div', { class: `die ${e.k} ${nat(e, x)}`, data: { r: x }, style: `--d:${i * CHANCE_GAP}ms` }, el('span', {}, String(x)));
+}
+/* The animated coins or dice, then every result written out. */
+function chancePlay(box, e, still = false) {
+  const shown = e.r.slice(0, CHANCE_SHOWN), token = {};
+  box.playing = token;
+  const items = shown.map((x, i) => chanceToken(e, x, i));
+  box.stage.replaceChildren(...items);
+  box.stage.classList.toggle('many', e.r.length > CHANCE_SHOWN);
+  const more = e.r.length > CHANCE_SHOWN ? el('small', { class: 'more' }, `+${e.r.length - CHANCE_SHOWN} more`) : null;
+  const done = () => {
+    if (box.playing !== token) return;
+    box.playing = null;
+    box.summary.replaceChildren(...[el('b', {}, chanceText(e)), more,
+      e.r.length > 1 ? el('small', { class: 'all' }, ...e.r.flatMap((x, i) => [i ? ' ' : '', el('span', { class: nat(e, x) }, isCoin(e.k) ? (x === 1 ? 'H' : 'T') : String(x))])) : null].filter(Boolean));
+    box.summary.style.visibility = '';
+    chanceRecent(box);
   };
-  dialog('Flip a coin', result, qty.node, btn('Flip again', flip, { class: 'add' }));
+  if (still || calm()) {
+    items.forEach(n => { if (isCoin(e.k)) n.style.transform = `rotateX(${n.dataset.r === '1' ? 0 : 180}deg)`; });
+    return done();
+  }
+  box.summary.style.visibility = 'hidden';
+  items.forEach((n, i) => {
+    const delay = i * CHANCE_GAP;
+    if (isCoin(e.k)) {
+      const end = (n.dataset.r === '1' ? 1800 : 1980) + 360 * (i % 2);
+      n.style.transform = `rotateX(${end}deg)`;
+      n.animate([{ transform: 'translateY(0) rotateX(0deg)' }, { transform: `translateY(-46px) rotateX(${end / 2}deg)`, offset: .45 }, { transform: `translateY(0) rotateX(${end}deg)` }],
+        { duration: CHANCE_MS, delay, easing: 'cubic-bezier(.3,.6,.4,1)', fill: 'backwards' });
+    } else {
+      const face = n.firstChild, sides = SIDES[e.k], spin = (rand(2) ? 1 : -1) * (540 + rand(4) * 90);
+      n.animate([{ transform: 'translate(0,-30px) rotate(0deg) scale(.8)' }, { transform: `translate(0,0) rotate(${spin * .7}deg) scale(1.08)`, offset: .55 }, { transform: 'translate(0,0) rotate(0deg) scale(1)' }],
+        { duration: CHANCE_MS, delay, easing: 'cubic-bezier(.25,.7,.35,1)', fill: 'backwards' });
+      n.classList.add('rolling');
+      const flick = setInterval(() => { if (box.playing !== token) return clearInterval(flick); face.textContent = String(rand(sides) + 1); }, 70);
+      setTimeout(() => { clearInterval(flick); face.textContent = n.dataset.r; n.classList.remove('rolling'); }, CHANCE_MS + delay - 120);
+    }
+  });
+  setTimeout(done, CHANCE_MS + (items.length - 1) * CHANCE_GAP + 40);
+}
+/* The last three flips (coin popup) or rolls (dice popup), always shown. */
+function chanceRecent(box) {
+  const list = chanceLog.filter(e => isCoin(e.k) === (box.kind === 'coin')).slice(0, 3);
+  box.recent.replaceChildren(...(list.length ? [el('span', {}, 'Last three'), ...list.map(e => el('span', { class: 'line' }, chanceLine(e)))] : []));
+}
+function chanceBox(kind) {
+  const box = { kind, stage: el('div', { class: `chancestage ${kind}`, role: 'button', tabindex: 0, 'aria-label': kind === 'coin' ? 'Flip again' : 'Roll again' }),
+    summary: el('p', { class: 'coin chancesum', role: 'status' }), recent: el('p', { class: 'chancerecent' }) };
+  chanceNow = box;
+  chanceRecent(box);
+  return box;
+}
+function coinDialog() {
+  const qty = quantity(), box = chanceBox('coin');
+  const flip = () => chanceRoll('coin', qty.value());
+  box.stage.addEventListener('click', flip);
+  dialog('Flip a coin', box.stage, box.summary, qty.node, btn('Flip again', flip, { class: 'add', id: 'coinflip' }), box.recent);
   flip();
+}
+const DICE_KEY = 'battlefield-die-v1';
+function diceDialog() {
+  const qty = quantity(), box = chanceBox('dice');
+  let kind = localStorage.getItem(DICE_KEY) === 'd6' ? 'd6' : 'd20';
+  const pick = el('div', { class: 'diepick', role: 'group', 'aria-label': 'Die' });
+  const paint = () => pick.replaceChildren(...['d6', 'd20'].map(k => btn(k, () => { kind = k; localStorage.setItem(DICE_KEY, k); paint(); },
+    { class: k === kind ? 'on' : '', 'aria-pressed': String(k === kind), data: { die: k } })));
+  paint();
+  const roll = () => chanceRoll(kind, qty.value());
+  box.stage.addEventListener('click', roll);
+  const last = chanceLog.find(e => !isCoin(e.k));
+  dialog('Roll dice', pick, box.stage, box.summary, qty.node, btn('Roll', roll, { class: 'add', id: 'diceroll' }), box.recent);
+  if (last) chancePlay(box, last, true);
+  else box.stage.append(el('small', { class: 'hint' }, 'Pick a die, then Roll.'));
 }
 
 /* ---------- life, commander damage, player counters, mana ---------- */
@@ -581,7 +687,7 @@ function keepHand(i) {
   const need = owed(i);
   if (need) { bottoming = { i, need, picked: new Set() }; return handView(i); }
   change(() => { EV.quiet = true; S.mull[i] = null; }, `${S.fields[i].name} keeps ${S.zones.hand[i].length}`);
-  handView(i);
+  closeOverlay();   // v33: a kept hand needs nothing more here
 }
 function finishBottom() {
   const { i, need, picked } = bottoming;
@@ -597,7 +703,7 @@ function finishBottom() {
     S.mull[i] = null;
   }, `${S.fields[i].name} keeps ${S.zones.hand[i].length - need}`);
   if (mullRule() === 'ten') shimmy(i);
-  handView(i);
+  closeOverlay();   // v33: the cards are back, the hand is kept
 }
 /* Another player's hand opens as card backs, until Show cards is pressed. It closes again with the window. */
 let shown = null;

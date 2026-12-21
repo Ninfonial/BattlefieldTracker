@@ -526,6 +526,24 @@ body.dragging #alerts { display:none; }
 .manabar .pip > span { position:relative; padding:0 2px; background:inherit; border-radius:3px; pointer-events:none; } .pipW { background:#f5efcf; } .pipU { background:#8ec6ee; } .pipB { background:#8d8592; } .pipR { background:#f09a7f; } .pipG { background:#8fce9c; } .pipC { background:#c9c5c0; }
 .setlife { font-size:15px !important; }
 .coin { margin:0; text-align:center; font-size:30px; } .coin b { display:block; } .coin small { font-size:14px; color:var(--dim); overflow-wrap:anywhere; }
+/* v33: coins and dice. At most five are animated; every result is written out under them. */
+.chancestage { display:flex; justify-content:center; align-items:center; gap:12px; flex-wrap:wrap; min-height:96px; padding:14px 4px 6px; cursor:pointer; perspective:600px; -webkit-tap-highlight-color:transparent; }
+.chancestage .hint { color:var(--dim); }
+.coin3d { position:relative; width:64px; height:64px; transform-style:preserve-3d; }
+.coin3d .face { position:absolute; inset:0; display:grid; place-items:center; border-radius:50%; font-size:28px; font-weight:900; backface-visibility:hidden; -webkit-backface-visibility:hidden;
+  background:radial-gradient(circle at 35% 30%, #fff3c4, #e0b54a 55%, #a87a1c); color:#3a2a05; border:3px solid #8a6312; box-shadow:inset 0 0 0 4px #f4d58a66; }
+.coin3d .tails { transform:rotateX(180deg); background:radial-gradient(circle at 35% 30%, #f1f1f1, #b9bec8 55%, #6f7582); color:#22262e; border-color:#5d636e; box-shadow:inset 0 0 0 4px #ffffff55; }
+.die { display:grid; place-items:center; width:62px; height:62px; font-size:26px; font-weight:900; color:#111; background:#e8eaf0; border-radius:12px; box-shadow:0 3px 0 #9097a6, 0 6px 12px #0007; }
+.die.d20 { width:68px; height:68px; border-radius:0; clip-path:polygon(50% 0, 95% 25%, 95% 75%, 50% 100%, 5% 75%, 5% 25%); background:linear-gradient(160deg, #cfe0ff, #7f9fe0); box-shadow:none; }
+.die.rolling span { opacity:.75; }
+.die.nat20 { background:linear-gradient(160deg, #fff1b8, #e0b54a); } .die.nat1 { background:linear-gradient(160deg, #ffc2c2, #c4505a); color:#fff; }
+.chancesum { min-height:42px; } .chancesum .more { display:block; }
+.chancesum .all span.nat20 { color:var(--accent); font-weight:800; } .chancesum .all span.nat1 { color:#ff7a7a; font-weight:800; }
+.chancerecent { margin:6px 0 0; font-size:12px; color:var(--dim); display:flex; flex-direction:column; gap:1px; min-height:1em; }
+.chancerecent > span:first-child { text-transform:uppercase; letter-spacing:.06em; font-size:10px; }
+.chancerecent .line { overflow-wrap:anywhere; }
+.diepick { display:flex; gap:6px; } .diepick button { flex:1 1 0; font-weight:800; } .diepick button.on { background:var(--accent); color:#171204; }
+@media (prefers-reduced-motion: reduce) { .coin3d, .die { animation:none !important; transition:none !important; } }
 #steps { display:flex; gap:4px; align-items:center; padding:4px 6px; border-bottom:1px solid var(--line); }
 #steps .dot { margin:0 2px; } #steps button { flex:1 1 0; min-width:0; padding:2px; font-size:13px; white-space:nowrap; }
 .step.now { background:var(--accent); color:#171204; font-weight:800; }
