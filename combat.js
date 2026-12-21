@@ -7,7 +7,7 @@
      c.blk  the attacker it blocks; c.bo its place among that attacker's blockers (damage goes in that order)
      c.as   an attacker's damage split by hand: { recipient id: amount }
      c.dmg  damage marked this turn; c.dtd some of it came from deathtouch
-   S.dealt: [{ s, sf, t, tn, n }] who dealt how much to whom this turn (source name, its controller, target id, target name, amount).
+   S.dealt: [{ s, sf, t, tn, n }] who dealt how much to whom this turn (source name, its controller, target id, target name, amount); v32 `hand` = added by hand (life or commander damage).
    The Damage step shows what each line will deal; Resolve damage (Next in the Damage step) applies it all as one Undo step. */
 const ATTACK_STEP = 4, BLOCK_STEP = 5, DAMAGE_STEP = 6, MAIN2_STEP = 7;
 const inCombatStep = i => uses('phases') && stepNow() === i;
@@ -248,7 +248,7 @@ function dealtDialog() {
   for (const d of S.dealt || []) { const k = d.t; if (!byT.has(k)) byT.set(k, []); byT.get(k).push(d); }
   const rows = [...byT].map(([t, list]) => el('div', { class: 'phaserow' },
     el('div', { class: 'phasehead' }, playerOf(t) !== null ? dot(playerOf(t)) : null, el('b', {}, `${list[0].tn}: ${list.reduce((n, d) => n + d.n, 0)}`)),
-    el('p', { class: 'where' }, list.map(d => `${d.s} (${S.fields[d.sf]?.name ?? '?'}) ${d.n}`).join(', '))));
+    el('p', { class: 'where' }, list.map(d => d.hand === 'life' ? `${d.s} ${d.n}` : `${d.s} (${S.fields[d.sf]?.name ?? '?'}${d.hand ? ', by hand' : ''}) ${d.n}`).join(', '))));
   const players = [...byT.keys()].filter(t => playerOf(t) !== null).map(t => S.fields[playerOf(t)].name);
   dialog('Damage this turn', el('p', { class: 'where' }, players.length ? `Players dealt damage: ${players.join(', ')}` : 'No player was dealt damage.'), ...rows);
 }

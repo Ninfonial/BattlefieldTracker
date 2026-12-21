@@ -151,6 +151,11 @@ body.dragging #toast { opacity:0; }
 
 /* Token stacks */
 .stack.pile { height:calc(var(--ch) + var(--n) * var(--strip) + 32px); }
+.stack.pile.hastapped { width:var(--ch); }
+.stack.pile.hastapped .handle { width:var(--ch); white-space:nowrap; overflow:hidden; text-overflow:clip; font-size:min(13px, calc(var(--ch) * .125)); letter-spacing:-.2px; }
+/* A tapped card in front is shorter than the untapped ones behind it: those may reach lower, and the stack is as tall as the lowest. */
+.stack.pile.fronttapped { height:calc(max(var(--cw) + var(--n) * var(--strip), (var(--u) - 1) * var(--strip) + var(--ch)) + 32px); }
+.stack.pile.fronttapped .card.front { bottom:auto; top:calc(32px + var(--n) * var(--strip)); }
 .pile .handle { position:absolute; top:0; left:0; width:var(--cw); min-height:28px; height:28px; padding:0; font-weight:800; color:var(--accent); touch-action:none; }
 .pile .card.piled { bottom:auto; top:calc(32px + var(--i) * var(--strip)); }
 .pile .card .art { box-shadow:0 -1px 4px #000c; }

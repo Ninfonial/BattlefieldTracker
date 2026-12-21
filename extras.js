@@ -98,7 +98,21 @@ function coinDialog() {
 }
 
 /* ---------- life, commander damage, player counters, mana ---------- */
-const bumpLife = (i, d) => change(() => { S.fields[i].life += d; }, null, `life${i}`);
+/* v32: life lost or commander damage added by hand counts in "damage this turn" (S.dealt, entries with `hand`).
+   Quick taps join one Undo step, so the entry is worked out again from the board before that step: tapping back takes it away. */
+function handDealt(i, merge, key, lost, src, sf) {
+  const base = structuredClone(joinBase(merge).dealt || []);
+  return () => {
+    S.dealt = base;
+    const n = lost();
+    if (n > 0) S.dealt.push({ s: src, sf, t: `p${i}`, tn: S.fields[i].name, n, hand: key });
+  };
+}
+function bumpLife(i, d) {
+  const merge = `life${i}`, start = joinBase(merge).fields[i].life;
+  const dealt = handDealt(i, merge, 'life', () => start - S.fields[i].life, 'Life lost by hand', null);
+  change(() => { S.fields[i].life += d; dealt(); }, null, merge);
+}
 const bumpPlayer = (i, k, d) => change(() => { const pc = S.fields[i].pc; pc[k] = Math.max(0, (pc[k] || 0) + d); }, null, `pc${i}${k}`);
 /* A commander keeps its damage when it leaves and comes back, so it is named by owner and card, not by its place on the board. */
 function commanderKeys() {
@@ -117,11 +131,14 @@ function bumpCommander(i, who, d) {
   const now = S.fields[i].cd[who.key]?.n || 0;
   d = Math.max(-now, d);
   if (!d) return;
+  const merge = `cd${i}${who.key}`, start = joinBase(merge).fields[i].cd[who.key]?.n || 0;
+  const dealt = handDealt(i, merge, 'cd', () => S.fields[i].cd[who.key].n - start, who.name, who.owner);
   change(() => {
     const f = S.fields[i];
     f.cd[who.key] = { n: now + d, name: who.name, owner: who.owner };
     if (uses('life')) f.life -= d;
-  }, null, `cd${i}${who.key}`);
+    dealt();
+  }, null, merge);
 }
 const worstCommander = f => Object.values(f.cd).filter(x => x.n > 0).sort((a, b) => b.n - a.n)[0] || null;
 /* Mana: each color is split by a line down the middle. The left half takes one away, the right half adds one. */

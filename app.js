@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 31.1;
+const VERSION = 32;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -143,9 +143,13 @@ let EV = null; // what happened during the change that is running
 const note = (label, name) => EV?.moves.push([label, name]);
 /* `merge`: quick taps on the same number (life, player counters) within a few seconds become one Undo step and one log line. */
 let JOIN = {};
+// Whether a change with this merge key would join the last Undo step.
+const joins = merge => { const last = history_.at(-1); return !!merge && !!last && !redo_.length && JOIN.key === merge && JOIN.id === last.id && Date.now() - JOIN.t < 2500; };
+// The board as it was before the Undo step this merge key would join (or now, if it starts a new one).
+const joinBase = merge => joins(merge) ? JSON.parse(history_.at(-1).json) : S;
 function change(fn, label, merge = null) {
   const last = history_.at(-1);
-  const joined = !!merge && !!last && !redo_.length && JOIN.key === merge && JOIN.id === last.id && Date.now() - JOIN.t < 2500;
+  const joined = joins(merge);
   const before = joined ? last.json : JSON.stringify(S);
   EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map() };
   fn();
@@ -709,8 +713,9 @@ function legends() {
 const twins = c => Object.values(S.cards).filter(x => x.id !== c.id && x.field === c.field && inPlay(x) && !isEmblem(x) && legendType(x) && sameName(x, c));
 
 /* ---------- stacks ----------
-   Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE. */
-const identity = c => JSON.stringify([c.o, c.face, c.token, c.tcopy, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.tapped, c.phased, c.nonleg, c.fd, c.loy, c.eot, c.holds, c.flag, c.ctype,
+   Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE.
+   v32: tapped and untapped copies share a stack (tapped is not part of `identity`). */
+const identity = c => JSON.stringify([c.o, c.face, c.token, c.tcopy, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.phased, c.nonleg, c.fd, c.loy, c.eot, c.holds, c.flag, c.ctype,
   c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], c.atk, !!c.back, c.hid?.o ?? null, c.blk || null, c.dmg || 0, !!c.dtd]);
 const signature = c => JSON.stringify([c.field, c.section, identity(c)]);
 const alike = (a, b) => identity(a) === identity(b);
@@ -1189,7 +1194,10 @@ function pileOnto(ids, targetId) {
   });
 }
 const canAttach = (id, hostId) => id !== hostId && S.cards[id] && !isEmblem(S.cards[id]) && S.cards[hostId] && !isEmblem(S.cards[hostId]) && S.cards[hostId] && !S.cards[id].commander && !waiting(S.cards[hostId]) && !subtree(id).some(c => c.id === hostId) && S.cards[id].host !== hostId;
+/* The card at the bottom of an attachment chain: something dropped on an attachment goes on this card instead (v32). */
+function rootHost(id) { let c = S.cards[id]; const seen = new Set(); while (c?.host && S.cards[c.host] && !seen.has(c.id)) { seen.add(c.id); c = S.cards[c.host]; } return c?.id ?? id; }
 function attach(id, hostId) {
+  hostId = rootHost(hostId);
   if (!canAttach(id, hostId)) return;
   const name = face(S.cards[id]).n, host = face(S.cards[hostId]).n;
   change(() => {
@@ -1654,10 +1662,12 @@ function goBackDialog(steps, line) {
 
 /* ---------- compact tokens ----------
    Only how they are drawn: COMPACT_AT or more identical tokens show as one tile. */
+// v32: lands collapse into a tile too, like tokens.
+const compactKind = c => (c.token || is(c, 'Land')) && canPile(c);
 function compactSets(field, section) {
   const sets = new Map();
   for (const c of units(field, section).flat()) {
-    if (!c.token || !canPile(c)) continue;
+    if (!compactKind(c)) continue;
     const key = signature(c);
     if (!sets.has(key)) sets.set(key, []);
     sets.get(key).push(c);
@@ -1828,6 +1838,7 @@ function openCtx(x, y, id, tile = null, handle = false) {
     const top = ids.at(-1);
     if (!S.cards[top].fd) buttons.push(btn('Add copy', () => { closeCtx(); copyDialog(top); }, { class: 'add' }));
     buttons.push(btn('Open front card', () => { closeCtx(); showCard(top); }));
+    if (tappable(ids).length > 1) buttons.splice(1, 0, btn('Tap / untap how many…', () => { closeCtx(); tapSomeDialog(ids); }));
   }
   ctx = placeMenu(x, y, sel.size > 1 ? `${sel.size} selected` : face(S.cards[id]).n, buttons);
 }
@@ -1838,6 +1849,16 @@ function placeMenu(x, y, title, buttons) {
   menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
   menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
   return menu;
+}
+/* v32: tap or untap some of a stack. */
+function tapSomeDialog(ids) {
+  const l = tappable(ids);
+  if (!l.length) return;
+  const up = l.filter(c => !c.tapped), down = l.filter(c => c.tapped);
+  const many = howMany(l.length, 1);
+  const set = (from, to) => () => { const n = Math.min(many.value(), from.length); closeOverlay(); if (n) change(() => from.slice(-n).forEach(c => { S.cards[c.id].tapped = to; })); };
+  dialog(`Tap or untap: ${face(l[0]).n}`, el('p', { class: 'where' }, `${down.length} of ${l.length} tapped`), many.node,
+    el('div', { class: 'row' }, up.length ? btn('Tap', set(up, true), { class: 'add', id: 'tapsome' }) : null, down.length ? btn('Untap', set(down, false), { id: 'untapsome' }) : null));
 }
 function handleMenu(node) {
   const ids = members(node.dataset.group).map(c => c.id);
@@ -2076,17 +2097,22 @@ function attachList(rootId) {
     })),
     btn('Open ' + face(root).n, () => { closeOverlay(); showCard(rootId); }));
 }
-/* Matching tokens overlapped top to bottom, with a handle that drags them all. */
+/* Matching cards overlapped top to bottom, with a handle that drags them all.
+   v32: untapped copies behind, tapped ones in front and turned sideways; the stack is as wide as a tapped card while any is. */
 function pileNode(list) {
-  const pile = el('div', { class: 'stack pile', data: { unit: list[0].id } },
-    btn(`⠿ ×${list.length}`, null, { class: 'handle', data: { group: list[0].group }, 'aria-label': `${list.length} ${face(list[0]).n}: tap for actions, drag to move` }));
+  list = [...list.filter(c => !c.tapped), ...list.filter(c => c.tapped)];
+  const tapped = list.filter(c => c.tapped).length;
+  const pile = el('div', { class: 'stack pile' + (tapped ? ' hastapped' : '') + (list.at(-1).tapped ? ' fronttapped' : ''), data: { unit: list[0].id } },
+    btn(`⠿ ×${list.length}${tapped && tapped < list.length ? ` · ${tapped} tapped` : ''}`, null, { class: 'handle', data: { group: list[0].group },
+      'aria-label': `${list.length} ${face(list[0]).n}${tapped ? `, ${tapped} tapped` : ''}: tap for actions, drag to move` }));
   pile.style.setProperty('--n', list.length - 1);
+  pile.style.setProperty('--u', list.length - tapped);
   list.forEach((c, i) => {
     const front = i === list.length - 1;
-    const node = el('div', { class: 'card' + (front ? ' front' : ' piled') + (c.tapped ? ' dimmed' : '') + (c.phased ? ' phased' : '') + (sel.has(c.id) ? ' sel' : ''), data: { id: c.id }, 'aria-label': face(c).n },
+    const node = el('div', { class: 'card' + (front ? ' front' : ' piled') + (c.tapped ? ' tapped' : '') + (c.phased ? ' phased' : '') + (sel.has(c.id) ? ' sel' : ''), data: { id: c.id }, 'aria-label': face(c).n + (c.tapped ? ', tapped' : '') },
       el('div', { class: 'turn' }, cardImage(c)), front ? badges(c) : null, front ? fxBadge(c) : null, ownerDot(c), tokenBadge(c), creatureBadge(c),
       front ? markTag(c) : null, front ? legBadge(c) : null, front ? phaseTag(c) : null,
-      front && c.tapped ? el('span', { class: 'tappedtag' }, 'TAPPED') : null);
+      null);
     node.style.setProperty('--i', i);
     pile.append(node);
   });
@@ -2098,9 +2124,13 @@ function sectionNodes(field, section, list) {
   const sets = compactSets(field, section);
   const drawn = new Set(), out = [];
   for (const u of list) {
-    const key = u[0].token && canPile(u[0]) ? signature(u[0]) : null;
+    const key = compactKind(u[0]) ? signature(u[0]) : null;
     if (key && sets.has(key)) {
-      if (!drawn.has(key)) { drawn.add(key); out.push(compactNode(sets.get(key))); }
+      if (!drawn.has(key)) {
+        drawn.add(key);
+        // Tapped and untapped copies share stacks, but a tile shows one picture: two tiles, untapped first.
+        for (const part of [sets.get(key).filter(c => !c.tapped), sets.get(key).filter(c => c.tapped)]) if (part.length) out.push(compactNode(part));
+      }
     } else out.push(u.length > 1 ? pileNode(u) : stackNode(u[0]));
   }
   return out;
@@ -3338,7 +3368,7 @@ function tapCard({ tile, id }, add = false) {
     else toast('Pick a different card.');
   } else if (attaching) {
     const src = attaching;
-    if (src !== id && canAttach(src, id)) { attaching = null; attach(src, id); render(); }
+    if (src !== id && canAttach(src, rootHost(id))) { attaching = null; attach(src, id); render(); }
     else toast('Pick a different card.');
   } else if (selecting || add) setTimeout(() => toggleSel(tile || [id]), 0);
   else {
@@ -3446,12 +3476,15 @@ function findTarget() {
       if (!kids(c.id).length && canPile(t) && alike(c, t)) {
         if (members(t.group).length < MAX_PILE) return { kind: 'pile', node: card, onto: t.id, label: 'Add to stack' };
         // A full stack: fall through and place beside it.
-      } else if (!drag.handle && !(t.o === c.o && t.face === c.face) && canAttach(c.id, t.id)) {
+      } else if (t.host && rootHost(t.id) === c.host) {
+        return null; // another attachment of the card it already hangs on: nothing to do
+      } else if (!drag.handle && !(t.o === c.o && t.face === c.face) && canAttach(c.id, rootHost(t.id))) {
         // Near a card's left or right edge on the same field the drop reorders instead of attaching.
         const r = card.getBoundingClientRect(), fx = (drag.x - r.left) / (r.width || 1);
         if (t.field === c.field && !card.classList.contains('attached') && (fx < .22 || fx > .78)) continue;
-        // A different card: attach. The same card with differences is placed beside it instead.
-        return { kind: 'attach', node: card, host: t.id, label: `Attach to ${face(t).n}` };
+        // A different card: attach to the main card under it. The same card with differences is placed beside it instead.
+        const root = S.cards[rootHost(t.id)];
+        return { kind: 'attach', node: document.querySelector(`#board .card[data-id="${root.id}"]`) || card, host: root.id, label: `Attach to ${face(root).n}` };
       }
       continue;
     }

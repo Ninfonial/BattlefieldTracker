@@ -49,7 +49,8 @@ counter and graveyard. Life, mana, library and more are optional: see
    section or pile.
  - Drop a card on a creature to attach an aura or equipment. It shows as a
    thin tab on the card's edge; tap a tab or the clip badge to list them.
- - Identical tokens stack. Drag the handle (x N) to move the whole stack.
+ - Identical cards (tokens, lands) stack, up to 5; tapped copies turn
+   sideways in front. Drag the handle (x N) to move the whole stack.
 
 
 6. WHEN THINGS DIE

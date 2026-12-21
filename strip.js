@@ -210,8 +210,8 @@ function srcTarget(s) {
     }
     const card = n.closest('#board .card');
     if (card && auraCard(s.o) && !s.back) {
-      const t = S.cards[card.dataset.id];
-      if (t && !isEmblem(t) && !waiting(t)) return { kind: 'src', node: card, dest: 'field', host: t.id, field: t.field, label: `Attach to ${face(t).n}` };
+      const t = S.cards[rootHost(card.dataset.id)];
+      if (t && !isEmblem(t) && !waiting(t)) return { kind: 'src', node: document.querySelector(`#board .card[data-id="${t.id}"]`) || card, dest: 'field', host: t.id, field: t.field, label: `Attach to ${face(t).n}` };
     }
     if (n.closest('.zcmd')) return null;
     const place = n.closest('.drop, #board .field');

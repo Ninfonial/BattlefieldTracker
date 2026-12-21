@@ -70,9 +70,9 @@ Every field has its own buttons:
 - **Double-tap a card** (or double-click) to tap or untap it.
 - **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Remove.
 - **Press, hold a moment, then drag** to move a card to another field or section, or onto a pile in the strip.
-- **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind.
+- **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind. Dropped on something already attached (say an Aura on a creature's Equipment), it goes on the creature underneath.
 - **Attachments are tucked**: the card keeps its size, and each attachment shows as a tab in its color with its name written sideways (cut short) on the card's right edge (along the bottom, name across, when tapped); up to four tabs, the 📎 badge under the name has the count. Another player's Aura or Equipment has a red edge and its owner's dot. Tap a tab or the 📎 badge to list them (point at a row to see the card, tap it to open it, or Detach); drag a tab to pull that card off.
-- Identical tokens **stack**. Drag the **⠿ ×N** handle to move the whole stack.
+- Identical cards (tokens, lands…) **stack**, up to 5. Tapped copies stay in the stack, turned sideways in front (**⠿ ×5 · 2 tapped**). Double tap a copy to tap or untap it; the handle's menu has *Tap / untap how many…*. Drag the handle to move the whole stack. 11 or more identical tokens or lands become one **×N** tile (tapped ones a second tile).
 - Small colored dots show **who owns** a card on someone else's field.
 
 ### The card strip
@@ -182,7 +182,7 @@ Always there:
   - **Block:** draw a line from a defending creature to an attacker. The attacker's line now ends at its blocker(s); flying and menace give a warning.
   - **Damage:** each line shows how much damage it will deal (first strike / double strike, trample, deathtouch count). With several blockers or trample, tap the number to split the damage by hand.
   - **Resolve damage** (Next in the Damage step): life (with Life totals on), commander damage (with Commander damage on), loyalty, damage marked on creatures (💥), lifelink. One Undo step. Creatures and planeswalkers with lethal damage are listed with **Destroy**; nothing is moved by itself.
-  - Click a combat line to take that attack or block back. Marked damage and the **💥 damage this turn** chip (who dealt how much to whom) clear when the turn ends. Mark damage by hand in the enlarged card.
+  - Click a combat line to take that attack or block back. Marked damage and the **💥 damage this turn** chip (who dealt how much to whom; life lost and commander damage added by hand count too) clear when the turn ends. Mark damage by hand in the enlarged card.
 - **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
 - **Boosts** and **notes** can last until end of turn, until a player's next turn, or until removed. A boost that lasts until removed is listed on the enlarged card with ✕ to take it off.
 - A card moved to another field can be set to go back **at end of turn**.
