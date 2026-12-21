@@ -93,7 +93,7 @@ function stripNode(i) {
       on ? handFan(i) : el('div', { class: 'zremove', data: { drop: 'remove' } }, 'Remove')),
     on ? zpile(i, 'lib', 'Library', lib.length, lib.length ? top ? cardImage(stub(top, i)) : cardBack() : null,
       { ...openOn(() => tapLibrary(i)), title: 'Click to draw, hold to open, right-click for more', 'aria-label': `Library: ${lib.length}`, data: lib.length ? { src: 'lib', i, at: 0 } : { i } }) : null,
-    pile('grave', 'Grave'), pile('exile', 'Exile'), commandZone(i));
+    pile('grave', 'Grave'), pile('exile', 'Exile'), el('div', { class: 'cmdwrap' }, manaTray(i), commandZone(i)));
 }
 
 /* ---------- the fan under the mouse ----------

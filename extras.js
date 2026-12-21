@@ -247,14 +247,46 @@ function bumpCommander(i, who, d) {
   }, null, merge);
 }
 const worstCommander = f => Object.values(f.cd).filter(x => x.n > 0).sort((a, b) => b.n - a.n)[0] || null;
-/* Mana: each color is split by a line down the middle. The left half takes one away, the right half adds one. */
+/* v34: mana is a floating column above the commander zone (strip.js stripNode): a circle per colour showing the amount,
+   − on its left and + on its right, no panel behind it. A thin handle under it folds the column down and opens it again.
+   Open or folded is kept per field on this device (MANA_TRAY), not in the game and not in Undo. */
 const bumpMana = (i, k, d) => { const m = S.fields[i].mana; m[k] = Math.max(0, (m[k] || 0) + d); persist(); render(); };
-function manaPip(f, i, k) {
-  const b = btn(el('span', {}, String(f.mana[k] || 0)), e => {
-    const r = b.getBoundingClientRect();
-    bumpMana(i, k, e.clientX < r.left + r.width / 2 ? -1 : 1);
-  }, { class: `pip pip${k}`, title: 'Left half: take one away. Right half: add one.', 'aria-label': `${f.name}: ${k} mana, ${f.mana[k] || 0} now. Left half takes one away, right half adds one.` });
-  return b;
+const MANA_TRAY = 'battlefield-manatray-v1';
+const MANA_NAMES = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green', C: 'colorless' };
+const manaShut = i => !!readStore(MANA_TRAY, {})[i];
+function toggleManaTray(i) { const t = readStore(MANA_TRAY, {}); if (t[i]) delete t[i]; else t[i] = 1; writeStore(MANA_TRAY, t); render(); }
+function manaTray(i) {
+  if (!uses('mana')) return null;
+  const f = S.fields[i], shut = manaShut(i);
+  const rows = shut ? [] : MANA.map(k => {
+    const n = f.mana[k] || 0, name = MANA_NAMES[k];
+    return el('div', { class: 'mrow' },
+      btn('−', () => bumpMana(i, k, -1), { class: 'mstep', 'aria-label': `${f.name}: one less ${name} mana` }),
+      el('output', { class: `mpip mpip${k}` + (n ? '' : ' zero'), 'aria-label': `${f.name}: ${n} ${name} mana` }, String(n)),
+      btn('+', () => bumpMana(i, k, 1), { class: 'mstep', 'aria-label': `${f.name}: one more ${name} mana` }));
+  });
+  return el('div', { class: 'manatray' + (shut ? ' shut' : '') }, ...rows,
+    btn(shut ? '⌄' : '⌃', () => toggleManaTray(i), { class: 'mhandle', 'aria-expanded': String(!shut), 'aria-label': `${f.name}: ${shut ? 'open' : 'fold'} the mana tracker` }));
+}
+/* On a short field the open column would reach into the header: the circles shrink until it stops at the top of the field's cards.
+   Below MANA_MIN it becomes two columns of three (W U B, R G C) and the circles grow back as far as that fits (not below MANA_MIN2).
+   Heights: n rows of circles, n - 1 gaps of a quarter circle, the handle (its margin is .08 of a circle). */
+const MANA_MIN = 20, MANA_MIN2 = 16;
+function fitManaTrays() {
+  for (const t of document.querySelectorAll('#board .manatray:not(.shut)')) {
+    t.style.removeProperty('--mp'); t.classList.remove('two');
+    const body = t.closest('.field')?.querySelector('.body');
+    if (!body) continue;
+    const box = () => t.getBoundingClientRect();
+    const room = box().bottom - body.getBoundingClientRect().top - 4;
+    if (box().height <= room) continue;
+    const natural = t.querySelector('.mpip').getBoundingClientRect().width;
+    const per = rows => rows + (rows - 1) * .25 + .08, fixed = box().height - natural * per(6);
+    const one = Math.floor((room - fixed) / per(6));
+    if (one >= MANA_MIN) { t.style.setProperty('--mp', one + 'px'); continue; }
+    t.classList.add('two');
+    t.style.setProperty('--mp', Math.max(MANA_MIN2, Math.min(natural, Math.floor((room - fixed) / per(3)))) + 'px');
+  }
 }
 /* v24: commander damage and player counters live in a tray that drops down under the life total (the tab under it),
    or under a small tray button when Life totals is off. Tapping the life number opens a small box with By and Set to. */
@@ -279,10 +311,7 @@ function playerBar(i) {
     b.className = 'pmore' + (open ? ' open' : '');
     row.push(b);
   }
-  const mana = uses('mana') ? el('div', { class: 'manabar' },
-    ...MANA.map(k => manaPip(f, i, k)),
-    btn('✕', () => { f.mana = {}; persist(); render(); }, { 'aria-label': `${f.name}: empty mana` })) : null;
-  return row.length || mana ? el('div', { class: 'pbar' + (lost ? ' lost' : '') }, row.length ? el('div', { class: 'prow' }, ...row) : null, mana) : null;
+  return row.length ? el('div', { class: 'pbar' + (lost ? ' lost' : '') }, el('div', { class: 'prow' }, ...row)) : null;
 }
 function toggleTray(i) { trayOpen = trayOpen === i ? null : i; render(); }
 function closeTray() { if (trayOpen === null) return; trayOpen = null; render(); }
@@ -1421,7 +1450,8 @@ function initExtras() {
   $('#features').addEventListener('click', featuresDialog);
   $('#cleararrows').addEventListener('click', clearArrows);
   document.addEventListener('scroll', moveArrows, true);
-  window.addEventListener('resize', () => { fitHeaders(); placeStack(); moveArrows(); drawTray(); });
+  new ResizeObserver(() => fitManaTrays()).observe($('#board'));
+  window.addEventListener('resize', () => { fitHeaders(); fitManaTrays(); placeStack(); moveArrows(); drawTray(); });
   watchArrows();
   document.addEventListener('scryfall-slow', () => toast('Scryfall asked the app to slow down. Lookups go on in 30 seconds.', 4000));
   $('#stackbtn').addEventListener('click', () => stackOpen ? closeStack() : openStack());

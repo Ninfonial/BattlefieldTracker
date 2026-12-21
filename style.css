@@ -519,11 +519,23 @@ body.dragging #alerts { display:none; }
 .prow { display:flex; gap:4px; flex:1 1 200px; min-width:0; }
 .lifebox { display:flex; gap:3px; flex:1 1 auto; } .lifebox button { min-width:38px; font-weight:800; font-size:18px; padding:0 4px; } .lifebox .lifenum { flex:1 1 auto; font-size:20px; min-width:70px; white-space:nowrap; }
 .pmore { display:flex; flex-wrap:nowrap; white-space:nowrap; align-items:center; justify-content:center; flex:0 1 auto; min-width:0; font-size:12px; color:var(--dim); padding:2px 8px; }
-.manabar { display:flex; gap:3px; flex:1 1 230px; } .manabar button { flex:1 1 0; min-width:0; padding:0 2px; font-weight:800; white-space:nowrap; } .manabar .toggle { flex:2 1 0; font-size:12px; }
-.pip { color:#111; border-color:#0009; }
-.manabar .pip { position:relative; }
-.manabar .pip::before { content:''; position:absolute; left:calc(50% - 1px); top:3px; bottom:3px; width:2px; background:#3d424c; pointer-events:none; }   /* left half −, right half + */
-.manabar .pip > span { position:relative; padding:0 2px; background:inherit; border-radius:3px; pointer-events:none; } .pipW { background:#f5efcf; } .pipU { background:#8ec6ee; } .pipB { background:#8d8592; } .pipR { background:#f09a7f; } .pipG { background:#8fce9c; } .pipC { background:#c9c5c0; }
+/* v34: the mana tracker floats above the commander zone (extras.js manaTray): circles with the amount, bare − and +, no panel.
+   --mp: circle size, half the strip's card width. The thin handle folds the column down and opens it again. */
+.cmdwrap { position:relative; display:flex; align-items:flex-end; flex:none; }
+.manatray { --mp:clamp(24px, calc(var(--sw) * .5), 52px); position:absolute; bottom:100%; left:7px; right:0; display:flex; flex-direction:column; align-items:center; gap:calc(var(--mp) * .25); padding-bottom:4px; pointer-events:none; }
+.manatray.shut { gap:0; }
+.manatray.two { left:auto; right:0; display:grid; grid-template-rows:repeat(3, auto); grid-auto-flow:column; justify-items:center; column-gap:6px; }
+.manatray.two .mhandle { grid-row:4; grid-column:1 / -1; width:100%; max-width:none; }
+.mrow { display:flex; align-items:center; justify-content:center; gap:2px; }
+.manatray .mstep { min-height:0; min-width:22px; width:calc(var(--mp) * .62); height:var(--mp); padding:0; background:none; border:0; border-radius:6px; color:#fff; font-size:max(16px, calc(var(--mp) * .62)); font-weight:800; line-height:1; text-shadow:0 0 3px #000, 0 0 2px #000; pointer-events:auto; }
+.manatray .mstep:active { background:#ffffff26; }
+.mpip { width:var(--mp); height:var(--mp); flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center; font-weight:900; font-size:max(11px, calc(var(--mp) * .52)); line-height:1; color:#fff;
+  -webkit-text-stroke:max(1px, calc(var(--mp) * .045)) #111; paint-order:stroke fill; text-shadow:0 1px 1px #000a; box-shadow:inset 0 calc(var(--mp) * -.09) calc(var(--mp) * .12) #0006, inset 0 calc(var(--mp) * .06) calc(var(--mp) * .08) #fff6, 0 1px 4px #000c; pointer-events:none; user-select:none; }
+.mpipW { background:radial-gradient(circle at 38% 30%, #fffbe3, #ecd77f 70%, #c9b25a); } .mpipU { background:radial-gradient(circle at 38% 30%, #7cc0ff, #1a6fd0 70%, #0f4f9c); }
+.mpipB { background:radial-gradient(circle at 38% 30%, #8a7f76, #463d37 70%, #2c2622); } .mpipR { background:radial-gradient(circle at 38% 30%, #ff8a66, #d42412 70%, #a01208); }
+.mpipG { background:radial-gradient(circle at 38% 30%, #7ddb8b, #23883a 70%, #165f27); } .mpipC { background:radial-gradient(circle at 38% 30%, #ffffff, #c6c6c6 70%, #9a9a9a); }
+.manatray .mhandle { width:calc(100% - 4px); max-width:calc(var(--sw) + 24px); min-height:0; height:14px; margin-top:calc(var(--mp) * .08); padding:0; border:0; border-radius:5px; background:#2c3240e6; color:#dfe5ef; font-size:12px; line-height:14px; pointer-events:auto; }
+.manatray.shut .mhandle { margin-top:0; }
 .setlife { font-size:15px !important; }
 .coin { margin:0; text-align:center; font-size:30px; } .coin b { display:block; } .coin small { font-size:14px; color:var(--dim); overflow-wrap:anywhere; }
 /* v33: coins and dice. At most five are animated; every result is written out under them. */
@@ -649,13 +661,12 @@ body.dragging .fan::before { content:""; position:absolute; left:50%; top:0; bot
 body.targeting #arrows .hit { pointer-events:none; } body.targeting .field { cursor:crosshair; }
 
 /* ---------- v21 ---------- */
-/* Life, counters and mana between Exile and End turn, when all of it fits there (fitHeaders in extras.js). Otherwise the row under the header. */
+/* Life and counters between Exile and End turn, when all of it fits there (fitHeaders in extras.js). Otherwise the row under the header. */
 .field header .pbar { order:2; flex:none; flex-wrap:nowrap; margin-left:4px; padding:0; border:0; border-radius:6px; }
-.field header .pbar .prow, .field header .manabar, .field header .lifebox, .field header .pmore { flex:none; }
+.field header .pbar .prow, .field header .lifebox, .field header .pmore { flex:none; }
 .field header .pbar button { min-height:32px; }
 .field header .lifebox button { min-width:30px; } .field header .lifebox .lifenum { min-width:58px; font-size:17px; padding:0 5px; }
 .field header .pmore { flex-wrap:nowrap; white-space:nowrap; }
-.field header .manabar button { flex:none; min-width:40px; padding:0 4px; } .field header .manabar .toggle { min-width:56px; }
 .field.fitting header { flex-wrap:nowrap; } .field.fitting header .ident { flex:none; }
 /* The large picture of the card under the mouse (preview.js). Never in the way: it takes no clicks. */
 #peek { --ph:min(92dvh, max(52dvh, 520px), calc(46vw * 1.396)); position:fixed; z-index:45; top:50%; height:var(--ph); width:calc(var(--ph) / 1.396); transform:translateY(-50%); pointer-events:none; border-radius:4.6% / 3.3%; box-shadow:0 8px 34px #000d; }
