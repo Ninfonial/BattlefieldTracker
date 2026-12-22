@@ -593,7 +593,7 @@ textarea { font:inherit; color:var(--ink); background:#252a34; border:1px solid 
 @property --sh { syntax:"<length>"; inherits:true; initial-value:70px; }
 /* The strip lies over the bottom of the field, which runs on behind it. --cut: how much of its cards is below the field's edge.
    Its empty parts let the mouse through to the field. The field scrolls far enough for its last cards to clear the strip. */
-.strip, .field .body { --sw:clamp(32px, min(calc(var(--basecw) * .82), 9.6cqw), 104px); --sh:calc(var(--sw) * 1.396); --cut:calc(var(--sh) * .45); }
+.strip, .field .body { --sw:clamp(32px, 9.6cqw, 104px); --sh:calc(var(--sw) * 1.396); --cut:calc(var(--sh) * .45); }
 .strip { position:absolute; left:0; right:0; bottom:calc(var(--cut) * -1); z-index:3; display:flex; align-items:flex-end; gap:5px; padding:3px 5px 0; pointer-events:none; }
 .strip button, .strip .zpile, .strip .zcmd, .hcard, .fanempty { pointer-events:auto; }
 .field .body { padding-bottom:calc(var(--sh) - var(--cut) + 32px); }
@@ -773,7 +773,7 @@ body.onefield #top { display:none; }
 body.onefield #board { padding-top:max(6px, env(safe-area-inset-top)); }
 .field header.onebar { gap:4px 5px; padding:4px 6px; }
 .field header.onebar button { min-height:34px; padding:1px 8px; font-size:13px; white-space:nowrap; }
-.field header.onebar .ident { max-width:14em; }
+.field header.onebar .ident { flex:0 1 auto; max-width:14em; } .field.fitting header.onebar .ident { flex:none; }
 .field header.onebar.tight { gap:3px; flex-wrap:nowrap; } .field header.onebar.tight .ident { flex:0 1 auto; min-width:6.5em; } .field.fitting header.onebar.tight .ident { flex:none; max-width:6.5em; min-width:0; } .field header.onebar.tight button { padding:1px 5px; }
 .field header.onebar.tight .barleft, .field header.onebar.tight .barmid { gap:2px; } .field header.onebar.tight .lifenum { min-width:50px; }
 .field header.onebar .pbar { order:1; margin-left:0; }

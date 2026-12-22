@@ -1528,7 +1528,8 @@ function barMenu(node) {
 /* Card size: all fields use S.size as always; full screen has its own, Auto unless A− / A+ was used there. */
 function fullFixed() { const n = readStore(FULL_SIZE, {}).n; return Number.isInteger(n) && SIZES[n] ? n : null; }
 function shownSize() { return focus === null ? S.size : fullFixed() ?? autoSize; }
-function setCardSize(n) { for (const v of ['--cw', '--basecw']) document.documentElement.style.setProperty(v, SIZES[n] + 'px'); }
+/* Field cards only (v39): the hand, piles and mana circles (--sw in style.css) go by the field's width. */
+function setCardSize(n) { document.documentElement.style.setProperty('--cw', SIZES[n] + 'px'); }
 function sizeStep(d) {
   const n = Math.max(0, Math.min(SIZES.length - 1, shownSize() + d));
   if (focus === null) { S.size = n; persist(); } else writeStore(FULL_SIZE, { n });

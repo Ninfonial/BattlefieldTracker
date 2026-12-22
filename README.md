@@ -51,7 +51,7 @@ To refresh later, open **Card data → Update from Scryfall**. Do this once when
 - Choose **Players** (4 to 8) in the top bar.
 - Rename a field with **⋯ → Rename…** in its header. Tapping a player's name shows that field full screen (**9** on the keyboard shows the active player's field).
 - **Seating** matches the screen to your real table: pick seats on the left and right ends and how many sit along the top. Seats are numbered clockwise from the top left.
-- **A− / A+** make cards smaller or larger so everyone can read them across the table.
+- **A− / A+** make the cards on the fields smaller or larger so everyone can read them across the table. The hand, library, graveyard, exile and commander zone keep their size.
 - **Full screen** (**⛶** in a field's header, or tap the name) puts everything on one bar. **☰** at its right end holds the rest of the top bar.
   - **Follow** moves full screen to whoever's turn it is. You can still look at another player; it moves again at the next turn. Closing full screen switches it off.
   - Card size there is separate from the size with all fields showing. **Auto** picks the largest cards that fit; **A− / A+** (in ☰) set a fixed size.
