@@ -52,6 +52,9 @@ To refresh later, open **Card data → Update from Scryfall**. Do this once when
 - Rename a field with **⋯ → Rename…** in its header. Tapping a player's name shows that field full screen (**9** on the keyboard shows the active player's field).
 - **Seating** matches the screen to your real table: pick seats on the left and right ends and how many sit along the top. Seats are numbered clockwise from the top left.
 - **A− / A+** make cards smaller or larger so everyone can read them across the table.
+- **Full screen** (**⛶** in a field's header, or tap the name) puts everything on one bar. **☰** at its right end holds the rest of the top bar.
+  - **Follow** moves full screen to whoever's turn it is. You can still look at another player; it moves again at the next turn. Closing full screen switches it off.
+  - Card size there is separate from the size with all fields showing. **Auto** picks the largest cards that fit; **A− / A+** (in ☰) set a fixed size.
 
 ### Add things
 Every field's header is one row: the player's dot and name (♛ on the monarch), life when it fits, then its own buttons. **End turn** shows only on the field whose turn it is. Each field is faintly tinted in its player's colour.
@@ -133,6 +136,7 @@ Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even 
 | **N** | Create a token | **O** | Flip a coin |
 | **1 – 8 / 9 / 0** | One player full size / the active player / all | **[ / ]** | Smaller / bigger cards |
 | **Shift+G / Shift+E** | View graveyard / exile | **I** | List of shortcuts |
+| **Y** | Full screen follows the active player | **M** | Open / fold the active player's mana tracker ¹ |
 | **Q** | Next phase ¹ | **K** | Send to the stack ¹ |
 | **D / S / V / P** | Draw, shuffle, view library, look at the top ¹ | **H / L / B** | To hand, library top, library bottom ¹ |
 
@@ -198,7 +202,7 @@ Always there:
 | **Loyalty and defense** | Planeswalkers and battles start at their printed number, with a +/- stepper. Red at 0. |
 | **Devotion gods** | Thassa, Purphoros and friends switch between creature and enchantment on their own. |
 | **Phasing** | Phased cards are dimmed, give no effects, and are skipped by mass destroy and exile. Attachments phase with their host. |
-| **Monarch** | A crown checkbox beside each player name. Only one at a time. |
+| **Monarch** | Set it in a field's **⋯** menu; a ♛ shows beside the name. Only one at a time. |
 | **Face-down cards** | A 2/2 with no name. **Turn face up** when revealed; if it dies unseen, you are asked what it was (or Skip). |
 | **Token copies** | Helm of the Host and Splinter Twin copy the creature they are attached to; Kiki-Jiki style cards let you pick which creature to copy. |
 

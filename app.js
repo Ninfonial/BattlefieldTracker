@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 35;
+const VERSION = 36;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -2152,17 +2152,22 @@ function fieldNode(i, seat) {
   const active = S.active === i;
   // v35: one quiet row. The count, the monarch tick box and the field-wide buttons are gone from here: Counters, Boost,
   // the monarch, Destroy and Exile are in ⋯ (strip.js moreMenu). End turn only on the active field, the crown only on the monarch's.
+  // v36: full screen has one bar: this header, with the top bar's most used buttons in .barleft and .barmid (extras.js fillBar).
+  const full = focus === i;
   return el('article', { class: 'field' + (S.monarch === i ? ' monarch' : '') + (active ? ' active' : ''), data: { field: i }, style: (seat ? `grid-column:${seat.col};grid-row:${seat.row};` : '') + `--pc:${COLORS[i][1]}` },
-    el('header', {},
+    el('header', full ? { class: 'onebar' } : {},
       el('div', { class: 'ident' }, dot(i),
         // The monarch banner: from just right of the dot up to the buttons.
         el('div', { class: 'mbanner' },
           el('button', { type: 'button', class: 'name', title: focus === i ? 'Back to all fields' : 'Show this field full screen',
             onclick: () => { focus = focus === i ? null : i; render(); } }, f.name),
           S.monarch === i ? el('span', { class: 'crown', title: 'Monarch', 'aria-label': `${f.name} is the monarch` }, '♛') : null)),
+      full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
       active ? btn('End turn', () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
         { class: 'zoom', 'aria-label': focus === i ? 'Back to all fields' : 'Show this field full screen' }),
+      full ? btn('Follow', toggleFollow, { class: 'follow', 'aria-pressed': String(follow), title: 'Full screen moves to whoever’s turn it is' }) : null,
+      full ? btn('☰', e => barMenu(e.currentTarget), { class: 'barmenubtn', title: 'Everything else from the top bar', 'aria-label': 'More buttons' }) : null,
       el('div', { class: 'tools' },
         btn('+ Card', () => openSearch(i, false), { class: 'add' }),
         btn('+ Token', () => openSearch(i, true), { class: 'token' }),
@@ -2175,9 +2180,9 @@ function render() {
   const board = $('#board');
   const scrolls = [...board.querySelectorAll('.field')].map(n => [n.dataset.field, n.querySelector('.body').scrollTop]);
   const top = board.scrollTop;
-  document.documentElement.style.setProperty('--cw', SIZES[S.size] + 'px');
-  document.documentElement.style.setProperty('--basecw', SIZES[S.size] + 'px');
   if (focus !== null && focus >= S.players) focus = null;
+  followTurn();
+  setCardSize(shownSize());
   const list = focus === null ? [...Array(S.players).keys()] : [focus];
   const table = focus === null;
   const seats = table ? seatMap() : null;
@@ -2186,7 +2191,9 @@ function render() {
     board.style.setProperty('--cols', seats.cols);
     board.style.setProperty('--rows', `repeat(${seats.rows}, minmax(300px, 1fr))`);
   }
+  barHome();
   board.replaceChildren(...list.map(i => fieldNode(i, seats?.seats[i])));
+  fillBar();
   fitHeaders();
   fitManaTrays();
   syncBack();
@@ -3611,8 +3618,8 @@ $('#players').addEventListener('change', e => {
   if (hidden) toast(`${hidden} card(s) on hidden fields are kept and return if you add players.`);
 });
 $('#seating').addEventListener('click', seatingDialog);
-$('#smaller').addEventListener('click', () => { S.size = Math.max(0, S.size - 1); persist(); render(); });
-$('#bigger').addEventListener('click', () => { S.size = Math.min(SIZES.length - 1, S.size + 1); persist(); render(); });
+$('#smaller').addEventListener('click', () => sizeStep(-1));
+$('#bigger').addEventListener('click', () => sizeStep(1));
 $('#undo').addEventListener('click', undo);
 $('#redo').addEventListener('click', redo);
 $('#dir').addEventListener('click', reverseOrder);

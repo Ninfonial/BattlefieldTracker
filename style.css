@@ -763,3 +763,33 @@ body.targeting #arrows .dmgtag { pointer-events:none; }
 .field header { background:color-mix(in srgb, var(--pc, transparent) 7%, var(--panel)); }
 .pilehead .pilesort { margin-left:auto; min-height:36px; padding:2px 6px; font-size:14px; }
 .field header div.ident { min-width:min(7em, 100%); }   /* a short name wraps the buttons to a second row instead of shrinking to "P." */
+
+/* ---------- v36: one field full screen: one bar, ☰, card flash ----------
+   dot · name · life ⌄ · Undo ↷ Select (Triggers Find Log on a wide screen) … step · turn … + Card · + Token · ⋯ · End turn · Follow · ✕ · ☰ */
+body.onefield #top { display:none; }
+body.onefield #board { padding-top:max(6px, env(safe-area-inset-top)); }
+.field header.onebar { gap:4px 5px; padding:4px 6px; }
+.field header.onebar button { min-height:34px; padding:1px 8px; font-size:13px; white-space:nowrap; }
+.field header.onebar .ident { max-width:14em; }
+.field header.onebar.tight { gap:3px; flex-wrap:nowrap; } .field header.onebar.tight .ident { flex:0 1 auto; min-width:6.5em; } .field.fitting header.onebar.tight .ident { flex:none; max-width:6.5em; min-width:0; } .field header.onebar.tight button { padding:1px 5px; }
+.field header.onebar.tight .barleft, .field header.onebar.tight .barmid { gap:2px; } .field header.onebar.tight .lifenum { min-width:50px; }
+.field header.onebar .pbar { order:1; margin-left:0; }
+.barleft, .barmid { display:flex; align-items:center; gap:4px; flex:none; }
+.barleft { order:2; } .barmid { order:3; margin-left:auto; }
+.barleft > button, .barmid > #cleararrows, .field header.onebar .follow, .field header.onebar .barmenubtn { background:transparent; border-color:var(--line); }
+.field header.onebar .tools .add { border-color:var(--line); color:inherit; }
+.field header.onebar .follow { order:6; } .field header.onebar .zoom { order:7; } .field header.onebar .barmenubtn { order:8; min-width:34px; }
+.field header.onebar .follow[aria-pressed="true"] { background:#1f5f6b; border-color:#39a0b0; color:#e6fbff; }
+.lifecol.side { flex-direction:row; align-items:center; gap:3px; } .lifecol.side .lifebox { flex:1 1 auto; }
+.lifecol.side .traytab { width:30px; border-radius:8px; font-size:15px; flex:none; }
+.field header.onebar .lifecol.side .traytab { height:34px; min-height:34px !important; background:transparent; } .field header.onebar .lifecol.side .traytab.open { background:#3b4050; }
+.field > .pbar .lifecol.side .traytab { height:36px; }
+@media (max-width:1000px) { .field header.onebar .barmid { margin-left:0; flex:0 1 auto; flex-wrap:wrap; } }
+#ctx.barmenu { display:grid; grid-template-columns:1fr 1fr; width:min(290px, calc(100vw - 8px)); }
+#ctx.barmenu .ctxhead, #ctx.barmenu .barrow, #ctx.barmenu .menusep { grid-column:1 / -1; }
+.barrow { display:flex; align-items:center; gap:4px; padding:0 4px; } .barrow span { flex:1; } #ctx .barrow button { text-align:center; min-width:42px; }
+#ctx .autosize[aria-pressed="true"] { background:#1f5f6b; border-color:#39a0b0; }
+.pingring { position:absolute; inset:-7px; z-index:9; border:3px solid var(--ping); border-radius:9px; pointer-events:none; opacity:0; animation:pingflash 1.5s linear both; }
+@keyframes pingflash { 0%, 9.99% { opacity:1; } 10%, 19.99% { opacity:0; } 20%, 29.99% { opacity:1; } 30%, 39.99% { opacity:0; } 40%, 50% { opacity:1; } 100% { opacity:0; } }
+@keyframes pingfade { from { opacity:1; } to { opacity:0; } }
+@media (prefers-reduced-motion:reduce) { .pingring { animation-name:pingfade; } }

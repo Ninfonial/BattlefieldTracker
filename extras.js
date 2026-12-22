@@ -311,6 +311,8 @@ function playerBar(i) {
     btn(`♥ ${f.life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${f.name}: ${f.life} life. Tap to change by more or set it` }),
     btn('+', () => bumpLife(i, 1), { 'aria-label': `${f.name}: life plus one` })),
     hasTray() ? tab(el('span', { class: 'caret' }, open ? '⌃' : '⌄')) : null));
+  // v36: full screen has the tab beside the + instead of under the life total.
+  if (focus === i && row.length) row[0].classList.add('side');
   // v25: no chips beside the life total (the tray shows the same). Without a life total there is no tab to hang it on,
   // so a small button in its place opens the tray.
   if (hasTray() && !uses('life')) {
@@ -1396,7 +1398,7 @@ function resetExtras() {
 
 /* ---------- keyboard ---------- */
 const SHORTCUTS = [
-  ['Turn and view', [['Space', 'End turn'], ['Q', 'Next phase', 'phases'], ['U', 'Untap all, active player'], ['1 – 8', 'Show one player full size'], ['9', 'Show the active player full size'], ['0', 'Show all players'], ['[  ]', 'Smaller / bigger cards'],
+  ['Turn and view', [['Space', 'End turn'], ['Q', 'Next phase', 'phases'], ['U', 'Untap all, active player'], ['1 – 8', 'Show one player full size'], ['9', 'Show the active player full size'], ['Y', 'Full screen follows the active player (on / off)'], ['0', 'Show all players'], ['[  ]', 'Smaller / bigger cards'], ['M', 'Open / fold the active player’s mana tracker', 'mana'],
     ['Shift+G', 'View graveyard *'], ['Shift+E', 'View exile *'], ['N', 'Create a token *'], ['O', 'Flip a coin'], ['I', 'This list'], ['Esc', 'Close, or clear the selection']]],
   ['Cards under the mouse, or selected', [['T', 'Tap / untap'], ['F', 'Flip a double-faced card'], ['Z', 'Turn face down / up'], ['X', 'Make a token copy'], ['W', 'Draw lines, then click a card or a player’s field'], ['K', 'To the stack (also from the hand)', 'stack'],
     ['G', 'To graveyard'], ['E', 'To exile'], ['R', 'Remove'], ['H', 'To hand', 'library'], ['L', 'To library top', 'library'], ['B', 'To library bottom', 'library'], ['Ctrl+A', 'Select all *']]],
@@ -1430,13 +1432,14 @@ function globalKey(e, key, ctrl) {
   const i = keyField();
   if (e.shiftKey && (key === 'g' || key === 'e')) { if (!e.repeat) pileView(key === 'g' ? 'grave' : 'exile', i); return true; }
   if (e.shiftKey && /^[a-z]$/.test(key)) return false;
-  if (key === '[' || key === ']') { S.size = Math.max(0, Math.min(SIZES.length - 1, S.size + (key === ']' ? 1 : -1))); persist(); render(); return true; }
+  if (key === '[' || key === ']') { sizeStep(key === ']' ? 1 : -1); return true; }
   if (/^[0-9]$/.test(key)) {
     const p = key === '9' ? S.active : Number(key) - 1;   // v35: 9 = whoever's turn it is
     if (p < S.players) { focus = p < 0 || focus === p ? null : p; render(); }
     return true;
   }
-  const run = { u: () => untapField(S.active), o: coinDialog, i: shortcutsDialog, n: () => openSearch(i, true),
+  const run = { u: () => untapField(S.active), o: coinDialog, i: shortcutsDialog, n: () => openSearch(i, true), y: toggleFollow,
+    ...(uses('mana') ? { m: () => { const f = manaKeyField(); if (f !== null) toggleManaTray(f); } } : {}),
     ...(uses('phases') ? { q: nextStep } : {}),
     ...(uses('library') ? { d: () => { drawCards(i, 1); }, s: () => shuffleLibrary(i), v: () => S.zones.lib[i].length ? searchLibrary(i) : libraryView(i), p: () => topDialog(i) } : {}) };
   if (!Object.hasOwn(run, key)) return false;
@@ -1450,16 +1453,141 @@ function topDialog(i) {
   dialog(`Look at the top: ${S.fields[i].name}`, many.node, btn('Look', () => peekView(i, 'top', many.value()), { class: 'add' }));
 }
 
+/* ---------- v36: one field full screen ----------
+   Everything here only works while one field is shown full screen (focus); the view of all fields is as it was.
+   One bar: the top bar is hidden and its most used buttons move into the field's header (the same buttons, with their
+   listeners); render() puts them back before it draws again. The rest is in ☰, which presses the hidden buttons. */
+let follow = false, followed = null;   // follow the active player; the player it last moved to. Not saved.
+let autoSize = 1;                      // the size Auto came to last (index in SIZES)
+const FULL_SIZE = 'battlefield-fullsize-v1';   // {n}: a fixed card size for full screen on this device; none = Auto
+const BAR_LEFT = ['undo', 'redo', 'selectmode'], BAR_WIDE = ['triggers', 'find', 'log'], BAR_MID = ['steppill', 'phases', 'turn', 'stackbtn', 'cleararrows'];
+const BAR_SPARE = [['selectmode', 'cleararrows'], ['redo']];   // go into ☰, in this order, when the bar is too full
+const WIDE_BAR = 1600;
+const barAway = new Map();             // button → the mark that keeps its place in the top bar
+function toBar(id, box) {
+  const n = $('#' + id);
+  if (!n || !box) return;
+  if (!barAway.has(n)) { const mark = document.createComment(id); n.replaceWith(mark); barAway.set(n, mark); }
+  box.append(n);
+}
+function fromBar(id) { const n = $('#' + id), mark = barAway.get(n); if (mark) { mark.replaceWith(n); barAway.delete(n); } }
+function barHome() { for (const [n, mark] of barAway) mark.replaceWith(n); barAway.clear(); }
+function fillBar() {
+  document.body.classList.toggle('onefield', focus !== null);
+  const head = document.querySelector('#board .onebar');
+  if (!head) return;
+  for (const id of [...BAR_LEFT, ...(innerWidth >= WIDE_BAR ? BAR_WIDE : [])]) toBar(id, head.querySelector('.barleft'));
+  for (const id of BAR_MID) toBar(id, head.querySelector('.barmid'));
+}
+/* After the step, stack and lines buttons are drawn: what does not fit on one row goes into ☰, then the card size. */
+function fitFull() {
+  const field = document.querySelector('#board .onebar')?.closest('.field');
+  if (!field) return;
+  fillBar();
+  if (innerWidth < WIDE_BAR) BAR_WIDE.forEach(fromBar);
+  const head = field.querySelector('header'), bar = field.querySelector('.pbar');
+  head.classList.remove('tight');
+  if (bar) head.append(bar);
+  const fits = () => { field.classList.add('fitting'); const ok = head.scrollWidth <= head.clientWidth; field.classList.remove('fitting'); return ok; };
+  let ok = fits();
+  for (const ids of [BAR_WIDE, ...BAR_SPARE]) { if (ok) break; ids.forEach(fromBar); ok = fits(); }
+  if (!ok && bar) { head.classList.add('tight'); if (!(ok = fits())) head.classList.remove('tight'); }   // a shorter name and buttons
+  if (!ok && bar) head.after(bar);   // a phone: life on its own row, the bar wraps
+  setCardSize(shownSize());
+  if (fullFixed() === null) { autoSize = pickSize(field.querySelector('.body')); setCardSize(autoSize); }
+  fitManaTrays();
+}
+function barMenu(node) {
+  const r = node.getBoundingClientRect(), top = $('#top'), seen = n => n && getComputedStyle(n).display !== 'none';
+  const names = { dir: `Turn order ${$('#dir').textContent}`, full: 'Browser full screen', redo: '↷ Redo' };
+  const item = n => {
+    const b = btn(names[n.id] || n.textContent, inMenu(() => n.click()), { class: n.className, data: { press: n.id } });
+    b.disabled = n.disabled;
+    return b;
+  };
+  const list = [...top.children].filter(n => n.matches('button') && seen(n) && !['smaller', 'bigger'].includes(n.id));
+  const last = list.filter(n => ['destroyAll', 'exileAll'].includes(n.id));
+  const auto = btn('Auto', () => { writeStore(FULL_SIZE, {}); render(); mark(); }, { class: 'autosize', title: 'The biggest cards that all fit' });
+  const mark = () => auto.setAttribute('aria-pressed', String(fullFixed() === null));
+  mark();
+  let players = null;
+  if (seen($('#players').closest('label'))) {
+    players = $('#players').cloneNode(true);
+    players.id = 'barplayers'; players.value = S.players;
+    players.addEventListener('change', () => { closeCtx(); $('#players').value = players.value; $('#players').dispatchEvent(new Event('change')); });
+  }
+  menuAt(r.right, r.bottom + 4, 'Menu',
+    el('div', { class: 'barrow' }, el('span', {}, 'Card size'), btn('A−', () => { sizeStep(-1); mark(); }, { 'aria-label': 'Smaller cards' }), btn('A+', () => { sizeStep(1); mark(); }, { 'aria-label': 'Bigger cards' }), auto),
+    players ? el('label', { class: 'barrow' }, el('span', {}, 'Players'), players) : null,
+    ...list.filter(n => !last.includes(n)).map(item), last.length ? el('hr', { class: 'menusep' }) : null, ...last.map(item));
+  ctx.classList.add('barmenu');
+  // Two columns are wider than the menu was when it was placed.
+  const w = ctx.getBoundingClientRect(); ctx.style.left = Math.max(4, Math.min(r.right, innerWidth - 4) - w.width) + 'px'; ctx.style.top = Math.max(4, Math.min(r.bottom + 4, innerHeight - w.height - 4)) + 'px';
+}
+/* Card size: all fields use S.size as always; full screen has its own, Auto unless A− / A+ was used there. */
+function fullFixed() { const n = readStore(FULL_SIZE, {}).n; return Number.isInteger(n) && SIZES[n] ? n : null; }
+function shownSize() { return focus === null ? S.size : fullFixed() ?? autoSize; }
+function setCardSize(n) { for (const v of ['--cw', '--basecw']) document.documentElement.style.setProperty(v, SIZES[n] + 'px'); }
+function sizeStep(d) {
+  const n = Math.max(0, Math.min(SIZES.length - 1, shownSize() + d));
+  if (focus === null) { S.size = n; persist(); } else writeStore(FULL_SIZE, { n });
+  render();
+}
+/* The biggest size at which the whole field shows without scrolling; the smallest when none does. Leaves that size set. */
+function pickSize(body) {
+  const fits = n => { setCardSize(n); return body.scrollHeight <= body.clientHeight + 1; };
+  let n = shownSize();
+  if (fits(n)) { while (n < SIZES.length - 1 && fits(n + 1)) n++; } else while (n > 0 && !fits(--n));
+  return n;
+}
+/* Follow: full screen moves when the turn does (End turn, Undo, another device). Not during a drag or while picking cards. */
+function toggleFollow() {
+  if (follow && focus !== null) follow = false;
+  else { follow = true; focus = S.active; followed = S.active; }
+  render();
+}
+function followTurn() {
+  if (focus === null) { follow = false; return; }   // closing full screen, in whatever way, switches it off
+  if (!follow || drag || picking || followed === S.active) return;
+  followed = S.active;
+  focus = S.active;
+}
+/* The field whose mana tracker key M opens or folds. PlayCommander: your own. */
+function manaKeyField() { return S.active; }
+
+/* Flash an outline round cards in a player's colour: three flashes in 0.75 s, then a 0.75 s fade. Nothing in this app calls it;
+   PlayCommander's ping does. Kept by card id, so a redraw in between carries on where the flash was. */
+const PING_MS = 1500;
+const pings = new Map();   // card id → { colour, at }
+function pingFlash(ids, colour) {
+  const at = performance.now();
+  for (const id of ids) pings.set(id, { colour, at });
+  paintPings();
+  setTimeout(paintPings, PING_MS + 50);
+}
+function paintPings() {
+  document.querySelectorAll('#board .pingring').forEach(n => n.remove());
+  const now = performance.now();
+  for (const [id, x] of pings) if (now - x.at >= PING_MS) pings.delete(id);
+  if (!pings.size) return;
+  for (const n of document.querySelectorAll('#board .card')) {
+    const x = (tileIds(n) || [n.dataset.id]).map(id => pings.get(id)).filter(Boolean).sort((a, b) => b.at - a.at)[0];
+    if (x) (n.querySelector(':scope > .turn') || n).append(el('i', { class: 'pingring', 'aria-hidden': 'true', style: `--ping:${x.colour};animation-delay:-${Math.round(now - x.at)}ms` }));
+  }
+}
+
 /* ---------- start ---------- */
-function renderExtras() { drawSteps(); drawStack(); drawArrows(); paintDue(); drawTray(); }
+function renderExtras() { drawSteps(); drawStack(); drawArrows(); fitFull(); paintDue(); paintPings(); drawTray(); }
 function initExtras() {
   PICKED = readStore(PICKED_STORE, {});
   $('#features').addEventListener('click', featuresDialog);
   $('#cleararrows').addEventListener('click', clearArrows);
   document.addEventListener('scroll', moveArrows, true);
   new ResizeObserver(() => fitManaTrays()).observe($('#board'));
-  window.addEventListener('resize', () => { fitHeaders(); fitManaTrays(); placeStack(); moveArrows(); drawTray(); });
+  window.addEventListener('resize', () => { fitHeaders(); fitManaTrays(); fitFull(); placeStack(); moveArrows(); drawTray(); });
   watchArrows();
+  // A turn that changed during a drag: full screen follows once the card is let go.
+  document.addEventListener('pointerup', () => setTimeout(() => { if (follow && focus !== null && followed !== S.active && !drag && !picking) render(); }, 0));
   document.addEventListener('scryfall-slow', () => toast('Scryfall asked the app to slow down. Lookups go on in 30 seconds.', 4000));
   $('#stackbtn').addEventListener('click', () => stackOpen ? closeStack() : openStack());
   $('#stackpop').addEventListener('pointerdown', moveStack);
