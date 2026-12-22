@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 37;
+const VERSION = 38;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -2163,14 +2163,14 @@ function fieldNode(i, seat) {
           el('button', { type: 'button', class: 'name', title: focus === i ? 'Back to all fields' : 'Show this field full screen',
             onclick: () => { focus = focus === i ? null : i; render(); } }, f.name),
           S.monarch === i ? el('span', { class: 'crown', title: 'Monarch', 'aria-label': `${f.name} is the monarch` }, '♛') : null)),
-      full ? el('div', { class: 'tools addtools' }, ...adds) : null, full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
+      // v38: + Card and + Token on the left, after life, in both views (PlayCommander hides .tools > .add: keep them in a .tools).
+      el('div', { class: 'tools addtools' }, ...adds), full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
       active ? btn('End turn', () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
         { class: 'zoom', 'aria-label': focus === i ? 'Back to all fields' : 'Show this field full screen' }),
       full ? btn('Follow', toggleFollow, { class: 'follow', 'aria-pressed': String(follow), title: 'Full screen moves to whoever’s turn it is' }) : null,
       full ? btn('☰', e => barMenu(e.currentTarget), { class: 'barmenubtn', title: 'Everything else from the top bar', 'aria-label': 'More buttons' }) : null,
-      // v37: full screen has + Card and + Token after life, and Undo / Redo here (PlayCommander hides .tools > .add: keep them in a .tools).
-      el('div', { class: 'tools' }, ...(full ? [el('div', { class: 'barundo' })] : adds),
+      el('div', { class: 'tools' }, full ? el('div', { class: 'barundo' }) : null,
         btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Counters, boost, monarch, emblem, phase all, rename, destroy, exile', 'aria-label': `More for ${f.name}` }))),
     playerBar(i), body, stripNode(i));
 }

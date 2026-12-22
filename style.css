@@ -742,11 +742,13 @@ body.targeting #arrows .dmgtag { pointer-events:none; }
 .dealtchip { background:#5a1820; border-color:#e0384a; color:#fff; }
 
 /* ---------- v35: a quieter header, player tints ----------
-   One row: dot · name · ♛ (monarch only) · life (when it fits) … + Card · + Token · ⋯ · End turn (active field only) · ⛶.
+   One row: dot · name · ♛ (monarch only) · life (when it fits) · + Card · + Token … ⋯ · End turn (active field only) · ⛶.
    Wraps on a narrow field; fitHeaders still measures it on one row (.field.fitting). Colour only on the active End turn. */
 .field header { flex-wrap:wrap; }
 .field header .ident { order:0; }
 .field header .tools { order:4; flex:none; flex-wrap:nowrap; margin-left:auto; gap:3px; }
+.field header .addtools { order:3; margin-left:0; }   /* v38: on the left, after life; the name takes only the room it needs */
+.field header div.ident { flex:1 1 0; max-width:max-content; }
 .field header .tools button { flex:none; min-width:0; padding:1px 8px; font-size:13px; white-space:nowrap; background:transparent; border-color:var(--line); }
 .field header .tools .add { border-color:#3f7f67; color:#9fd9bf; }
 .field header .tools .token { border-color:#3d9bff; color:#8cc6ff; }   /* v37: both keep their coloured outline at all times */
