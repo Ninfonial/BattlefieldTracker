@@ -1460,7 +1460,7 @@ function topDialog(i) {
 let follow = false, followed = null;   // follow the active player; the player it last moved to. Not saved.
 let autoSize = 1;                      // the size Auto came to last (index in SIZES)
 const FULL_SIZE = 'battlefield-fullsize-v1';   // {n}: a fixed card size for full screen on this device; none = Auto
-const BAR_LEFT = ['undo', 'redo', 'selectmode'], BAR_WIDE = ['triggers', 'find', 'log'], BAR_MID = ['steppill', 'phases', 'turn', 'stackbtn', 'cleararrows'];
+const BAR_UNDO = ['undo', 'redo'], BAR_LEFT = ['selectmode'], BAR_WIDE = ['triggers', 'find', 'log'], BAR_MID = ['steppill', 'phases', 'turn', 'stackbtn', 'cleararrows'];
 const BAR_SPARE = [['selectmode', 'cleararrows'], ['redo']];   // go into ☰, in this order, when the bar is too full
 const WIDE_BAR = 1600;
 const barAway = new Map();             // button → the mark that keeps its place in the top bar
@@ -1477,6 +1477,7 @@ function fillBar() {
   const head = document.querySelector('#board .onebar');
   if (!head) return;
   for (const id of [...BAR_LEFT, ...(innerWidth >= WIDE_BAR ? BAR_WIDE : [])]) toBar(id, head.querySelector('.barleft'));
+  for (const id of BAR_UNDO) toBar(id, head.querySelector('.barundo'));
   for (const id of BAR_MID) toBar(id, head.querySelector('.barmid'));
 }
 /* After the step, stack and lines buttons are drawn: what does not fit on one row goes into ☰, then the card size. */

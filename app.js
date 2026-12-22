@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 36;
+const VERSION = 37;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -2154,6 +2154,7 @@ function fieldNode(i, seat) {
   // the monarch, Destroy and Exile are in ⋯ (strip.js moreMenu). End turn only on the active field, the crown only on the monarch's.
   // v36: full screen has one bar: this header, with the top bar's most used buttons in .barleft and .barmid (extras.js fillBar).
   const full = focus === i;
+  const adds = [btn('+ Card', () => openSearch(i, false), { class: 'add' }), btn('+ Token', () => openSearch(i, true), { class: 'token' })];
   return el('article', { class: 'field' + (S.monarch === i ? ' monarch' : '') + (active ? ' active' : ''), data: { field: i }, style: (seat ? `grid-column:${seat.col};grid-row:${seat.row};` : '') + `--pc:${COLORS[i][1]}` },
     el('header', full ? { class: 'onebar' } : {},
       el('div', { class: 'ident' }, dot(i),
@@ -2162,15 +2163,14 @@ function fieldNode(i, seat) {
           el('button', { type: 'button', class: 'name', title: focus === i ? 'Back to all fields' : 'Show this field full screen',
             onclick: () => { focus = focus === i ? null : i; render(); } }, f.name),
           S.monarch === i ? el('span', { class: 'crown', title: 'Monarch', 'aria-label': `${f.name} is the monarch` }, '♛') : null)),
-      full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
+      full ? el('div', { class: 'tools addtools' }, ...adds) : null, full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
       active ? btn('End turn', () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
         { class: 'zoom', 'aria-label': focus === i ? 'Back to all fields' : 'Show this field full screen' }),
       full ? btn('Follow', toggleFollow, { class: 'follow', 'aria-pressed': String(follow), title: 'Full screen moves to whoever’s turn it is' }) : null,
       full ? btn('☰', e => barMenu(e.currentTarget), { class: 'barmenubtn', title: 'Everything else from the top bar', 'aria-label': 'More buttons' }) : null,
-      el('div', { class: 'tools' },
-        btn('+ Card', () => openSearch(i, false), { class: 'add' }),
-        btn('+ Token', () => openSearch(i, true), { class: 'token' }),
+      // v37: full screen has + Card and + Token after life, and Undo / Redo here (PlayCommander hides .tools > .add: keep them in a .tools).
+      el('div', { class: 'tools' }, ...(full ? [el('div', { class: 'barundo' })] : adds),
         btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Counters, boost, monarch, emblem, phase all, rename, destroy, exile', 'aria-label': `More for ${f.name}` }))),
     playerBar(i), body, stripNode(i));
 }
