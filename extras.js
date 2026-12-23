@@ -448,14 +448,14 @@ function setStep(i) {
   persist(); drawSteps(); clearNotices(); paintDue(); drawArrows();
   const [, key, parts] = STEPS[i];
   // v29: going past Damage another way than Next leaves the fight on the board; offer to resolve it.
-  if (i > DAMAGE_STEP && combatPending()) addNotice('Combat damage was not resolved.', { label: 'Resolve', run: () => { resolveCombat(); drawSteps(); } });
+  if (i > DAMAGE_STEP && combatPending()) addNotice('Combat damage was not resolved.', { label: 'Resolve', run: () => resolveAsking(drawSteps) });
   if (!key || phaseDone(key, parts)) return;
   const items = stepItems(i), monarch = monarchDraws(key);
   if (items.length || monarch) addNotice(`${parts ? STEP_NAMES[parts] : PHASES[key][1]}: ${itemNames(items) || 'the monarch draws a card'}`, { label: 'Open', run: () => phaseDialog(key, false, parts) });
 }
 function nextStep() {
   const i = stepNow();
-  if (i === DAMAGE_STEP && combatPending()) { resolveCombat(() => setStep(MAIN2_STEP)); return; }   // v29: Resolve damage
+  if (i === DAMAGE_STEP && combatPending()) { resolveAsking(() => setStep(MAIN2_STEP)); return; }   // v29: Resolve damage
   if (i >= STEPS.length - 1) tryEndTurn(); else setStep(i + 1);
 }
 /* v31: the tracker sits as a pill in the top bar ("Main 1 ▾" and Next). Tapping the name opens the full bar under the top bar;
@@ -473,8 +473,10 @@ function drawSteps() {
   if (pill.hidden) pill.replaceChildren();
   else {
     const name = COMBAT_STEPS.includes(now) ? `Combat · ${STEPS[now][0]}` : STEPS[now][0];
+    const assign = assignButton();
     pill.replaceChildren(dot(S.active),
       btn(`${name} ▾`, () => openSteps(true), { class: 'pillname', title: 'Show every step', 'aria-label': `Step: ${name}. Show every step`, 'aria-expanded': 'false' }),
+      ...(assign ? [assign] : []),
       btn(`${nextLabel(now)} ▸`, nextStep, { class: 'add pillnext', id: 'pillnext', title: nextLabel(now) }));
   }
   if (bar.hidden) return bar.replaceChildren();
@@ -488,7 +490,7 @@ function drawSteps() {
     btn('Combat', () => pick(COMBAT_STEPS[0]), { class: 'step combathead' + (inCombat ? ' now' : ''), 'aria-label': 'Combat: go to Attack' }),
     el('div', { class: 'substeps' }, ...COMBAT_STEPS.map(sub)));
   const plain = i => step(i);
-  bar.replaceChildren(dot(S.active), ...[0, 1, 2, 3].map(plain), combat, ...[7, 8].map(plain),
+  bar.replaceChildren(dot(S.active), ...[0, 1, 2, 3].map(plain), combat, ...[7, 8].map(plain), assignButton() || '',
     btn(nextLabel(now), nextStep, { class: 'add', id: 'nextstep' }),
     btn('▴', () => openSteps(false), { class: 'stepsclose', id: 'stepsclose', 'aria-label': 'Hide the steps', title: 'Hide the steps' }));
 }
@@ -1578,6 +1580,28 @@ function paintPings() {
   }
 }
 
+/* ---------- Scryfall slow-downs, reported (v40) ----------
+   Each time Scryfall told this device to slow down, the line (when, what kind of lookup, which card) goes to PlayCommander's log, where the
+   maker of both apps can read it. No names, no board, no decks. Only from the live address: a copy elsewhere, and PlayCommander itself
+   (which has its own reports, account.js), send nothing here. */
+const SLOWSENT = 'battlefield-slowsent-v1';   // { dev: a random number for this device, upto: newest line sent, nt: lookups counted then }
+let slowTo = location.hostname === 'battlefieldtracker.magicapps.workers.dev' ? 'https://playcommander.magicapps.workers.dev/api/log' : null;
+let slowSending = false;
+async function sendSlowdowns() {
+  if (!slowTo || slowSending || !navigator.onLine) return;
+  const st = readStore(SLOWSENT, {}), { n, log } = CardDB.traffic();
+  const lines = log.filter(x => x.t > (st.upto || 0)).sort((a, b) => a.t - b.t).slice(0, 20);
+  if (!lines.length) return;
+  slowSending = true;
+  st.dev ||= 's' + Math.random().toString(36).slice(2, 12);
+  try {
+    const r = await fetch(slowTo, { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'omit',
+      body: JSON.stringify({ dev: st.dev, n: n >= (st.nt || 0) ? n - (st.nt || 0) : n, entries: lines.map(x => ({ t: x.t, what: x.what, name: x.name, sure: !!x.sure })) }) });
+    if (r.ok) try { localStorage.setItem(SLOWSENT, JSON.stringify({ ...st, upto: lines.at(-1).t, nt: n })); } catch {}
+  } catch { /* offline or refused: sent another time */ }
+  slowSending = false;
+}
+
 /* ---------- start ---------- */
 function renderExtras() { drawSteps(); drawStack(); drawArrows(); fitFull(); paintDue(); paintPings(); drawTray(); }
 function initExtras() {
@@ -1591,6 +1615,9 @@ function initExtras() {
   // A turn that changed during a drag: full screen follows once the card is let go.
   document.addEventListener('pointerup', () => setTimeout(() => { if (follow && focus !== null && followed !== S.active && !drag && !picking) render(); }, 0));
   document.addEventListener('scryfall-slow', () => toast('Scryfall asked the app to slow down. Lookups go on in 30 seconds.', 4000));
+  document.addEventListener('scryfall-slow', () => setTimeout(sendSlowdowns, 1500));
+  window.addEventListener('online', () => setTimeout(sendSlowdowns, 3000));
+  setTimeout(sendSlowdowns, 10000);
   $('#stackbtn').addEventListener('click', () => stackOpen ? closeStack() : openStack());
   $('#stackpop').addEventListener('pointerdown', moveStack);
 }

@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 39;
+const VERSION = 40;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -182,11 +182,11 @@ function change(fn, label, merge = null) {
   // After the caller's own message, so it is not lost.
   if (msg.length) setTimeout(() => toast(msg.join(' '), ev.back.length ? 6000 : undefined), 0);
 }
-/* Swap the board for a saved one. Card size, seating, "Got it" marks and reminder chips are not part of history. */
+/* Swap the board for a saved one. Card size, seating, "Got it" marks, reminder chips and muted reminders are not part of history. */
 function restore(json) {
   clearNotices();
   const next = JSON.parse(json);
-  next.size = S.size; next.layout = S.layout; next.ack = S.ack; next.done = S.done;
+  next.size = S.size; next.layout = S.layout; next.ack = S.ack; next.done = S.done; next.mute = S.mute; next.shown = S.shown;
   keepExtras(next);
   S = next;
   dropFx(); normalize();   // a step from an older version may lack newer fields
@@ -742,7 +742,7 @@ function normalize() {
   if (S.active >= S.players) S.active = 0;
   if (S.first >= S.players) S.first = 0;
   S.log ??= []; S.recent ??= []; S.ack ??= {};
-  S.dir ??= 1; S.seq ??= 0; S.done ??= {};
+  S.dir ??= 1; S.seq ??= 0; S.done ??= {}; S.mute ??= {}; S.shown ??= {};
   normalizeExtras();
   normalizeCombat();
   // A game from before turn order could be reversed: the players from the first one up to now have had their turn.
@@ -1355,6 +1355,7 @@ function endTurn() {
     // A card that returns to the player whose turn starts now is ready to attack.
     EV.settled = new Set(back.filter(id => S.cards[id].owner === next));
     sendBack(back);
+    pruneMutes(from);
     S.active = next; S.seq++;
     endTurnExtras();
     S.had = [...new Set([...S.had, from])].filter(i => i < S.players);
@@ -1367,10 +1368,37 @@ function endTurn() {
   setDue('u');
   if (up.length) addNotice(`Upkeep: ${itemNames(up)}`, { label: 'Open', run: () => phaseDialog('u') });
 }
-/* End turn as the buttons and the space bar do it: end step reminders come first, once. */
+/* End turn as the buttons and the space bar do it: end step reminders come first, once. v40: not when every one is muted, and again when
+   one came that was not on the list yet when it was last looked at this turn. */
 function tryEndTurn() {
-  if (phaseCount('e') && !phaseDone('e')) phaseDialog('e', true);
+  const seen = S.done[S.seq]?.eKeys || [];
+  if (endKeys().some(k => !isMuted(k) && !seen.includes(k))) phaseDialog('e', true);
   else endTurn();
+}
+/* ---------- muted end step reminders (v40) ----------
+   "Do not remind me" on one trigger: S.mute[player] = its keys ('card id|text', or 'monarch'), for that player's own turns. S.shown[player]
+   = the keys that player's list has shown (an unmuted one not in it is marked New). Neither is in Undo; both go with Reset. */
+const muteKey = (id, text) => `${id}|${text}`;
+const rowKeys = x => x.ids.map(id => muteKey(id, x.text));
+const endKeys = () => [...phaseItems('e').flatMap(rowKeys), ...(monarchDraws('e') ? ['monarch'] : [])];
+const isMuted = k => !!S.mute[S.active]?.includes(k);
+function setMuted(keys, on) {
+  const rest = (S.mute[S.active] || []).filter(k => !keys.includes(k));
+  S.mute[S.active] = on ? [...rest, ...keys] : rest;
+  persist();
+}
+/* Whose turn it is mutes their own reminders. PlayCommander: only on that player's device. */
+function mayMute() { return true; }
+/* A card that left, or went back to its command zone, and a lost monarchy count as new when they come back. As a player's turn ends (from),
+   whatever is no longer on their list goes too. Used inside change() and by render(). */
+function pruneMutes(from = null) {
+  const now = from === null ? null : endKeys();
+  for (const store of [S.mute, S.shown]) for (const p of Object.keys(store)) store[p] = store[p].filter(k => {
+    if (Number(p) === from && !now.includes(k)) return false;
+    if (k === 'monarch') return S.monarch === Number(p);
+    const c = S.cards[k.split('|')[0]];
+    return !!c && !waiting(c);
+  });
 }
 function reverseOrder() {
   change(() => { S.dir = -S.dir; });
@@ -1463,8 +1491,15 @@ function drawPhases() {
 }
 function phaseDialog(key, ending = false, only = null) {
   const items = phaseItems(key).filter(x => !only || only.includes(x.part));
-  const mark = only ? `${key}:${only}` : key;
-  if (!S.done[S.seq]?.[mark]) { (S.done[S.seq] ??= {})[mark] = 1; persist(); drawPhases(); }
+  const mark = only ? `${key}:${only}` : key, end_ = key === 'e', mayTick = end_ && mayMute();
+  const before = S.shown[S.active] || [], isNew = keys => mayTick && keys.some(k => !before.includes(k) && !isMuted(k));
+  const looked = !!S.done[S.seq]?.[mark];
+  if (!looked || end_) {
+    const d = S.done[S.seq] ??= {};
+    d[mark] = 1;
+    if (end_) { d.eKeys = endKeys(); if (mayTick) S.shown[S.active] = [...new Set([...before, ...d.eKeys])]; }
+    persist(); drawPhases();
+  }
   setDue(key);
   const who = S.fields[S.active].name;
   const row = x => {
@@ -1473,12 +1508,25 @@ function phaseDialog(key, ending = false, only = null) {
       el('div', { class: 'phasehead' }, dot(x.c.field), btn(`${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, () => showCard(x.c.id), { class: 'link' }), go),
       x.text ? el('p', { class: 'where' }, x.text) : null);
   };
+  /* v40, end step: a box on every trigger, in the same rectangle as the name. A ticked row dims at once and moves down next time. */
+  const muteRow = (keys, name, head, open, text) => {
+    const muted = keys.every(isMuted), box = mayTick ? el('input', { type: 'checkbox', 'aria-label': `Do not remind me: ${name}` }) : null;
+    const row_ = el('div', { class: 'phaserow endrow' + (muted && mayTick ? ' muted' : ''), data: { keys: keys.length } },
+      el('div', { class: 'phasehead' }, head, el('div', { class: 'remindbox' },
+        open ? btn(el('span', {}, name, isNew(keys) ? el('span', { class: 'newtag' }, 'New') : null), open, { class: 'link', 'aria-label': name }) : el('b', {}, name, isNew(keys) ? el('span', { class: 'newtag' }, 'New') : null),
+        box ? el('label', {}, box) : null)),
+      text ? el('p', { class: 'where' }, text) : null);
+    if (box) { box.checked = muted; box.addEventListener('change', () => { setMuted(keys, box.checked); row_.classList.toggle('muted', box.checked); }); }
+    return { row: row_, muted, fresh: isNew(keys) };
+  };
   const parts = key === 'c' ? [['s', 'Start of combat'], ['a', 'When attacking'], ['d', 'On combat damage']].filter(([p]) => !only || only.includes(p)) : [['s', null]];
-  const body = parts.flatMap(([part, label]) => {
+  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text)),
+    ...(monarchDraws(key) ? [muteRow(['monarch'], '♛ The monarch draws a card', null, null, null)] : [])]
+    .sort((a, b) => a.muted - b.muted || b.fresh - a.fresh).map(x => x.row);
+  const body = end_ ? endRows() : parts.flatMap(([part, label]) => {
     const list = items.filter(x => x.part === part);
     return list.length ? [label ? el('h4', {}, label) : null, ...list.map(row)] : [];
   });
-  if (monarchDraws(key)) body.push(el('div', { class: 'phaserow' }, el('div', { class: 'phasehead' }, el('b', {}, '♛ The monarch draws a card'))));
   const picks = key === 'c' && (!only || only.includes('a')) && attackersMatter();
   const n = Object.values(S.cards).filter(c => c.atk).length;
   const end = ending ? btn('End turn anyway', () => { closeOverlay(); endTurn(); }, { class: 'add', id: 'endanyway' }) : null;
@@ -1486,6 +1534,7 @@ function phaseDialog(key, ending = false, only = null) {
   overlay('center', el('div', { class: 'dialog phases', role: 'dialog', 'aria-label': PHASES[key][1] },
     el('h2', {}, dot(S.active), ` ${only ? STEP_NAMES[only] : PHASES[key][1]}: ${who}`),
     picks ? btn(n ? `Pick attackers (${n} now)` : 'Pick attackers', startPicking, { class: 'add', id: 'pickattackers' }) : null,
+    mayTick && body.length ? el('div', { class: 'remindcap' }, 'Do not remind me') : null,
     el('div', { class: 'copylist tall' }, ...(body.length ? body : [el('p', { class: 'where' }, 'Nothing to remind.')])),
     end, btn(ending ? 'Not yet' : 'Close', closeOverlay, { class: 'cancel' })));
   end?.focus();
@@ -1973,12 +2022,9 @@ function seatingDialog() {
 /* ---------- rendering ---------- */
 function cardImage(c, big) {
   if (c.fd) return el('div', { class: 'art fdart', role: 'img', 'aria-label': 'Face-down card' }, el('b', {}, '?'), el('small', {}, 'face down'));
-  const f = face(c);
-  const box = el('div', { class: 'art' }, el('div', { class: 'fallback' }, el('b', {}, shownName(f)), el('small', {}, f.t)));
-  const src = big ? f.big : f.img;
+  const f = knowFace(face(c), c.o, c.face), box = el('div', { class: 'art' });
   box.peek = f;   // what the large preview shows (preview.js)
-  if (src) box.append(el('img', { src, alt: shownName(f), draggable: 'false', onerror: e => e.target.remove() }));
-  return box;
+  return fillArt(box, f, picList(f, big), shownName(f), big);
 }
 function badges(c, big = false) {
   const tax = waiting(c) && c.tax > 0;
@@ -2092,7 +2138,7 @@ function attachList(rootId) {
         btn(face(a).n, () => { closeOverlay(); showCard(a.id); }, { class: 'link' }),
         el('small', {}, [kind(a), a.tapped ? 'tapped' : ''].filter(Boolean).join(' · ')),
         btn('Detach', () => { detach(a.id); attachList(rootId); }));
-      row.peek = artOf(a.o)?.[0] || face(a);
+      row.peek = knowFace(artOf(a.o)?.[0] || face(a), a.o, a.face);
       return row;
     })),
     btn('Open ' + face(root).n, () => { closeOverlay(); showCard(rootId); }));
@@ -2176,6 +2222,7 @@ function fieldNode(i, seat) {
 }
 function render() {
   dropFx();
+  pruneMutes();
   for (const id of [...sel]) if (!S.cards[id]) sel.delete(id);
   const board = $('#board');
   const scrolls = [...board.querySelectorAll('.field')].map(n => [n.dataset.field, n.querySelector('.body').scrollTop]);
@@ -2615,7 +2662,7 @@ function resetDialog() {
       S.turn = 1; S.first = first; S.active = first; S.dir = 1; S.had = []; S.seq = 0; S.done = {};
       clearNotices(); closeFind();
       history_.length = 0; redo_.length = 0;
-      S.ack = {};
+      S.ack = {}; S.mute = {}; S.shown = {};
       extra.after();
       attaching = null; exiling = null; arrowing = null; focus = null; stopPicking();
       closeOverlay(); commit(); render();
@@ -2974,7 +3021,7 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
         tokenMode && f.img ? el('img', { src: f.img, alt: '', loading: 'lazy' }) : null,
         el('span', {}, el('b', {}, h.n), CardDB.viaName(h) ? el('small', { class: 'via' }, `Printed as ${CardDB.viaName(h)}`) : null,
           el('small', {}, detail), h.x ? el('small', { class: 'rules' }, h.x) : null));
-      node.peek = artOf(h.o)?.[0] || f;
+      node.peek = knowFace(artOf(h.o)?.[0] || f, h.o);
       return el('li', {}, node);
     };
     list.replaceChildren(...hits.map(row));

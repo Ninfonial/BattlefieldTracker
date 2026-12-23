@@ -106,6 +106,8 @@ const toughOf = c => sizeOf(c, 'h');
 function combatPlan() {
   const hits = [];   // { from, to, n, pass }
   const marked = new Map(), dt = new Set(), dead = new Set();
+  // For assigning by hand, from the pass an attacker first deals damage in: lethal damage of each blocker, the automatic split, the one used.
+  const need = new Map(), auto = new Map(), used = new Map();
   const dmgOf = id => (S.cards[id]?.dmg || 0) + (marked.get(id) || 0);
   const lethalLeft = (t, src) => {
     if (dt.has(t.id) || t.dtd) return 0;
@@ -128,16 +130,17 @@ function combatPlan() {
       if (!blocked.length) { hit(a, target, left, pass); continue; }
       const trample = hasKw(a, 'trample');
       if (!alive.length) { if (trample) hit(a, target, left, pass); continue; }
+      const all = left, own = {};
+      if (!need.has(a.id)) need.set(a.id, Object.fromEntries(alive.map(b => [b.id, lethalLeft(b, a)])));
+      alive.forEach((b, i) => { const n = i === alive.length - 1 && !trample ? left : Math.min(left, lethalLeft(b, a)); own[b.id] = n; left -= n; });
+      if (trample) own[target] = left;
+      if (!auto.has(a.id)) auto.set(a.id, own);
       // By hand, when it still fits the recipients and the power.
-      const by = a.as, ok = by && Object.values(by).reduce((n, v) => n + v, 0) === left
+      const by = a.as, ok = by && Object.values(by).reduce((n, v) => n + v, 0) === all
         && Object.keys(by).every(k => alive.some(b => b.id === k) || trample && k === target);
-      if (ok) { for (const [k, v] of Object.entries(by)) hit(a, k, v, pass); continue; }
-      alive.forEach((b, i) => {
-        const last = i === alive.length - 1;
-        const give = last && !trample ? left : Math.min(left, lethalLeft(b, a));
-        hit(a, b.id, give, pass); left -= give;
-      });
-      if (trample) hit(a, target, left, pass);
+      const split = ok ? by : own;
+      if (!used.has(a.id)) used.set(a.id, split);
+      for (const [k, v] of Object.entries(split)) hit(a, k, v, pass);
     }
     for (const a of list) for (const b of blockersOf(a.id)) {
       if (dead.has(b.id) || dead.has(a.id) || !strikes(b, pass)) continue;
@@ -152,7 +155,7 @@ function combatPlan() {
       if (dt.has(id) || h !== null && dmgOf(id) >= h) dead.add(id);
     }
   }
-  return { hits, dead };
+  return { hits, dead, need, auto, used };
 }
 /* What a line shows in the Damage step: the total from one card to one thing. */
 const planTotals = plan => { const m = new Map(); for (const h of plan.hits) m.set(`${h.from}>${h.to}`, (m.get(`${h.from}>${h.to}`) || 0) + h.n); return m; };
@@ -170,7 +173,7 @@ function combatLines() {
   for (const a of list) {
     const blocked = blockersOf(a.id), target = attackTarget(a), side = sideOf(a);
     const recipients = blocked.length + (hasKw(a, 'trample') ? 1 : 0);
-    const split = showDmg && blocked.length && recipients > 1 && powerOf(a) > 0 ? () => splitDialog(a.id) : null;
+    const split = showDmg && blocked.length && recipients > 1 && powerOf(a) > 0 && mayAssign() ? () => splitDialog(a.id) : null;
     if (!blocked.length || hasKw(a, 'trample')) {
       out.push({ a: a.id, b: target, side, kind: 'combat attackline', label: val(a.id, target), split: blocked.length ? split : null,
         title: `${face(a).n} attacks ${targetName(target)}. Click to take the attack back`, remove: () => cancelAttack(a.id) });
@@ -185,26 +188,81 @@ function combatLines() {
   return out;
 }
 
-/* ---------- splitting an attacker's damage by hand ---------- */
-function splitDialog(id) {
-  const a = S.cards[id];
-  if (!a) return;
-  const target = attackTarget(a), power = powerOf(a);
-  const rec = [...blockersOf(id).map(b => b.id), ...(hasKw(a, 'trample') ? [target] : [])];
-  const auto = planTotals(combatPlan());
-  const vals = Object.fromEntries(rec.map(k => [k, a.as?.[k] ?? auto.get(`${id}>${k}`) ?? 0]));
-  const sum = () => Object.values(vals).reduce((n, v) => n + v, 0);
-  const info = el('p', { class: 'where' });
-  const rows = rec.map(k => {
-    const n = el('b', {}, String(vals[k]));
-    const set = d => { vals[k] = Math.max(0, vals[k] + d); n.textContent = String(vals[k]); paint(); };
-    return el('div', { class: 'splitrow' }, el('span', {}, targetName(k)), btn('−', () => set(-1), { 'aria-label': `Less to ${targetName(k)}` }), n, btn('+', () => set(1), { 'aria-label': `More to ${targetName(k)}` }));
-  });
-  const save = btn('Save', () => { closeOverlay(); change(() => { S.cards[id].as = { ...vals }; }, `${face(a).n}: damage split by hand`); }, { class: 'add' });
-  const paint = () => { const s = sum(); info.textContent = `${s} of ${power} assigned${s !== power ? ` (must be ${power})` : ''}`; save.disabled = s !== power; };
-  paint();
-  dialog(`${face(a).n}: split ${power} damage`, el('p', { class: 'where' }, 'Each pass (first strike, regular) uses this split.'), ...rows, info, save,
-    a.as ? btn('Automatic again', () => { closeOverlay(); change(() => { delete S.cards[id].as; }, `${face(a).n}: damage split automatically`); }) : null);
+/* ---------- assigning an attacker's damage by hand (v29, one window since v40) ----------
+   Opened by the damage number on a line, by the Assign damage button in the Damage step (every attacker with a choice) and by Resolve
+   damage, which asks first when a blocked trampler has a choice. It starts from the split saved by hand, or else the automatic one. */
+/* Whose device assigns: PlayCommander allows only the attacking player's. */
+function mayAssign() { return true; }
+/* Attackers whose damage can go more than one way. A lone blocker that needs all of a trampler's power leaves no choice. */
+function damageChoices(plan = combatPlan()) {
+  return attackers().filter(a => {
+    const need = plan.need.get(a.id);
+    if (!need || powerOf(a) < 1) return false;
+    const left = Object.values(need);
+    return left.length > 1 || hasKw(a, 'trample') && (left[0] === Infinity || powerOf(a) > left[0]);
+  }).map(a => a.id);
+}
+const isTrampler = id => hasKw(S.cards[id], 'trample');
+/* The button in the Damage step: only for attackers Resolve damage does not ask about. */
+const wantsAssign = () => stepNow() === DAMAGE_STEP && combatPending() && mayAssign() && damageChoices().some(id => !isTrampler(id));
+function assignButton() { return wantsAssign() ? btn('Assign damage', () => assignDialog(damageChoices()), { class: 'assignbtn' }) : null; }
+/* Resolve damage, as every button does it. */
+function resolveAsking(then = null) {
+  const ids = mayAssign() ? damageChoices().filter(isTrampler) : [];
+  if (!ids.length) return resolveCombat(then);
+  assignDialog(ids, () => resolveCombat(then));
+  return true;
+}
+const splitDialog = id => assignDialog([id]);
+function assignDialog(ids, resolve = null) {
+  if (!mayAssign()) return;
+  const plan = combatPlan(), parts = [];
+  for (const id of ids) {
+    const a = S.cards[id], need = a && plan.need.get(id);
+    if (!need) continue;
+    const power = powerOf(a), target = attackTarget(a), trample = isTrampler(id);
+    const rec = [...Object.keys(need), ...(trample ? [target] : [])], auto = plan.auto.get(id), used = plan.used.get(id);
+    const vals = Object.fromEntries(rec.map(k => [k, used[k] || 0])), nums = {};
+    const sum = () => Object.values(vals).reduce((n, v) => n + v, 0);
+    const info = el('p', { class: 'where' }), warn = el('p', { class: 'assignwarn', role: 'status' });
+    const put = next => { for (const k of rec) vals[k] = next[k] || 0; paint(); };
+    const rows = rec.map(k => {
+      nums[k] = el('b', {}, '');
+      const name = targetName(k), add = d => { vals[k] = Math.max(0, vals[k] + d); paint(); };
+      return el('div', { class: 'splitrow', data: { to: k } },
+        el('span', {}, name, el('small', {}, k === target ? playerOf(k) !== null ? 'the player attacked' : 'the planeswalker attacked' : need[k] === Infinity ? 'lethal: unknown' : need[k] ? `lethal: ${need[k]}` : 'has lethal damage')),
+        btn('−', () => add(-1), { 'aria-label': `Less to ${name}` }), nums[k], btn('+', () => add(1), { 'aria-label': `More to ${name}` }),
+        k === target ? null : btn('All here', () => put({ [k]: power }), { class: 'allhere', 'aria-label': `All ${power} to ${name}` }));
+    });
+    const extra = trample ? btn(`Extra to ${targetName(target)}`, () => put(auto), { class: 'extrabtn' }) : null;
+    const again = btn('Automatic again', () => put(auto), { class: 'autosplit' });
+    const isAuto = () => rec.every(k => vals[k] === (auto[k] || 0));
+    const paint = () => {
+      const s = sum(), short = trample && vals[target] > 0 ? Object.keys(need).filter(k => need[k] !== Infinity && vals[k] < need[k]) : [];
+      for (const k of rec) nums[k].textContent = String(vals[k]);
+      info.textContent = `${s} of ${power} assigned${s !== power ? ` (must be ${power})` : ''}`;
+      warn.textContent = short.length ? `Check: ${short.map(k => targetName(k)).join(', ')} ${short.length > 1 ? 'have' : 'has'} less than lethal damage. Every blocker needs lethal before damage tramples over.` : '';
+      warn.hidden = !short.length;
+      if (extra) extra.disabled = isAuto(); else again.disabled = isAuto();
+      check();
+    };
+    parts.push({ id, a, vals, power, sum, isAuto, paint, before: used,
+      node: el('section', { class: 'assign', data: { id } }, el('h3', {}, dot(a.field), `${face(a).n}: ${power} damage`), ...rows, el('div', { class: 'assignend' }, info, extra || again), warn) });
+  }
+  if (!parts.length) { resolve?.(); return; }
+  const save = btn(resolve ? 'Resolve damage' : 'Save', () => {
+    closeOverlay();
+    const moved = parts.filter(p => S.cards[p.id] && Object.keys(p.vals).some(k => p.vals[k] !== (p.before[k] || 0)));
+    if (moved.length) change(() => moved.forEach(p => { if (p.isAuto()) delete S.cards[p.id].as; else S.cards[p.id].as = { ...p.vals }; }),
+      `${moved.map(p => face(p.a).n).join(', ')}: ${moved.every(p => p.isAuto()) ? 'damage split automatically' : 'damage split by hand'}`);
+    resolve?.();
+  }, { class: 'add', id: 'assigngo' });
+  function check() { save.disabled = parts.some(p => p.sum() !== p.power); }
+  openId = null;
+  overlay('center', el('div', { class: 'dialog assigndlg', role: 'dialog', 'aria-label': 'Assign damage' }, el('h2', {}, 'Assign damage'),
+    ...parts.map(p => p.node), save, btn(resolve ? 'Not yet' : 'Cancel', closeOverlay, { class: 'cancel' })));
+  parts.forEach(p => p.paint());
+  save.focus();
 }
 
 /* ---------- resolving ---------- */

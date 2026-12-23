@@ -162,12 +162,13 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 
 Life and counters sit in the field's header when there is room for all of it, otherwise in a row below it.
 
-In the same menu: **Flip a coin** and **Roll dice** (d6 or d20, as many as you like; up to five spin or tumble on screen and every result is written underneath, with the last three flips or rolls listed in the window; a natural 20 or 1 is highlighted; with reduce motion on the result shows straight away), **Match history** (games are saved when you reset), **Keyboard shortcuts**, **Scryfall log** (each time Scryfall asked the app to slow down) and **Clear lines**.
+In the same menu: **Flip a coin** and **Roll dice** (d6 or d20, as many as you like; up to five spin or tumble on screen and every result is written underneath, with the last three flips or rolls listed in the window; a natural 20 or 1 is highlighted; with reduce motion on the result shows straight away), **Match history** (games are saved when you reset), **Keyboard shortcuts**, **Scryfall log** (each time Scryfall asked the app to slow down; those lines, with the kind of lookup and the card, are also sent to the maker of the app) and **Clear lines**.
 
 Always there:
 
 - **Untap** on every field. Cards noted *Doesn't untap*, and cards whose text says so, stay tapped. A stun counter comes off instead.
 - **Card text** and **Rulings** on the enlarged card. Rulings need internet the first time; after that they are kept on the device.
+- A card picture that has not loaded shows as a **text card**: name, cost, type, rules text and power/toughness, from the card data on your device. The app asks for a missing picture again by itself for about five minutes, and when the connection returns or you open or point at that card.
 - **More → Choose printing…** picks another picture from Scryfall for every copy of that card. Needs internet.
 - **Lines** (**W**) go from every selected card, or the one under the mouse, to the card you click next. Click a player's field to point at that player: the line ends at their life total (or their name when life totals are off). Lines are curved, so two cards pointing at each other get two separate arcs. Click a line to remove it; *Clear lines* removes them all. They go when the turn ends.
 
@@ -176,14 +177,14 @@ Always there:
 ## Turns
 
 - **End turn** on the active player's field passes the turn. The arrow beside the turn counter reverses the turn order.
-- **UP / COM / END** chips appear only when a card has something for that player's upkeep, combat or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once.
+- **UP / COM / END** chips appear only when a card has something for that player's upkeep, combat or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once, and again in the same turn only when a new one came. Every end step reminder has a box under **Do not remind me**: ticked, that card's reminder no longer stops you on your turns (it stays in the list, dimmed, at the bottom; untick it there, also from the **END** chip). A reminder that is new in the list is marked *New*, and another copy, or the same card when it comes back, reminds you again. Reset game clears the ticks.
 - With the phase tracker on, **Attack** shows start of combat and attack reminders (with Apply and Pick attackers), **Damage** shows combat damage reminders, and **Block** shows none. **COM** still lists all of them.
 - Cards with a reminder get a **yellow halo** when that step is reached. With the phase tracker off, that is: upkeep as the turn starts, combat when you open **COM**, the end step when its reminders are shown.
 - **Combat with lines** (phase tracker on):
   - **Attack:** draw a line (**W**, or *Draw line…*) from your creature to a player's field or a planeswalker. It attacks and taps (not with vigilance). A tapped or just-arrived creature gives a warning.
   - **Block:** draw a line from a defending creature to an attacker. The attacker's line now ends at its blocker(s); flying and menace give a warning.
-  - **Damage:** each line shows how much damage it will deal (first strike / double strike, trample, deathtouch count). With several blockers or trample, tap the number to split the damage by hand.
-  - **Resolve damage** (Next in the Damage step): life (with Life totals on), commander damage (with Commander damage on), loyalty, damage marked on creatures (💥), lifelink. One Undo step. Creatures and planeswalkers with lethal damage are listed with **Destroy**; nothing is moved by itself.
+  - **Damage:** each line shows how much damage it will deal (first strike / double strike, trample, deathtouch count). With several blockers or trample, tap the dashed number to assign the damage by hand; when an attacker without trample has two or more blockers, an **Assign damage** button shows beside Next as well.
+  - **Resolve damage** (Next in the Damage step): when a blocked creature with trample has a choice, the **Assign damage** window comes first, already filled in: lethal damage to each blocker, the rest to the player. Change it with − / +, **All here** (everything on one blocker) or **Extra to …** (the filled-in split again), or just accept it. It warns when a blocker gets less than lethal while damage tramples over. Then: life (with Life totals on), commander damage (with Commander damage on), loyalty, damage marked on creatures (💥), lifelink. One Undo step. Creatures and planeswalkers with lethal damage are listed with **Destroy**; nothing is moved by itself.
   - Click a combat line to take that attack or block back. Marked damage and the **💥 damage this turn** chip (who dealt how much to whom; life lost and commander damage added by hand count too) clear when the turn ends. Mark damage by hand in the enlarged card.
 - **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
 - **Boosts** and **notes** can last until end of turn, until a player's next turn, or until removed. A boost that lasts until removed is listed on the enlarged card with ✕ to take it off.

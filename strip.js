@@ -37,17 +37,19 @@ function shimmy(i) {
 }
 /* What a card costs, as the round symbols above it in the hand. Lands have none. */
 const MANA_ART = { W: '#eda834', U: '#1d7fd0', B: '#4b4152', R: '#e8482e', G: '#2f9a4c', C: '#8f8a86', S: '#7fb2c9' };
+/* The mana symbols of a cost, as coloured circles. */
+const pipList = cost => [...cost.matchAll(/\{([^}]+)\}/g)].map(([, x]) => {
+  const parts = x.split('/'), cols = parts.filter(k => k !== 'P').map(k => MANA_ART[k] || '#8d8a92');
+  const n = el('i', {}, parts.includes('P') ? 'Φ' : parts.length > 1 ? '' : x === 'S' ? '❄' : x);
+  n.style.background = cols.length > 1 ? `linear-gradient(135deg, ${cols[0]} 50%, ${cols[1]} 50%)` : cols[0];
+  if (x.length > 1) n.title = x;
+  return n;
+});
 function costPips(o) {
   const cost = CardDB.info(o)?.f.map(f => f.mc).find(Boolean) || '';
-  const list = [...cost.split('//')[0].matchAll(/\{([^}]+)\}/g)].map(m => m[1]);
+  const list = pipList(cost.split('//')[0]);
   if (!list.length) return null;
-  const box = el('div', { class: 'pips', 'aria-hidden': 'true' }, ...list.map(x => {
-    const parts = x.split('/'), cols = parts.filter(k => k !== 'P').map(k => MANA_ART[k] || '#8d8a92');
-    const n = el('i', {}, parts.includes('P') ? 'Φ' : parts.length > 1 ? '' : x === 'S' ? '❄' : x);
-    n.style.background = cols.length > 1 ? `linear-gradient(135deg, ${cols[0]} 50%, ${cols[1]} 50%)` : cols[0];
-    if (x.length > 1) n.title = x;
-    return n;
-  }));
+  const box = el('div', { class: 'pips', 'aria-hidden': 'true' }, ...list);
   box.style.setProperty('--n', list.length);
   return box;
 }
