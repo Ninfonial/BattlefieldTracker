@@ -266,6 +266,17 @@ function assignDialog(ids, resolve = null) {
 }
 
 /* ---------- resolving ---------- */
+/* v41: a creature stops attacking or blocking when combat ends, not when the turn does (The Muckslinger Gang's +3/+3 comes back). */
+function endFight(c) {
+  if (c.atk) { c.atk = false; delete c.as; delete c.atap; }
+  if (c.blk) { c.blk = null; delete c.bo; }
+}
+/* The tracker went past Damage with nothing left to resolve: creatures marked with Pick attackers (no line) stop attacking too. */
+function combatOver() {
+  if (!mayAssign() || combatPending() || !Object.values(S.cards).some(c => c.atk)) return;
+  const ids = Object.values(S.cards).filter(c => c.atk).map(c => c.id);
+  change(() => { EV.fought = true; ids.forEach(id => endFight(S.cards[id])); restack(ids); }, 'Combat is over');
+}
 function resolveCombat(then = null) {
   const plan = combatPlan();
   if (!plan.hits.length && !combatPending()) return false;
@@ -287,11 +298,11 @@ function resolveCombat(then = null) {
       if (hasKw(src, 'lifelink') && uses('life')) S.fields[sideOf(src)].life += h.n;
       S.dealt.push({ s: face(src).n, sf: sideOf(src), t: h.to, tn: targetName(h.to), n: h.n });
     }
-    // The fight is over: the lines go. Attackers stay "attacking" until the turn ends (for cards that care).
-    for (const c of Object.values(S.cards)) {
-      if (attackTarget(c)) { c.atk = true; delete c.as; }
-      if (c.blk) { c.blk = null; delete c.bo; }
-    }
+    // The fight is over: the lines go, and nothing is attacking or blocking any more (v41).
+    EV.fought = true;
+    const fought = Object.values(S.cards).filter(c => c.atk || c.blk).map(c => c.id);
+    fought.forEach(id => endFight(S.cards[id]));
+    restack(fought);
   }, `Combat damage${lines.length ? `: ${lines.slice(0, 6).join(', ')}${lines.length > 6 ? ` +${lines.length - 6} more` : ''}` : ' (none)'}`);
   then?.();   // e.g. on to Main 2, before the notice below (a new step clears notices)
   // Lethal damage: listed to destroy, not moved by itself. Indestructible ones stay.

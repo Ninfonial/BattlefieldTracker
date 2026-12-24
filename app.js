@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 40;
+const VERSION = 41;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -258,7 +258,7 @@ function describe(prev, ev) {
     if (c.eot.length > (was.eot?.length || 0)) add(`${until(c.eot.at(-1).till)} ${boostText(c.eot.at(-1))} ${at}`, nm(c));
     if (c.notes.length > (was.notes?.length || 0)) add(`Note “${c.notes.at(-1).t}” ${at}`, nm(c));
     else if (c.notes.length < (was.notes?.length || 0) && !ev.ending) add(`Note removed ${at}`, nm(c));
-    if (!!was.atk !== !!c.atk && !ev.ending) add(`${c.atk ? 'Attacking' : 'Not attacking'} ${at}`, nm(c));
+    if (!!was.atk !== !!c.atk && !ev.ending && !ev.fought) add(`${c.atk ? 'Attacking' : 'Not attacking'} ${at}`, nm(c));
     if ((was.dmg || 0) !== (c.dmg || 0) && !ev.ending) add(`Damage marked ${c.dmg || 0} ${at}`, nm(c));
     if (!!was.back !== !!c.back && c.field === was.field) add(`${c.back ? 'Goes back at end of turn' : 'Stays'} ${at}`, nm(c));
     if (was.loy !== c.loy && c.loy !== null) add(`${loyKind(c) || 'Loyalty'} now ${c.loy} ${at}`, nm(c));

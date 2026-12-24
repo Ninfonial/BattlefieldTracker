@@ -447,6 +447,7 @@ function setStep(i) {
   S.phase = { seq: S.seq, i, v: 2 };
   persist(); drawSteps(); clearNotices(); paintDue(); drawArrows();
   const [, key, parts] = STEPS[i];
+  if (i > DAMAGE_STEP) combatOver();   // v41
   // v29: going past Damage another way than Next leaves the fight on the board; offer to resolve it.
   if (i > DAMAGE_STEP && combatPending()) addNotice('Combat damage was not resolved.', { label: 'Resolve', run: () => resolveAsking(drawSteps) });
   if (!key || phaseDone(key, parts)) return;
