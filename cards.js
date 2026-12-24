@@ -18,7 +18,7 @@ const CardDB = (() => {
   // 16 keeps each printed name's own picture, so a card imported by that name shows as it is printed.
   // 17 reads "blocking" and "not", and checks "as long as it's …" on each card that gets the bonus when "it" means them
   // (The Muckslinger Gang, Tahngarth's Rage, Spectral Cloak).
-  const SCHEMA = 17;
+  const SCHEMA = 18;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -450,6 +450,43 @@ const CardDB = (() => {
     if (!e || e.missed || e.per || e.sb || e.la || e.q) return null;
     return { w, ...e };
   }
+  /* v42: damage doublers and triplers. "If a source you control would deal damage to an opponent …, it deals double that damage … instead."
+     (Furnace of Rath, Gratuitous Violence, Fiery Emancipation) and "Double all damage equipped creature would deal." (Mjölnir).
+     k 'dd': x how many times; w which creature deals it (odd: odd mana value, nw: entered this turn, ac: any counter on it, ct: the chosen
+     type, xh: not the one this is on); to: 'a' anything, 'o' opponents and their permanents, 'op' opponents, 'p' players, 'y' this card's
+     controller, 's' this card, 'h' the creature it is on. Only for combat damage (combat.js), so "noncombat" and one-turn effects are left out. */
+  const DAMAGE_TO = [[/^(?:a )?permanent or player$|^a player or permanent$/i, 'a'], [/^an opponent or a permanent an opponent controls$/i, 'o'], [/^(?:an opponent|one of your opponents)$/i, 'op'],
+    [/^a player$/i, 'p'], [/^you$/i, 'y'], [/^~$/, 's'], [/^(?:equipped|enchanted) creature$/i, 'h']];
+  function damageOf(line) {
+    const s = unword(line).replace(/\.$/, '');
+    let from, to = 'a', x = 2;
+    let m = s.match(/^Double all damage (?:that )?(.+?) would deal$/i);
+    if (m) from = m[1];
+    else {
+      m = s.match(/^If (.+?) would deal (?:combat )?damage(?: to ([^,]+))?, (?:it|that source) deals (double|twice|triple) that (?:much )?damage(?: to [^,]+)? instead$/i);
+      if (!m) return null;
+      from = m[1];
+      if (/^triple$/i.test(m[3])) x = 3;
+      if (m[2]) { to = DAMAGE_TO.find(([re]) => re.test(m[2].trim()))?.[1]; if (!to) return null; }
+    }
+    if (/this turn$/i.test(from) && !/ that entered this turn$/i.test(from)) return null;
+    const more = {};
+    let who = from.trim();
+    if (!/^(?:~|(?:equipped|enchanted) creature)$/i.test(who)) {
+      const cut = (re, key, v = 1) => { if (re.test(who)) { who = who.replace(re, ''); more[key] = v; } };
+      cut(/ with an odd mana value$/i, 'odd'); cut(/ that entered this turn$/i, 'nw'); cut(/ of the chosen type$/i, 'ct'); cut(/ with counters on them$/i, 'ac');
+      if (/^another creature$/i.test(who) && to === 'h') { who = 'creature'; more.xh = 1; }
+      who = who.replace(/^(?:an?|any) /i, '').replace(/\bcreature sources?\b/i, 'creatures').replace(/\bsources?\b/i, 'creatures');
+    }
+    const w = whoOf(who);
+    return w ? { k: 'dd', x, w, to, ...more } : null;
+  }
+  /* v42: "At the beginning of each end step, each opponent loses life equal to the life they lost this turn." (Wound Reflection). t: one target
+     opponent; g: its controller gains as much. */
+  function reflectOf(line) {
+    const m = unword(line).match(/^At the beginning of (?:each|your) end step, (each|target) opponent loses life equal to the (?:amount of )?life (?:that player|they) lost this turn(?:\.|$)(.*)$/i);
+    return m && { k: 'll', ...(/^target$/i.test(m[1]) ? { t: 1 } : {}), ...(/you gain life equal to the life lost this way/i.test(m[2]) ? { g: 1 } : {}) };
+  }
   /* One sentence of an ongoing ability. True when all of it was understood. */
   function readSentence(sentence, quotes, add) {
     let s = sentence, conds = null, ift = null, it = null;
@@ -566,6 +603,9 @@ const CardDB = (() => {
         .map(m => [({ upkeep: 'upkeep', combat: 'combat' })[m[2].toLowerCase()] || 'end', phaseTurn(m[1], line.slice(0, m.index).split('"').length % 2 === 0)]));
       if (/^(cumulative upkeep|echo|vanishing|fading)\b/i.test(line)) when.set('upkeep', 'y');
       if (when.size) add({ fi, k: 'tr', t: [...when.keys()], o: [...when.values()], tx: said, ...(apply && when.has('combat') ? { ap: apply } : {}) });
+      const back = reflectOf(line), dd = damageOf(line);
+      if (back) add({ fi, ...back, tx: said });
+      if (dd) { add({ fi, ...dd }); continue; }
       // "Create a token that's a copy of equipped creature" (Helm of the Host), of "this creature" granted by an Aura (Splinter Twin),
       // or of a chosen creature (Kiki-Jiki). t: 'host' copies the attached creature; 'pick' lets the player choose.
       const cp = line.match(/\bcreate (?:a|one) (?:\w+ )?token that's a copy of ([^,.;"]+)/i);

@@ -204,20 +204,26 @@ function diceDialog() {
 }
 
 /* ---------- life, commander damage, player counters, mana ---------- */
-/* v32: life lost or commander damage added by hand counts in "damage this turn" (S.dealt, entries with `hand`).
+/* v32: life lost or commander damage added by hand counts in "damage this turn" (S.fields[i].lost, combat.js).
    Quick taps join one Undo step, so the entry is worked out again from the board before that step: tapping back takes it away. */
 function handDealt(i, merge, key, lost, src, sf) {
-  const base = structuredClone(joinBase(merge).dealt || []);
+  const base = structuredClone(joinBase(merge).fields[i].lost || []);
   return () => {
-    S.dealt = base;
+    S.fields[i].lost = base;
     const n = lost();
-    if (n > 0) S.dealt.push({ s: src, sf, t: `p${i}`, tn: S.fields[i].name, n, hand: key });
+    if (n > 0) addLost(i, { s: src, sf, n, k: key });
   };
 }
 function bumpLife(i, d) {
   const merge = `life${i}`, start = joinBase(merge).fields[i].life;
   const dealt = handDealt(i, merge, 'life', () => start - S.fields[i].life, 'Life lost by hand', null);
   change(() => { S.fields[i].life += d; dealt(); }, null, merge);
+}
+/* v42: the Add / Subtract boxes in the tray, and "Set to" in the player's window. One Undo step; what is subtracted counts as lost, whatever is added. */
+function changeLife(i, add, less) {
+  if (!add && !less) return;
+  change(() => { S.fields[i].life += add - less; if (less) addLost(i, { s: 'Life lost by hand', sf: null, n: less, k: 'life' }); },
+    add && less ? `${S.fields[i].name}: life +${add} −${less}` : null);
 }
 const bumpPlayer = (i, k, d) => change(() => { const pc = S.fields[i].pc; pc[k] = Math.max(0, (pc[k] || 0) + d); }, null, `pc${i}${k}`);
 /* A commander keeps its damage when it leaves and comes back, so it is named by owner and card, not by its place on the board. */
@@ -297,15 +303,16 @@ function fitManaTrays() {
 }
 /* v24: commander damage and player counters live in a tray that drops down under the life total (the tab under it),
    or under a small tray button when Life totals is off. Tapping the life number opens a small box with By and Set to. */
-const hasTray = () => uses('cmdr') || uses('pcount');
+const hasTray = () => uses('life') || uses('cmdr') || uses('pcount');   // v42: the Add / Subtract boxes, so life alone has one too
 let trayOpen = null;   // the field whose tray is open; one at a time, not saved
+const trayWhat = () => [uses('life') ? 'add or subtract life' : null, uses('cmdr') ? 'commander damage' : null, uses('pcount') ? 'counters' : null].filter(Boolean).join(', ');
 function playerBar(i) {
   const f = S.fields[i], row = [];
   const worst = uses('cmdr') ? worstCommander(f) : null;
   const lost = uses('life') && f.life <= 0 || uses('pcount') && f.pc.poison >= 10 || !!worst && worst.n >= LETHAL;
   const open = trayOpen === i;
   const tab = (...kids) => el('button', { type: 'button', class: 'traytab' + (open ? ' open' : ''), 'data-tray': i, onclick: () => toggleTray(i),
-    'aria-expanded': String(open), 'aria-label': `${f.name}: ${open ? 'close' : 'open'} commander damage and counters` }, ...kids);
+    'aria-expanded': String(open), 'aria-label': `${f.name}: ${open ? 'close' : 'open'} ${trayWhat()}` }, ...kids);
   if (uses('life')) row.push(el('div', { class: 'lifecol' }, el('div', { class: 'lifebox' },
     btn('−', () => bumpLife(i, -1), { 'aria-label': `${f.name}: life minus one` }),
     btn(`♥ ${f.life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${f.name}: ${f.life} life. Tap to change by more or set it` }),
@@ -320,6 +327,9 @@ function playerBar(i) {
     b.className = 'pmore' + (open ? ' open' : '');
     row.push(b);
   }
+  // v42: what this player took this turn, beside the life total (without one: beside the name).
+  const took = lostChip(i);
+  if (took) row.push(took);
   return row.length ? el('div', { class: 'pbar' + (lost ? ' lost' : '') }, el('div', { class: 'prow' }, ...row)) : null;
 }
 function toggleTray(i) { trayOpen = trayOpen === i ? null : i; render(); }
@@ -348,6 +358,30 @@ function trayRows(i) {
     out.push(row(`${icon} ${label}`, f.pc[k] || 0, () => bumpPlayer(i, k, -1), () => bumpPlayer(i, k, 1), k === 'poison' && f.pc[k] >= 10, 'pcrow'));
   return out;
 }
+/* v42: Add and Subtract, side by side, with Submit under them (Enter submits too). The boxes stay the same nodes while the tray is open, so a
+   redraw (another player's move) does not take away what is being typed. */
+let lifeBoxes = null;
+/* PlayCommander: only your own life. */
+function mayChangeLife() { return true; }
+function lifeForm(i) {
+  if (!uses('life') || !mayChangeLife(i)) return lifeBoxes = null;
+  if (lifeBoxes?.i === i) return lifeBoxes.node;
+  const note = el('p', { class: 'lifenote', id: 'lifenote', role: 'status', hidden: '' });
+  const box = (id, label) => { const n = el('input', { type: 'text', inputmode: 'numeric', maxlength: 4, autocomplete: 'off', enterkeyhint: 'done', id, 'aria-describedby': 'lifenote', 'aria-label': `${label}: life of ${S.fields[i].name}` }); n.addEventListener('input', () => { note.hidden = true; }); return n; };
+  const add = box('lifeadd', 'Add'), less = box('lifesub', 'Subtract');
+  const say = t => { note.textContent = t; note.hidden = false; };
+  const go = () => {
+    const [a, b] = [add, less].map(n => n.value.trim());
+    if (!a && !b) return say('Type a number first.');
+    if (![a, b].every(v => /^\d*$/.test(v))) return say('Whole numbers only.');
+    add.value = less.value = '';
+    changeLife(i, Number(a), Number(b));
+  };
+  for (const n of [add, less]) n.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); go(); } });
+  const node = el('div', { class: 'lifeform' }, el('div', { class: 'two' }, el('label', {}, 'Add', add), el('label', {}, 'Subtract', less)), btn('Submit', go, { class: 'add', id: 'lifego' }), note);
+  lifeBoxes = { i, node };
+  return node;
+}
 /* Drawn after every render, over the board, under the tab that opened it. */
 function drawTray() {
   let tray = $('#tray');
@@ -360,10 +394,12 @@ function drawTray() {
   }
   if (trayOpen !== null && (trayOpen >= S.players || !hasTray())) trayOpen = null;
   const anchor = trayOpen === null ? null : document.querySelector(`#board .field[data-field="${trayOpen}"] [data-tray]`);
-  if (!anchor) { tray.hidden = true; tray.replaceChildren(); return; }
+  if (!anchor) { tray.hidden = true; tray.replaceChildren(); lifeBoxes = null; return; }
   const y = tray.scrollTop;
-  tray.setAttribute('aria-label', `${S.fields[trayOpen].name}: commander damage and counters`);
-  tray.replaceChildren(...trayRows(trayOpen));
+  tray.setAttribute('aria-label', `${S.fields[trayOpen].name}: ${trayWhat()}`);
+  const form = lifeForm(trayOpen), rows = trayRows(trayOpen);
+  if (form && tray.firstChild === form) { while (form.nextSibling) form.nextSibling.remove(); tray.append(...rows); }
+  else tray.replaceChildren(...(form ? [form] : []), ...rows);
   tray.hidden = false;
   const r = anchor.getBoundingClientRect(), w = Math.min(280, innerWidth - 12);
   const box = anchor.closest('.field').getBoundingClientRect();
@@ -394,7 +430,7 @@ function playerDialog(i) {
     const by = el('input', { type: 'number', min: 1, max: 999, value: lifeBy, inputmode: 'numeric', 'aria-label': 'Life amount' });
     const n = () => (lifeBy = Math.min(999, Math.max(1, Math.floor(Number(by.value)) || 1)));
     const set = el('input', { type: 'number', value: f.life, inputmode: 'numeric', 'aria-label': 'Set life to' });
-    const apply = () => { const v = Math.trunc(Number(set.value)); if (set.value === '' || !Number.isFinite(v)) return toast('Type a number.'); change(() => { S.fields[i].life = Math.max(-999, Math.min(9999, v)); }); playerDialog(i); };
+    const apply = () => { const v = Math.trunc(Number(set.value)); if (set.value === '' || !Number.isFinite(v)) return toast('Type a number.'); { const d = Math.max(-999, Math.min(9999, v)) - f.life; changeLife(i, Math.max(0, d), Math.max(0, -d)); } playerDialog(i); };
     set.addEventListener('keydown', e => { if (e.key === 'Enter') apply(); });
     parts.push(step('♥ Life', f.life, () => bumpLife(i, -1), () => bumpLife(i, 1), f.life <= 0 ? 'zero' : ''),
       el('div', { class: 'amount' }, el('span', {}, 'By'), btn('−', again(() => bumpLife(i, -n())), { 'aria-label': 'Lose that much life' }), by, btn('+', again(() => bumpLife(i, n())), { 'aria-label': 'Gain that much life' })),
@@ -1604,7 +1640,7 @@ async function sendSlowdowns() {
 }
 
 /* ---------- start ---------- */
-function renderExtras() { drawSteps(); drawStack(); drawArrows(); fitFull(); paintDue(); paintPings(); drawTray(); }
+function renderExtras() { lossPaint.forEach(f => f()); drawSteps(); drawStack(); drawArrows(); fitFull(); paintDue(); paintPings(); drawTray(); }
 function initExtras() {
   PICKED = readStore(PICKED_STORE, {});
   $('#features').addEventListener('click', featuresDialog);

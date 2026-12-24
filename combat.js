@@ -7,7 +7,9 @@
      c.blk  the attacker it blocks; c.bo its place among that attacker's blockers (damage goes in that order)
      c.as   an attacker's damage split by hand: { recipient id: amount }
      c.dmg  damage marked this turn; c.dtd some of it came from deathtouch
-   S.dealt: [{ s, sf, t, tn, n }] who dealt how much to whom this turn (source name, its controller, target id, target name, amount); v32 `hand` = added by hand (life or commander damage).
+   S.fields[i].lost (v42, was S.dealt): [{ s, sf, si, n, k, c, q }] the life that player lost this turn: source name, its controller, its card id,
+   amount; k: none = combat damage, 'life' / 'cd' = life / commander damage taken by hand, 'end' = Wound Reflection and the like; c: a
+   commander; q: the turn (S.seq) it belongs to.
    The Damage step shows what each line will deal; Resolve damage (Next in the Damage step) applies it all as one Undo step. */
 const ATTACK_STEP = 4, BLOCK_STEP = 5, DAMAGE_STEP = 6, MAIN2_STEP = 7;
 const inCombatStep = i => uses('phases') && stepNow() === i;
@@ -20,7 +22,8 @@ const attackers = () => Object.values(S.cards).filter(c => attackTarget(c) && in
 
 /* Forget combat links that point at nothing: a target that left, an attacker that stopped attacking. Runs in normalize(). */
 function normalizeCombat() {
-  S.dealt ??= [];
+  delete S.dealt;   // before v42: one list for the whole board
+  for (const f of S.fields) f.lost ??= [];
   for (const c of Object.values(S.cards)) {
     c.blk ??= null; c.dmg ??= 0;
     const t = attackTarget(c);
@@ -33,7 +36,7 @@ function normalizeCombat() {
 /* A turn ends: damage, blocks and the damage record go. */
 function endTurnCombat() {
   for (const c of Object.values(S.cards)) { c.dmg = 0; delete c.dtd; c.blk = null; delete c.bo; delete c.as; delete c.atap; }
-  S.dealt = [];
+  for (const f of S.fields) f.lost = [];
 }
 
 /* ---------- declaring ---------- */
@@ -103,6 +106,24 @@ function cancelBlock(id) {
    the last one gets the rest, or with trample the player or planeswalker it attacked does. */
 const powerOf = c => Math.max(0, sizeOf(c, 'p') ?? 0);
 const toughOf = c => sizeOf(c, 'h');
+/* v42: how many times over a creature's combat damage to something is dealt (Mjölnir ×2, with Furnace of Rath ×4). It is assigned first and
+   multiplied after, so lethal damage and the Assign damage window count what is assigned. */
+function damageTimes(src, to) {
+  const p = playerOf(to), t = p === null ? S.cards[to] : null, side = p ?? (t ? sideOf(t) : null);
+  let x = 1;
+  for (const c of Object.values(S.cards)) {
+    if (c.field >= S.players || !inPlay(c) || c.fd) continue;
+    for (const r of rulesOf(c)) {
+      if (r.k !== 'dd' || !reaches(r.w, c, src)) continue;
+      if (r.odd && (CardDB.info(src.o)?.m ?? 0) % 2 !== 1 || r.nw && !(src.arr && src.field === S.active) || r.xh && c.host === src.id) continue;
+      if (r.ct && !(c.ctype && hasTribe(src, c.ctype)) || r.ac && !(src.counters || src.generic || customList(src).length)) continue;
+      const mine = side === sideOf(c);
+      if (r.to === 'a' || r.to === 'o' && !mine || r.to === 'op' && p !== null && !mine || r.to === 'p' && p !== null || r.to === 'y' && p !== null && mine
+        || r.to === 's' && to === c.id || r.to === 'h' && to === c.host) x *= r.x;
+    }
+  }
+  return x;
+}
 function combatPlan() {
   const hits = [];   // { from, to, n, pass }
   const marked = new Map(), dt = new Set(), dead = new Set();
@@ -117,6 +138,7 @@ function combatPlan() {
   };
   const hit = (src, to, n, pass) => {
     if (n <= 0) return;
+    n *= damageTimes(src, to);
     hits.push({ from: src.id, to, n, pass });
     if (S.cards[to]) { marked.set(to, (marked.get(to) || 0) + n); if (hasKw(src, 'deathtouch')) dt.add(to); }
   };
@@ -230,7 +252,8 @@ function assignDialog(ids, resolve = null) {
       nums[k] = el('b', {}, '');
       const name = targetName(k), add = d => { vals[k] = Math.max(0, vals[k] + d); paint(); };
       return el('div', { class: 'splitrow', data: { to: k } },
-        el('span', {}, name, el('small', {}, k === target ? playerOf(k) !== null ? 'the player attacked' : 'the planeswalker attacked' : need[k] === Infinity ? 'lethal: unknown' : need[k] ? `lethal: ${need[k]}` : 'has lethal damage')),
+        el('span', {}, name, el('small', {}, k === target ? playerOf(k) !== null ? 'the player attacked' : 'the planeswalker attacked' : need[k] === Infinity ? 'lethal: unknown' : need[k] ? `lethal: ${need[k]}` : 'has lethal damage'),
+          damageTimes(a, k) > 1 ? el('small', { class: 'times2' }, `deals ×${damageTimes(a, k)}`) : null),
         btn('−', () => add(-1), { 'aria-label': `Less to ${name}` }), nums[k], btn('+', () => add(1), { 'aria-label': `More to ${name}` }),
         k === target ? null : btn('All here', () => put({ [k]: power }), { class: 'allhere', 'aria-label': `All ${power} to ${name}` }));
     });
@@ -293,10 +316,10 @@ function resolveCombat(then = null) {
           const real = src.orig || src.hid || src, key = `${src.owner}|${real.o}`;
           f.cd[key] = { n: (f.cd[key]?.n || 0) + h.n, name: real.n, owner: src.owner };
         }
+        addLost(p, { s: face(src).n, sf: sideOf(src), si: src.id, n: h.n, ...(src.commander ? { c: 1 } : {}) });
       } else if (t && loyKind(t)) t.loy = (loyaltyOf(t) ?? 0) - h.n;
       else if (t) { t.dmg = (t.dmg || 0) + h.n; if (hasKw(src, 'deathtouch')) t.dtd = true; }
       if (hasKw(src, 'lifelink') && uses('life')) S.fields[sideOf(src)].life += h.n;
-      S.dealt.push({ s: face(src).n, sf: sideOf(src), t: h.to, tn: targetName(h.to), n: h.n });
     }
     // The fight is over: the lines go, and nothing is attacking or blocking any more (v41).
     EV.fought = true;
@@ -311,13 +334,71 @@ function resolveCombat(then = null) {
   return true;
 }
 
-/* ---------- this turn's damage record ---------- */
-function dealtDialog() {
-  const byT = new Map();
-  for (const d of S.dealt || []) { const k = d.t; if (!byT.has(k)) byT.set(k, []); byT.get(k).push(d); }
-  const rows = [...byT].map(([t, list]) => el('div', { class: 'phaserow' },
-    el('div', { class: 'phasehead' }, playerOf(t) !== null ? dot(playerOf(t)) : null, el('b', {}, `${list[0].tn}: ${list.reduce((n, d) => n + d.n, 0)}`)),
-    el('p', { class: 'where' }, list.map(d => d.hand === 'life' ? `${d.s} ${d.n}` : `${d.s} (${S.fields[d.sf]?.name ?? '?'}${d.hand ? ', by hand' : ''}) ${d.n}`).join(', '))));
-  const players = [...byT.keys()].filter(t => playerOf(t) !== null).map(t => S.fields[playerOf(t)].name);
-  dialog('Damage this turn', el('p', { class: 'where' }, players.length ? `Players dealt damage: ${players.join(', ')}` : 'No player was dealt damage.'), ...rows);
+/* ---------- life lost this turn, per player (v42; before that one record for the whole board) ----------
+   A 💥 button beside each player's life total; its window lists which creatures did it. Damage to creatures and planeswalkers is not in it:
+   they show their own 💥 mark and loyalty. */
+const lostList = i => (S.fields[i]?.lost || []).filter(d => d.q === S.seq);
+const lostSum = i => lostList(i).reduce((n, d) => n + d.n, 0);
+function addLost(i, d) { (S.fields[i].lost = lostList(i)).push({ ...d, q: S.seq }); }
+function lostChip(i) {
+  const n = lostSum(i);
+  return n ? btn(`💥 ${n}`, () => dealtDialog(i), { class: 'dealtchip', title: 'Damage this turn', 'aria-label': `${S.fields[i].name}: ${n} damage this turn. Tap for which creatures` }) : null;
+}
+/* One row per creature; alike ones share a row, and so do two hits by one creature. Highest first. */
+function lostRows(i) {
+  const by = new Map();
+  for (const d of lostList(i)) {
+    const k = `${d.k || ''}|${d.s}|${d.sf}`;
+    if (!by.has(k)) by.set(k, { ...d, n: 0, ids: new Set() });
+    const x = by.get(k);
+    x.n += d.n; if (d.si) x.ids.add(d.si);
+  }
+  return [...by.values()].sort((a, b) => b.n - a.n);
+}
+function dealtDialog(first = null) {
+  const order = [...Array(S.players).keys()].filter(i => lostSum(i)).sort((a, b) => (b === first) - (a === first));
+  dialog('Damage this turn', ...(order.length ? order.map(i => el('section', { class: 'lostby', data: { player: i } },
+    el('h3', {}, dot(i), el('span', {}, S.fields[i].name), el('b', {}, String(lostSum(i)))),
+    ...lostRows(i).map(d => el('div', { class: 'lostrow' },
+      el('span', {}, d.k === 'life' ? 'Lost by hand' : `${d.s}${!d.k && d.ids.size > 1 ? ` ×${d.ids.size}` : ''}`,
+        d.k === 'life' ? null : el('small', {}, [S.fields[d.sf]?.name, d.c || d.k === 'cd' ? 'commander' : null, d.k === 'cd' ? 'by hand' : d.k === 'end' ? 'end step' : null].filter(Boolean).join(' · '))),
+      el('b', {}, String(d.n)))))) : [el('p', { class: 'where' }, 'No player has lost life this turn.')]));
+}
+
+/* ---------- Wound Reflection, Archfiend of Despair: opponents lose as much life again at the end step (v42) ----------
+   The End step window has Apply on each such card. One card after the other, so a second one counts what the first one did: 10, 20, 40. */
+const lossPaint = [];              // rows to work out again after every redraw
+const lossBusy = new Map();        // PlayCommander: sent to the room, not back yet
+const lossRule = (c, tx) => rulesOf(c).find(r => r.k === 'll' && (tx === undefined || r.tx === tx));
+const lossDone = id => S.fields.some((_, i) => lostList(i).some(d => d.k === 'end' && d.si === id));
+/* PlayCommander: only the active player and the card's controller. */
+function mayLoss() { return true; }
+const lossHits = (c, to = null) => [...Array(S.players).keys()].filter(j => j !== sideOf(c) && (to === null || j === to)).map(j => [j, lostSum(j)]).filter(([, n]) => n);
+const lossText = hits => hits.map(([j, n]) => `${S.fields[j].name} loses ${n}`).join(', ');
+function applyLoss(id, to = null) {
+  const c = S.cards[id], r = c && lossRule(c), hits = r ? lossHits(c, to) : [];
+  if (!hits.length || lossDone(id)) return false;
+  const side = sideOf(c), s = face(c).n;
+  change(() => {
+    for (const [j, n] of hits) { if (uses('life')) S.fields[j].life -= n; addLost(j, { s, sf: side, si: id, n, k: 'end' }); }
+    if (r.g && uses('life')) S.fields[side].life += hits.reduce((n, h) => n + h[1], 0);
+  }, `${s}: ${lossText(hits)}`);
+  return true;
+}
+function lossRow(x) {
+  if (!lossRule(x.c, x.text)) return null;
+  const node = el('div', { class: 'lossrow' });
+  const paint = () => {
+    const c = S.cards[x.c.id];
+    if (!c || !lossRule(c, x.text)) return node.replaceChildren();
+    const all = x.ids.filter(id => S.cards[id]), todo = all.filter(id => !lossDone(id)), hits = lossHits(c), one = !!lossRule(c, x.text).t;
+    if (!todo.length) return node.replaceChildren(el('span', { class: 'done' }, 'Applied ✓'));
+    if (!hits.length) return node.replaceChildren(el('span', {}, 'No opponent has lost life this turn.'));
+    const wait = todo.some(id => Date.now() - (lossBusy.get(id) || 0) < 3000), left = all.length > 1 ? ` (${all.length - todo.length + 1} of ${all.length})` : '';
+    const go = (label, to) => { const b = btn(label, () => { applyLoss(todo[0], to); paint(); }, { class: 'boostbtn', 'aria-label': `Apply ${face(c).n}: ${lossText(to === null ? hits : hits.filter(h => h[0] === to))}` }); b.disabled = wait; return b; };
+    node.replaceChildren(...(!mayLoss(c) ? [el('span', {}, lossText(hits))]
+      : one ? hits.map(h => go(`${lossText([h])}${left}`, h[0])) : [el('span', {}, lossText(hits)), go(`Apply${left}`, null)]));
+  };
+  paint(); lossPaint.push(paint);
+  return node;
 }

@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 41;
+const VERSION = 42;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -1485,9 +1485,7 @@ function drawPhases() {
     if (!n) return null;
     return btn(`${PHASES[key][0]} ${n}`, () => phaseDialog(key), { class: 'phasechip' + (phaseDone(key) ? ' done' : ''), data: { phase: key },
       'aria-label': `${PHASES[key][1]}: ${n} reminder${n > 1 ? 's' : ''}${phaseDone(key) ? ', looked at' : ''}`, title: `${PHASES[key][1]} reminders` });
-  }).filter(Boolean),
-  // v29: damage dealt this turn, for "each player who was dealt damage this turn" cards.
-  S.dealt?.length ? btn(`💥 ${S.dealt.reduce((n, d) => n + d.n, 0)}`, dealtDialog, { class: 'phasechip dealtchip', title: 'Damage this turn', 'aria-label': 'Damage dealt this turn' }) : '');
+  }).filter(Boolean));
 }
 function phaseDialog(key, ending = false, only = null) {
   const items = phaseItems(key).filter(x => !only || only.includes(x.part));
@@ -1509,20 +1507,21 @@ function phaseDialog(key, ending = false, only = null) {
       x.text ? el('p', { class: 'where' }, x.text) : null);
   };
   /* v40, end step: a box on every trigger, in the same rectangle as the name. A ticked row dims at once and moves down next time. */
-  const muteRow = (keys, name, head, open, text) => {
+  const muteRow = (keys, name, head, open, text, act = null) => {
     const muted = keys.every(isMuted), box = mayTick ? el('input', { type: 'checkbox', 'aria-label': `Do not remind me: ${name}` }) : null;
     const row_ = el('div', { class: 'phaserow endrow' + (muted && mayTick ? ' muted' : ''), data: { keys: keys.length } },
       el('div', { class: 'phasehead' }, head, el('div', { class: 'remindbox' },
         open ? btn(el('span', {}, name, isNew(keys) ? el('span', { class: 'newtag' }, 'New') : null), open, { class: 'link', 'aria-label': name }) : el('b', {}, name, isNew(keys) ? el('span', { class: 'newtag' }, 'New') : null),
         box ? el('label', {}, box) : null)),
-      text ? el('p', { class: 'where' }, text) : null);
+      text ? el('p', { class: 'where' }, text) : null, act);
     if (box) { box.checked = muted; box.addEventListener('change', () => { setMuted(keys, box.checked); row_.classList.toggle('muted', box.checked); }); }
     return { row: row_, muted, fresh: isNew(keys) };
   };
   const parts = key === 'c' ? [['s', 'Start of combat'], ['a', 'When attacking'], ['d', 'On combat damage']].filter(([p]) => !only || only.includes(p)) : [['s', null]];
-  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text)),
+  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text, lossRow(x))),
     ...(monarchDraws(key) ? [muteRow(['monarch'], '♛ The monarch draws a card', null, null, null)] : [])]
     .sort((a, b) => a.muted - b.muted || b.fresh - a.fresh).map(x => x.row);
+  lossPaint.length = 0;
   const body = end_ ? endRows() : parts.flatMap(([part, label]) => {
     const list = items.filter(x => x.part === part);
     return list.length ? [label ? el('h4', {}, label) : null, ...list.map(row)] : [];
@@ -3122,7 +3121,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 16 ? 'Update from Scryfall so bonuses that last “as long as it’s not attacking or blocking” (The Muckslinger Gang) and Auras like Tahngarth’s Rage and Spectral Cloak check each creature (new in version 30).'
+      ? CardDB.schemaNow >= 17 ? 'Update from Scryfall so combat damage is doubled by cards like Mjölnir, Furnace of Rath and Gratuitous Violence, and Wound Reflection and Archfiend of Despair can be applied in the End step (new in version 42).'
+      : CardDB.schemaNow >= 16 ? 'Update from Scryfall so bonuses that last “as long as it’s not attacking or blocking” (The Muckslinger Gang) and Auras like Tahngarth’s Rage and Spectral Cloak check each creature (new in version 30).'
       : CardDB.schemaNow >= 15 ? 'Update from Scryfall so cards imported by a printed name, such as “Shadowbringers”, show as that printing on the field (new in version 26).'
       : CardDB.schemaNow >= 14 ? 'Update from Scryfall so deck lists and search know the names printed on special printings, such as “Shadowbringers” for Dovin’s Veto, and show those cards as printed (new in versions 25 and 26).'
       : CardDB.schemaNow >= 13 ? 'Update from Scryfall to see each card’s rules text on the enlarged card, and so Untap all can skip cards that say they don’t untap (new in version 19).'
