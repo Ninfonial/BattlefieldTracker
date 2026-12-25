@@ -214,23 +214,15 @@ function handDealt(i, merge, key, lost, src, sf) {
     if (n > 0) addLost(i, { s: src, sf, n, k: key });
   };
 }
-/* v43: life gained counts for reminders that ask for it (S.fields[i].did, combat.js), worked out again the same way: +5 and −2 in one run is 3 gained. */
 function bumpLife(i, d) {
-  if (!d) return;
-  const merge = `life${i}`, was = joinBase(merge).fields[i], start = was.life, gained = (was.did || []).filter(x => x.v === 'gain');
+  const merge = `life${i}`, start = joinBase(merge).fields[i].life;
   const dealt = handDealt(i, merge, 'life', () => start - S.fields[i].life, 'Life lost by hand', null);
-  change(() => {
-    const f = S.fields[i];
-    f.life += d; dealt();
-    f.did = [...didList(i).filter(x => x.v !== 'gain'), ...structuredClone(gained)];
-    addDid(i, { v: 'gain' }, f.life - start);
-  }, null, merge);
+  change(() => { S.fields[i].life += d; dealt(); }, null, merge);
 }
-/* v42: the Add / Subtract boxes in the tray, and "Set to" in the player's window. One Undo step; what is subtracted counts as lost and what is
-   added as gained (v43), each in full. */
+/* v42: the Add / Subtract boxes in the tray, and "Set to" in the player's window. One Undo step; what is subtracted counts as lost, whatever is added. */
 function changeLife(i, add, less) {
   if (!add && !less) return;
-  change(() => { S.fields[i].life += add - less; addDid(i, { v: 'gain' }, add); if (less) addLost(i, { s: 'Life lost by hand', sf: null, n: less, k: 'life' }); },
+  change(() => { S.fields[i].life += add - less; if (less) addLost(i, { s: 'Life lost by hand', sf: null, n: less, k: 'life' }); },
     add && less ? `${S.fields[i].name}: life +${add} −${less}` : null);
 }
 const bumpPlayer = (i, k, d) => change(() => { const pc = S.fields[i].pc; pc[k] = Math.max(0, (pc[k] || 0) + d); }, null, `pc${i}${k}`);
@@ -427,13 +419,6 @@ function fitHeaders() {
   for (const x of list) x.fits = x.head.scrollWidth <= x.head.clientWidth && getComputedStyle(x.head).flexWrap === 'nowrap';
   for (const { field, head, bar, fits } of list) { field.classList.remove('fitting'); if (!fits) head.after(bar); }
 }
-/* v43: with up to six reminder chips the top bar can need a row more. If it saves that row, each chip shows its number under its name. */
-function fitChips() {
-  const top = $('#top'), tall = (top.classList.remove('shortchips'), top.offsetHeight);
-  if (focus !== null || $('#phases').children.length < 2) return;
-  top.classList.add('shortchips');
-  if (top.offsetHeight >= tall) top.classList.remove('shortchips');
-}
 let lifeBy = 5;
 function playerDialog(i) {
   const f = S.fields[i], y = $('#overlay .dialog.player')?.scrollTop || 0;
@@ -485,9 +470,9 @@ function untapField(i) {
 function flipCard(c) { c.face = (c.face + 1) % c.faces.length; if (!c.host && c.section !== 'Commander') c.section = naturalSection(c); }
 
 /* ---------- full phase tracker ----------
-   [label, reminder key, combat parts]. Draw and the main phases have reminders since v43. Combat is three steps (v28): Attack shows start of
-   combat and attack reminders, Damage the combat damage ones. S.phase.v = 2 marks the v28 numbering; older saves had one Combat step at 4 (it becomes Attack). */
-const STEPS = [['Untap', null], ['Upkeep', 'u'], ['Draw', 'w'], ['Main 1', 'm'], ['Attack', 'c', 'sa'], ['Block', null], ['Damage', 'c', 'd'], ['Main 2', 'p'], ['End', 'e']];
+   [label, reminder key, combat parts]. Combat is three steps (v28): Attack shows start of combat and attack reminders, Damage the
+   combat damage ones. S.phase.v = 2 marks the v28 numbering; older saves had one Combat step at 4 (it becomes Attack). */
+const STEPS = [['Untap', null], ['Upkeep', 'u'], ['Draw', null], ['Main 1', null], ['Attack', 'c', 'sa'], ['Block', null], ['Damage', 'c', 'd'], ['Main 2', null], ['End', 'e']];
 const COMBAT_STEPS = [4, 5, 6];
 const SHORT_STEPS = { 4: 'Atk', 5: 'Blk', 6: 'Dmg' };
 const stepNow = () => S.phase.seq === S.seq ? S.phase.i : 0;
@@ -501,7 +486,7 @@ function setStep(i) {
   if (i > DAMAGE_STEP) combatOver();   // v41
   // v29: going past Damage another way than Next leaves the fight on the board; offer to resolve it.
   if (i > DAMAGE_STEP && combatPending()) addNotice('Combat damage was not resolved.', { label: 'Resolve', run: () => resolveAsking(drawSteps) });
-  if (!key || !mayRemind() || phaseDone(key, parts)) return;
+  if (!key || phaseDone(key, parts)) return;
   const items = stepItems(i), monarch = monarchDraws(key);
   if (items.length || monarch) addNotice(`${parts ? STEP_NAMES[parts] : PHASES[key][1]}: ${itemNames(items) || 'the monarch draws a card'}`, { label: 'Open', run: () => phaseDialog(key, false, parts) });
 }
@@ -514,7 +499,7 @@ function nextStep() {
    picking a step or ▴ closes it again. Open or closed is not saved: it starts closed. */
 let stepsOpen = false;
 const nextLabel = now => now === STEPS.length - 1 ? 'End turn' : now === DAMAGE_STEP && combatPending() ? 'Resolve damage' : 'Next';
-function openSteps(on) { stepsOpen = on; drawSteps(); fitHeaders(); fitChips(); drawArrows(); }
+function openSteps(on) { stepsOpen = on; drawSteps(); fitHeaders(); drawArrows(); }
 function drawSteps() {
   const bar = $('#steps'), pill = $('#steppill');
   const on = uses('phases');
@@ -574,7 +559,7 @@ function drawCards(i, n) {
   n = Math.min(n, S.zones.lib[i].length);
   if (!n) { toast(`${S.fields[i].name}'s library is empty.`); return; }
   let got;
-  change(() => { EV.quiet = true; got = S.zones.lib[i].splice(0, n); S.zones.hand[i].push(...got); addDid(i, { v: 'drew' }, got.length); }, `${S.fields[i].name} draws ${n}`);
+  change(() => { EV.quiet = true; got = S.zones.lib[i].splice(0, n); S.zones.hand[i].push(...got); }, `${S.fields[i].name} draws ${n}`);
   plainArt(got);
 }
 function shuffleLibrary(i) {
@@ -595,7 +580,6 @@ function zoneMove(i, zone, at, dest, { field = i, tapped = false, host = null } 
   change(() => {
     EV.quiet = true;
     S.zones[zone][i].splice(at, 1);
-    if (zone === 'hand' && dest === 'grave') addDid(i, { v: 'disc' });
     if (dest === 'field') {
       const c = newCard({ o, n: s.n, faces: s.faces, token: false, pn: s.pn }, field);
       c.owner = i; c.tapped = tapped; c.group = newGroup();
@@ -825,7 +809,7 @@ function handView(i) {
       !hand.length && lib.length ? btn(`Opening hand (${rule === 'ten' ? 10 : 7})`, () => newHand(i, false), { class: 'add', id: 'openinghand' }) : null,
       lib.length && !(opening && hand.length) ? btn('Draw', () => { drawCards(i, 1); handView(i); }, { class: 'add' }) : null,
       !opening && hand.length ? btn('Discard at random', () => { zoneMove(i, 'hand', rand(S.zones.hand[i].length), 'grave'); handView(i); }) : null,
-      !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o, i))); addDid(i, { v: 'disc' }, S.zones.hand[i].length); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
+      !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o, i))); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
       !opening && hand.length ? btn('Shuffle into library', () => { change(() => { EV.quiet = true; S.zones.lib[i] = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]); S.zones.hand[i] = []; }, `${S.fields[i].name} shuffles their hand into the library`); shimmy(i); handView(i); }) : null,
       shut && hand.length ? btn('Show cards', show, { id: 'showhand' }) : null,
       !hand.length && !lib.length ? btn('Import a deck…', () => importDialog(i), { class: 'add' }) : null),
@@ -1446,7 +1430,7 @@ function resetExtras() {
       S.zones = { lib: perPlayer((_, i) => keep && have.includes(i) ? shuffled(decks[i].list) : []), hand: perPlayer(() => []) };
       S.fields.forEach((f, i) => { if (keep && have.includes(i) && decks[i].pa) f.pa = decks[i].pa; else delete f.pa; });
       S.mull = perPlayer(() => null); S.stack = []; delete S.opts.topUp; S.arrows = []; S.phase = { seq: 0, i: 0, v: 2 }; S.started = null;
-      for (const f of S.fields) Object.assign(f, { life: START_LIFE, pc: {}, cd: {}, mana: {}, lost: [], did: [] });
+      for (const f of S.fields) Object.assign(f, { life: START_LIFE, pc: {}, cd: {}, mana: {} });
     }
   };
 }
@@ -1542,14 +1526,12 @@ function fitFull() {
   fillBar();
   if (innerWidth < WIDE_BAR) BAR_WIDE.forEach(fromBar);
   const head = field.querySelector('header'), bar = field.querySelector('.pbar');
-  head.classList.remove('tight', 'shortchips');
+  head.classList.remove('tight');
   if (bar) head.append(bar);
-  // Measured on one row, then as it is drawn: a fraction of a pixel too much wraps as well (v43).
-  const fits = () => { field.classList.add('fitting'); const ok = head.scrollWidth <= head.clientWidth, row = head.offsetHeight; field.classList.remove('fitting'); return ok && head.offsetHeight <= row + 4; };
+  const fits = () => { field.classList.add('fitting'); const ok = head.scrollWidth <= head.clientWidth; field.classList.remove('fitting'); return ok; };
   let ok = fits();
   for (const ids of [BAR_WIDE, ...BAR_SPARE]) { if (ok) break; ids.forEach(fromBar); ok = fits(); }
-  if (!ok) { head.classList.add('shortchips'); ok = fits(); }   // v43: the number under the name on UP, DRAW, M1 …
-  if (!ok && bar) { head.classList.add('tight'); if (!(ok = fits())) head.classList.remove('tight', 'shortchips'); }   // a shorter name and buttons
+  if (!ok && bar) { head.classList.add('tight'); if (!(ok = fits())) head.classList.remove('tight'); }   // a shorter name and buttons
   if (!ok && bar) head.after(bar);   // a phone: life on its own row, the bar wraps
   setCardSize(shownSize());
   if (fullFixed() === null) { autoSize = pickSize(field.querySelector('.body')); setCardSize(autoSize); }
@@ -1658,14 +1640,14 @@ async function sendSlowdowns() {
 }
 
 /* ---------- start ---------- */
-function renderExtras() { lossPaint.forEach(f => f()); drawSteps(); drawStack(); fitChips(); drawArrows(); fitFull(); paintDue(); paintPings(); drawTray(); }
+function renderExtras() { lossPaint.forEach(f => f()); drawSteps(); drawStack(); drawArrows(); fitFull(); paintDue(); paintPings(); drawTray(); }
 function initExtras() {
   PICKED = readStore(PICKED_STORE, {});
   $('#features').addEventListener('click', featuresDialog);
   $('#cleararrows').addEventListener('click', clearArrows);
   document.addEventListener('scroll', moveArrows, true);
   new ResizeObserver(() => fitManaTrays()).observe($('#board'));
-  window.addEventListener('resize', () => { fitHeaders(); fitChips(); fitManaTrays(); fitFull(); placeStack(); moveArrows(); drawTray(); });
+  window.addEventListener('resize', () => { fitHeaders(); fitManaTrays(); fitFull(); placeStack(); moveArrows(); drawTray(); });
   watchArrows();
   // A turn that changed during a drag: full screen follows once the card is let go.
   document.addEventListener('pointerup', () => setTimeout(() => { if (follow && focus !== null && followed !== S.active && !drag && !picking) render(); }, 0));

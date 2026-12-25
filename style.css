@@ -497,12 +497,8 @@ body.dragging #alerts { display:none; }
 #phases { display:inline-flex; gap:4px; } #phases:empty { display:none; }
 .phasechip { background:#ff9d5c; color:#2a1000; border-color:#0009; font-weight:800; white-space:nowrap; padding:4px 8px; }
 .phasechip.done { background:#252a34; color:var(--dim); border-color:var(--line); }
-/* v43: up to six chips. Where that would cost a row (fitChips, fitFull in extras.js) the number goes under the name. */
-.shortchips #phases { gap:3px; } .shortchips .phasechip, .field header.onebar.shortchips .phasechip { padding:1px 3px; min-width:32px; }
-.shortchips .phasechip span { display:grid; justify-items:center; font-size:10px; line-height:1.15; } .shortchips .phasechip b { font-size:13px; }
 .phases h4 { margin:4px 0 0; color:var(--accent); }
 .phaserow { padding:6px 0; border-bottom:1px solid var(--line); } .phaserow p { margin:2px 0 0; font-size:13px; overflow-wrap:anywhere; }
-.phaserow .metby { color:#8fd9b4; }   /* v43: what met its requirement */
 .phasehead { display:flex; align-items:center; gap:6px; } .phasehead .link { min-height:36px; font-weight:700; }
 .chip.atk { background:#e0384a; color:#fff; }
 .chip.note { background:#f4e6a1; color:#2a2100; max-width:100%; overflow:hidden; text-overflow:ellipsis; }

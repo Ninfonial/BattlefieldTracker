@@ -23,7 +23,7 @@ const attackers = () => Object.values(S.cards).filter(c => attackTarget(c) && in
 /* Forget combat links that point at nothing: a target that left, an attacker that stopped attacking. Runs in normalize(). */
 function normalizeCombat() {
   delete S.dealt;   // before v42: one list for the whole board
-  for (const f of S.fields) { f.lost ??= []; f.did ??= []; }
+  for (const f of S.fields) f.lost ??= [];
   for (const c of Object.values(S.cards)) {
     c.blk ??= null; c.dmg ??= 0;
     const t = attackTarget(c);
@@ -31,13 +31,12 @@ function normalizeCombat() {
     if (c.blk && !attackTarget(S.cards[c.blk])) { c.blk = null; delete c.bo; }
     if (!attackTarget(c)) delete c.as;
     if (!c.atk) delete c.atap;
-    if (c.ctl !== undefined && !(c.host && S.cards[c.host])) delete c.ctl;   // v43, see sideOf: only while it is attached
   }
 }
 /* A turn ends: damage, blocks and the damage record go. */
 function endTurnCombat() {
   for (const c of Object.values(S.cards)) { c.dmg = 0; delete c.dtd; c.blk = null; delete c.bo; delete c.as; delete c.atap; }
-  for (const f of S.fields) { f.lost = []; f.did = []; }
+  for (const f of S.fields) f.lost = [];
 }
 
 /* ---------- declaring ---------- */
@@ -292,7 +291,7 @@ function assignDialog(ids, resolve = null) {
 /* ---------- resolving ---------- */
 /* v41: a creature stops attacking or blocking when combat ends, not when the turn does (The Muckslinger Gang's +3/+3 comes back). */
 function endFight(c) {
-  if (c.atk) { didAttack(c); c.atk = false; delete c.as; delete c.atap; }
+  if (c.atk) { c.atk = false; delete c.as; delete c.atap; }
   if (c.blk) { c.blk = null; delete c.bo; }
 }
 /* The tracker went past Damage with nothing left to resolve: creatures marked with Pick attackers (no line) stop attacking too. */
@@ -320,7 +319,7 @@ function resolveCombat(then = null) {
         addLost(p, { s: face(src).n, sf: sideOf(src), si: src.id, n: h.n, ...(src.commander ? { c: 1 } : {}) });
       } else if (t && loyKind(t)) t.loy = (loyaltyOf(t) ?? 0) - h.n;
       else if (t) { t.dmg = (t.dmg || 0) + h.n; if (hasKw(src, 'deathtouch')) t.dtd = true; }
-      if (hasKw(src, 'lifelink') && uses('life')) { S.fields[sideOf(src)].life += h.n; addDid(sideOf(src), { v: 'gain' }, h.n); }
+      if (hasKw(src, 'lifelink') && uses('life')) S.fields[sideOf(src)].life += h.n;
     }
     // The fight is over: the lines go, and nothing is attacking or blocking any more (v41).
     EV.fought = true;
@@ -366,39 +365,6 @@ function dealtDialog(first = null) {
       el('b', {}, String(d.n)))))) : [el('p', { class: 'where' }, 'No player has lost life this turn.')]));
 }
 
-/* ---------- what else happened this turn, per player (v43) ----------
-   For reminders that ask for it: "At the beginning of each end step, if you gained life this turn, …" (cards.js needOf, app.js meets).
-   S.fields[i].did = [{ v, c, q, … }], kept like `lost`: it is in Undo, and a room sends it along with the field. c: how many (alike entries are one),
-   q: the turn (S.seq) it belongs to. v:
-     'gain' life gained, 'drew' / 'disc' cards drawn / discarded
-     'left' a permanent this player controlled left the battlefield (d: where to, s: sacrificed, w: its owner, when that is somebody else)
-     'came' one entered under this player's control, 'atk' one attacked
-     'grave' a card was put into this player's graveyard (b: from the battlefield), 'dug' one left it
-   o, f, n, t, k: which card (oracle id, face, name, type line, token). c.came and c.went on a card: the turn it entered, the turn it attacked. */
-const didList = i => (S.fields[i]?.did || []).filter(d => d.q === S.seq);
-/* PlayCommander: only your own field's record. Every device keeps its own player's. */
-function mayRecord() { return true; }
-function addDid(i, d, n = 1) {
-  if (n <= 0 || !S.fields[i] || !mayRecord(i)) return;
-  const list = S.fields[i].did = didList(i), key = JSON.stringify(d), same = list.find(({ c, q, ...x }) => JSON.stringify(x) === key);
-  if (same) same.c += n; else list.push({ ...d, c: n, q: S.seq });
-}
-const cardMark = c => ({ o: c.o, ...(c.face ? { f: c.face } : {}), n: face(c).n, t: face(c).t || '', ...(c.token ? { k: 1 } : {}) });
-function didAttack(c) { c.went = S.seq; addDid(c.field, { v: 'atk', ...cardMark(c) }); }
-/* Cards that went to a graveyard or left one during a change, found by comparing the piles. EV.fell: how many of them came from the battlefield. */
-function recordPiles(prev) {
-  for (let i = 0; i < S.players; i++) {
-    const n = new Map(), seen = new Map();
-    for (const [list, by] of [[prev.piles?.grave?.[i] || [], -1], [S.piles.grave[i], 1]]) for (const r of list) { n.set(r.o, (n.get(r.o) || 0) + by * r.count); seen.set(r.o, r); }
-    for (const [o, d] of n) {
-      if (!d) continue;
-      const r = seen.get(o), card = { o, n: r.n, t: r.faces?.[0]?.t || '' }, fell = Math.min(d, EV.fell.get(`${i}|${o}`) || 0);
-      if (d > 0) { addDid(i, { v: 'grave', b: 1, ...card }, fell); addDid(i, { v: 'grave', ...card }, d - fell); }
-      else if (o !== UNKNOWN.o) addDid(i, { v: 'dug', ...card }, -d);   // an unknown card that was identified has not left
-    }
-  }
-}
-
 /* ---------- Wound Reflection, Archfiend of Despair: opponents lose as much life again at the end step (v42) ----------
    The End step window has Apply on each such card. One card after the other, so a second one counts what the first one did: 10, 20, 40. */
 const lossPaint = [];              // rows to work out again after every redraw
@@ -415,7 +381,7 @@ function applyLoss(id, to = null) {
   const side = sideOf(c), s = face(c).n;
   change(() => {
     for (const [j, n] of hits) { if (uses('life')) S.fields[j].life -= n; addLost(j, { s, sf: side, si: id, n, k: 'end' }); }
-    if (r.g && uses('life')) { const n = hits.reduce((k, h) => k + h[1], 0); S.fields[side].life += n; addDid(side, { v: 'gain' }, n); }
+    if (r.g && uses('life')) S.fields[side].life += hits.reduce((n, h) => n + h[1], 0);
   }, `${s}: ${lossText(hits)}`);
   return true;
 }

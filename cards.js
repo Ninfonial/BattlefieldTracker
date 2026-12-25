@@ -18,9 +18,7 @@ const CardDB = (() => {
   // 16 keeps each printed name's own picture, so a card imported by that name shows as it is printed.
   // 17 reads "blocking" and "not", and checks "as long as it's …" on each card that gets the bonus when "it" means them
   // (The Muckslinger Gang, Tahngarth's Rage, Spectral Cloak).
-  // 18 reads damage doublers and "loses life equal to the life they lost this turn" (Wound Reflection).
-  // 19 reads the "if …" of reminders (`needOf`), draw step and main phase triggers, and whose turn a step is more exactly (`turnOf`, `quotedTurn`).
-  const SCHEMA = 19;
+  const SCHEMA = 18;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -282,183 +280,6 @@ const CardDB = (() => {
     return null;
   }
 
-  /* ---------- v43: the "if …" of a reminder ----------
-     "At the beginning of each end step, if you gained life this turn, …" (Crested Sunmare). needOf reads it into parts that must all hold (nd);
-     app.js `meets` tests them. A part that is not understood is { k: '?' }: the app cannot tell, so the reminder stays. The parts are those of
-     condOf, and (p, whose: 'y' you, 'o' one of your opponents, 'O' your opponents together, 'p' the player whose turn it is, 'a' a player,
-     'e' each player; n at least, max at most):
-       v      an amount. v: 'life', 'hand', 'lib', 'poison' now, 'gain', 'lost', 'drew', 'disc' this turn. up: that much above the starting life total
-       more   a has more of v (or of the cards w on the battlefield) than b ('E' each other player)
-       num    cards w that p controls ('b' the whole battlefield), or c: cards in a graveyard
-       did    cards this turn. v: 'died', 'left', 'home' (back to its owner's hand), 'sac', 'came', 'atk', 'grave' (put into a graveyard; nb: not from the
-              battlefield), 'dug' (left a graveyard). w: which; q: w can only be tested in part
-       now    attacking creatures of yours, now: pw their total power
-       me     this card. v: 'came' or 'atk' this turn, 'cr' a creature, 'tk' a token, 'kw' has the keyword w, 'in' on the battlefield (no: it would have to be elsewhere)
-       size   v 'p' power or 'h' toughness of this card, or of the one it is on (of 'h')
-       sum, pows, party, top   creatures you control: total power, different powers, a full party, the greatest power (all: every one of them)
-       or     l: lists of parts; one list must hold */
-  const MORE_NUMBERS = { thirteen: 13, fourteen: 14, fifteen: 15, thirty: 30, forty: 40, fifty: 50 };
-  const countWord = x => MORE_NUMBERS[x.toLowerCase()] ?? numberOf(x);
-  const WHOSE = { 'a player other than you': 'o', you: 'y', 'your team': 'y', 'your opponents': 'O', 'an opponent': 'o', 'a player': 'a', 'each player': 'e', 'that player': 'p' };
-  const WHO = Object.keys(WHOSE).join('|');
-  const HOW = '(?:no|an?|another|one or more|(?:exactly|fewer than|more than|at least) \\w+|\\w+ or (?:more|fewer|less|greater))';
-  function howMany(text) {
-    const t = text.toLowerCase();
-    if (t === 'no') return { max: 0 };
-    if (/^(?:an?|another|one or more)$/.test(t)) return { n: 1 };
-    const m = t.match(/^(exactly|fewer than|more than|at least) (\w+)$/) || t.match(/^(\w+) or (\w+)$/), word = m && (/^(?:exactly|fewer|more|at)/.test(m[1]) ? 1 : 2);
-    const n = m && countWord(m[word === 1 ? 2 : 1]);
-    if (n == null) return null;
-    const how = m[word];
-    return how === 'exactly' ? { n, max: n } : how === 'fewer than' ? { max: n - 1 } : how === 'more than' ? { n: n + 1 } : /^(?:fewer|less)$/.test(how) ? { max: n } : { n };
-  }
-  const rx = (parts, flags = 'i') => new RegExp(parts, flags);
-  const not_ = q => q.n === 1 && q.max === undefined ? { max: 0 } : null;
-  /* Which cards, for the record of the turn: what it cannot answer later (counters, "modified") is left out and marked q. */
-  function pickOf(text) {
-    if (!text || /^(?:cards?|permanents?|cards? or tokens?)$/i.test(text.trim())) return {};
-    const w = subjectOf(text.trim());
-    if (!w) return null;
-    const { s, x, mod, ctr, eq, en, p, atk, blk, cb, cmd, cc, ...rest } = w;
-    const lost = [mod, ctr, eq, en, p, atk, blk, cb, cmd, cc].some(v => v !== undefined);
-    return { ...(Object.keys(rest).length ? { w: { s: 'a', ...rest } } : {}), ...(lost ? { q: 1 } : {}) };
-  }
-  const PERMANENT_CARD = { s: 'a', any: Object.values(TYPE_NOUNS).map(t => ({ t: [t] })) };
-  function needPart(text, ctx) {
-    // Inside quotes the card is still "this creature": for "Enchanted creature has "…"" that is the creature this is on.
-    let t = text.trim().replace(/\bthis (?:creature|permanent|artifact|land)\b/gi, ctx.it === 'h' ? 'enchanted creature' : ctx.it ? '~' : 'that one'), m, q;
-    if (/^(?:it|its|he|his|she|her|they|that creature|that permanent)\b/i.test(t) && !/^it's (?:not )?(?:your|an opponent's) turn$/i.test(t)) {
-      if (!ctx.it) return null;
-      const it = ctx.it === 'h' ? 'enchanted creature' : '~';
-      t = t.replace(/^(?:its|his|her)\b/i, `${it}'s`).replace(/^(?:it|he|she|that creature|that permanent)\b/i, it);
-      if (/^they\b/i.test(t)) return null;
-    }
-    const by = x => { const p = WHOSE[x.toLowerCase()]; return p === 'p' && !ctx.turn ? null : p; };
-    const amount = (who, how, part) => { const p = by(who), n = how ? howMany(how) : { n: 1 }; return p && n && { ...part, p, ...n }; };
-    // ----- life
-    if ((m = t.match(rx(`^(${WHO})(?:'ve| have| has)? (gained|lost|gained or lost|gained and lost)(?: (\\w+ or more))? life this turn$`)))) {
-      const of = v => amount(m[1], m[3], { k: 'v', v });
-      if (/ or /.test(m[2])) return of('gain') && { k: 'or', l: [[of('gain')], [of('lost')]] };
-      return / and /.test(m[2]) ? of('gain') && [of('gain'), of('lost')] : of(/^g/i.test(m[2]) ? 'gain' : 'lost');
-    }
-    if ((m = t.match(rx(`^(${WHO}) (?:didn't|haven't|hasn't) (?:lose|lost) life this turn$`)))) return amount(m[1], 'no', { k: 'v', v: 'lost' });
-    if ((m = t.match(rx(`^(${WHO}) (?:was|were) dealt (\\w+ or more )?damage this turn$`)))) return amount(m[1], m[2]?.trim(), { k: 'v', v: 'lost' });
-    if ((m = t.match(rx(`^(${WHO}) ha(?:s|ve) (${HOW}) life$`)))) return amount(m[1], m[2], { k: 'v', v: 'life' });
-    if ((m = t.match(/^you have at least (\w+) life more than your starting life total$/i))) return countWord(m[1]) && { k: 'v', v: 'life', p: 'y', up: countWord(m[1]) };
-    // ----- hand, library, poison
-    if ((m = t.match(rx(`^(?:(${WHO}) )?ha(?:s|ve) (${HOW}) cards? in (?:your |their )?(hand|library)$`)))) return amount(m[1] || 'you', m[2], { k: 'v', v: m[3].toLowerCase() === 'hand' ? 'hand' : 'lib' });
-    if ((m = t.match(rx(`^(${WHO}) ha(?:s|ve) more (cards in hand|life) than (you|an opponent|each other player|each opponent)$`)))) {
-      const a = by(m[1]);
-      return a && { k: 'more', v: /life/i.test(m[2]) ? 'life' : 'hand', a, b: { you: 'y', 'an opponent': 'o' }[m[3].toLowerCase()] || 'E' };
-    }
-    if ((m = t.match(rx(`^(${WHO}) (?:ha(?:s|ve) (${HOW}) poison counters?|is poisoned)$`)))) return amount(m[1], m[2], { k: 'v', v: 'poison' });
-    if ((m = t.match(rx(`^(${WHO})(?:'ve| have| has)? (?:drawn|drew) (${HOW}) cards? this turn$`)))) return amount(m[1], m[2], { k: 'v', v: 'drew' });
-    if ((m = t.match(rx(`^(${WHO})(?:'ve| have| has)? discarded (${HOW}) cards? this turn$`)))) return amount(m[1], m[2], { k: 'v', v: 'disc' });
-    // ----- cards this turn
-    const did = (v, how, what, p, more = {}) => { const n = howMany(how), w = pickOf(what); return n && w && { k: 'did', v, p, ...n, ...w, ...(/^another$/i.test(how) ? { x: 1 } : {}), ...more }; };
-    const side = x => !x ? 'a' : /your/i.test(x) || /you controlled/i.test(x) ? 'y' : 'O';
-    if ((m = t.match(rx(`^(${HOW}) (.+?) died(?: under (your|an opponent's) control)? this turn$`)))) return did('died', m[1], m[2], side(m[3]));
-    if ((m = t.match(rx(`^(${HOW}) (.+?)( you controlled)? (?:was|were) put into an? graveyard from the battlefield this turn$`)))) return did('died', m[1], m[2], side(m[3]));
-    if ((m = t.match(rx(`^(${HOW}) (.+?) (?:was|were) put into your graveyard from the battlefield this turn$`)))) return did('died', m[1], m[2], 'y', { own: 1 });
-    if ((m = t.match(rx(`^(${HOW}) (.+?)( you controlled)? left the battlefield( under your control)? this turn$`)))) return did('left', m[1], m[2], side(m[3] || m[4]));
-    if ((m = t.match(rx(`^(${HOW}) (.+?) (?:was|were) (?:put into|returned to) your hand from the battlefield this turn$`)))) return did('home', m[1], m[2], 'y', { own: 1 });
-    if ((m = t.match(rx(`^(${HOW}) (.+?) entered(?: the battlefield)? under your control this turn$`)) || t.match(rx(`^you had (${HOW}) (.+?) enter(?: the battlefield)? under your control this turn$`)))) return did('came', m[1], m[2], 'y');
-    if ((m = t.match(rx(`^you(?:'ve)? created (${HOW}) tokens? this turn$`)))) return did('came', m[1], 'token', 'y');
-    if ((m = t.match(rx(`^you(?:'ve)? sacrificed (${HOW}) (.+?) this turn$`)))) return did('sac', m[1], m[2], 'y');
-    if (/^you(?:'ve)? descended this turn$/i.test(t)) return { k: 'did', v: 'grave', p: 'y', n: 1, w: PERMANENT_CARD };
-    if ((m = t.match(rx(`^(${HOW}) (?:(.+?) )?cards? (?:was|were) put into your graveyard from anywhere( other than the battlefield)? this turn$`)))) return did('grave', m[1], m[2], 'y', m[3] ? { nb: 1 } : {});
-    if ((m = t.match(rx(`^(${HOW}) (?:(.+?) )?cards? left your graveyard this turn$`)))) return did('dug', m[1], m[2], 'y');
-    // ----- attacks
-    if (/^you(?:'ve)? attacked this turn$/i.test(t)) return { k: 'did', v: 'atk', p: 'y', n: 1 };
-    if (/^you didn't attack(?: with a creature)? this turn$/i.test(t)) return { k: 'did', v: 'atk', p: 'y', max: 0 };
-    if ((m = t.match(rx(`^(${HOW}) (.+?) attacked this turn$`)))) return did('atk', m[1], m[2], 'a');
-    if ((m = t.match(rx(`^you(?:'ve)? attacked with (${HOW}) (.+?) this turn$`)))) return did('atk', m[1], m[2], 'y');
-    if ((m = t.match(/^you attacked with creatures with total power (\w+) or greater this combat$/i))) return countWord(m[1]) && { k: 'now', pw: countWord(m[1]) };
-    if ((m = t.match(/^(~|enchanted creature) (attacked|didn't attack)(?: this combat| this turn)$/i))) return { k: 'me', v: 'atk', ...(m[1] === '~' ? {} : { of: 'h' }), ...(/^didn't/i.test(m[2]) ? { no: 1 } : {}) };
-    // ----- this card
-    if ((m = t.match(/^~ (entered|didn't enter)(?: the battlefield)? this turn$/i))) return { k: 'me', v: 'came', ...(/^didn't/i.test(m[1]) ? { no: 1 } : {}) };
-    if ((m = t.match(/^~ (is|isn't) a (creature|token)$/i))) return { k: 'me', v: m[2].toLowerCase() === 'token' ? 'tk' : 'cr', ...(/^isn't$/i.test(m[1]) ? { no: 1 } : {}) };
-    if ((m = t.match(/^~ is (?:exiled|(?:in|on) (?:your graveyard|the command zone|the battlefield|exile)(?: or (?:in|on) (?:your graveyard|the command zone|the battlefield|exile))?)(?: with .+)?$/i)))
-      return { k: 'me', v: 'in', ...(/on the battlefield/i.test(t) ? {} : { no: 1 }) };
-    if ((m = t.match(/^~ (has|doesn't have) ([a-z ]+)$/i)) && KEYWORDS.includes(m[2].toLowerCase())) return { k: 'me', v: 'kw', w: m[2].toLowerCase(), ...(/^has$/i.test(m[1]) ? {} : { no: 1 }) };
-    if ((m = t.match(rx(`^~ (has|doesn't have) (?:(${HOW}) )?(?:([+-]\\d\\/[+-]\\d|[a-z]+) )?counters? on it$`)) || (q = t.match(rx(`^there (?:are|is) (?:(${HOW}) )(?:([+-]\\d\\/[+-]\\d|[a-z]+) )?counters? on (?:~|it)$`))))) {
-      const [how, name] = q ? [q[1], q[2]] : [m[2], m[3]], n = how ? howMany(how) : { n: 1 }, c = (name || '').toLowerCase();
-      if (!n) return null;
-      const r = !q && /^doesn't/i.test(m[1]) ? not_(n) : n;
-      return r && { k: 'ctr', c, ...r };
-    }
-    if ((m = t.match(/^(~|enchanted creature|equipped creature)'s (power|toughness) is (\w+ or (?:greater|more|less))$/i))) {
-      const n = howMany(m[3]);
-      return n && { k: 'size', v: m[2].toLowerCase() === 'power' ? 'p' : 'h', ...(m[1] === '~' ? {} : { of: 'h' }), ...n };
-    }
-    // ----- monarch, turn, graveyard
-    if (/^there is no monarch$/i.test(t)) return { k: 'mon', p: 'n' };
-    if ((m = t.match(/^(an opponent|that player) is the monarch$/i))) return by(m[1]) && { k: 'mon', p: by(m[1]) };
-    if (/^it's an opponent's turn$/i.test(t)) return { k: 'turn', no: 1 };
-    if ((m = t.match(rx(`^(?:there (?:are|is)|you have) (${HOW}) (.+) in your graveyard$`)) || t.match(rx(`^(${HOW}) (.+) (?:are|is) in your graveyard$`)))) {
-      const n = howMany(m[1]), all = m[2].match(/^permanent cards?$/i), c = all ? { gy: 'y', ty: Object.values(TYPE_NOUNS) } : countOf(`${m[2]} in your graveyard`);
-      return n && c && { k: 'num', c, ...n };
-    }
-    // ----- the battlefield
-    if ((m = t.match(/^creatures you control have total (power|toughness) (\w+) or greater$/i))) return countWord(m[2]) && { k: 'sum', v: m[1].toLowerCase() === 'power' ? 'p' : 'h', n: countWord(m[2]) };
-    if ((m = t.match(/^you control (\w+) or more creatures with different powers$/i))) return countWord(m[1]) && { k: 'pows', n: countWord(m[1]) };
-    if (/^you have a full party$/i.test(t)) return { k: 'party' };
-    if ((m = t.match(/^you control (each|the|an?) creature (?:on the battlefield )?with the greatest (power|toughness)(?: among creatures on the battlefield| or tied for the greatest \w+)?$/i)))
-      return { k: 'top', v: m[2].toLowerCase() === 'power' ? 'p' : 'h', ...(/^each$/i.test(m[1]) ? { all: 1 } : {}) };
-    const cards = what => { const w = subjectOf(what.trim()); if (w) w.s = 'a'; return w; };
-    if ((m = t.match(rx(`^(${HOW}) (.+) (?:are|is) on the battlefield$`)) || t.match(rx(`^there (?:are|is) (${HOW}) (.+) on the battlefield$`)))) {
-      const n = howMany(m[1]), w = cards(m[2]);
-      return n && w && { k: 'num', p: 'b', w, ...n };
-    }
-    if ((m = t.match(rx(`^(${WHO}) controls? more (.+) than (you|an opponent|each other player|each opponent)$`)))) {
-      const a = by(m[1]), w = cards(m[2]);
-      return a && w && { k: 'more', w, a, b: { you: 'y', 'an opponent': 'o' }[m[3].toLowerCase()] || 'E' };
-    }
-    if ((m = t.match(rx(`^(${WHO}) (controls?|(?:don't|doesn't) control) (?:(${HOW}) )(other )?(.+)$`)))) {
-      const p = by(m[1]), no = /n't/i.test(m[2]);
-      let n = howMany(m[3]), what = m[5], x = !!m[4] || /^another$/i.test(m[3]);
-      if (/ other than ~$/i.test(what)) { what = what.replace(/ other than ~$/i, ''); x = true; }
-      if (no) n = n && not_(n);
-      if (!p || !n || HEDGE.test(what.replace(/\s+with\s.*$/i, ''))) return null;
-      // "an artifact and an enchantment" is two things, "a black or red permanent" either of two.
-      const both = what.match(/^([^,]+?) and (an? [^,]+)$/i), two = what.match(/^(white|blue|black|red|green) or (white|blue|black|red|green) (.+)$/i);
-      if (both && !no) { const l = [needPart(`${m[1]} controls ${m[3]} ${both[1]}`, ctx), needPart(`${m[1]} controls ${both[2]}`, ctx)]; return l.every(Boolean) ? l.flat() : null; }
-      const one = w => w && { k: 'num', p, w: x ? { ...w, x: 1 } : w, ...n };
-      if (two) { const l = [1, 2].map(i => one(cards(`${two[i]} ${two[3]}`))); return l.every(Boolean) ? no ? l : { k: 'or', l: l.map(y => [y]) } : null; }
-      return one(cards(what));
-    }
-    const c = condOf(t);
-    return !c ? null : c.k === 'gy' ? { k: 'me', v: 'in', no: 1 } : c.k === 'num' && c.c.w ? { k: 'num', p: c.c.w.s, w: { ...c.c.w, s: 'a' }, n: c.n, ...(c.max != null ? { max: c.max } : {}) } : c;
-  }
-  /* The whole "if …": parts joined by "and", or a choice of two joined by "or". Null when none of it can be told. */
-  function needOf(text, ctx) {
-    const one = needPart(text, ctx);
-    if (one) return [one].flat();
-    const split = word => { for (const m of text.matchAll(rx(` ${word} `, 'gi'))) { const l = [text.slice(0, m.index), text.slice(m.index + m[0].length)].map(x => needPart(x, ctx)); if (l.some(Boolean) && !/^(?:less|fewer|more|greater)\b/i.test(text.slice(m.index + m[0].length))) return l; } return null; };
-    const and = split('and');
-    if (and) return and.flatMap(x => x || { k: '?' });
-    const or = split('or');
-    return or && [{ k: 'or', l: or.map(x => [x || { k: '?' }].flat()) }];
-  }
-  /* The requirement that belongs to the trigger ending at `at` of the line: right after it, at the end of the only sentence ("draw a card if you've
-     gained 3 or more life this turn"), or the "As long as …" before a quoted ability (lead). */
-  function needAfter(line, at, ctx, lead = '') {
-    const after = line.slice(at).match(/^,? if (.+)$/i);
-    let text = null;
-    if (after) {
-      // "you control an Employee, a Performer, or a Robot, …": the list belongs to the requirement.
-      const parts = after[1].split(', '), end = parts.findIndex((x, i) => i > 0 && /^(?:and|or) /i.test(x));
-      text = (end > 0 && parts.slice(1, end).every(x => /^an? [\w'-]+$/i.test(x)) ? parts.slice(0, end + 1) : parts.slice(0, 1)).join(', ').replace(/[."]+$/, '');
-    } else {
-      const last = unword(line).match(/^(?:At the beginning|When|Whenever)\b[^."]*? if ([^.,"]+)\.$/i);
-      if (last && !/ if /i.test(last[1]) && !/^(?:able|you do|they do|possible)$/i.test(last[1])) text = last[1];
-      const held = !text && unword(lead).match(/^As long as ([^,"]+), (?:~|it)(?!\w)/i);
-      if (held) text = held[1];
-    }
-    const nd = text && needOf(text, ctx);
-    return nd && nd.some(x => x.k !== '?') ? nd : null;
-  }
-
   /* Who a sentence is about. `it` is what "it" stands for in "As long as …, it has …". */
   function whoOf(text, it = null) {
     const t = text.trim();
@@ -588,56 +409,16 @@ const CardDB = (() => {
     const rule = { ...(parts.some(p => p.self) ? { self: 1 } : {}), ...(ws.length ? { ws } : {}), ...(parts.some(p => p.q) ? { q: 1 } : {}) };
     return { full, rules: events.map(e => ({ k: 'ev', e, ...rule })) };
   }
-  /* Whose turn a reminder is for (o): 'y' the card's controller, 'f' whoever's field it is on, 'o' the opponents of its controller, 'm' the
-     monarch, 'a' every turn. 'e' the enchanted player and 'q' an enchanted or chosen opponent: the app does not know who that is, unless the
-     card lies on that player's field (app.js onTurn). */
-  function turnOf(text) {
-    if (/\b(?:enchanted|equipped) [\w-]+'s controller\b/i.test(text)) return 'f';
-    if (/\benchanted opponent's|\bthe chosen player's/i.test(text)) return 'q';
-    if (/\benchanted player's/i.test(text)) return 'e';
-    if (/\bthe monarch's/i.test(text)) return 'm';
+  /* Whose turn a reminder is for (o): 'y' the card's controller, 'f' whoever's field it is on, 'o' the opponents of its controller,
+     'a' every turn (also when the wording is unclear). */
+  function phaseTurn(text, quoted) {
     if (/\bopponents?'|\beach other player's/i.test(text)) return 'o';
-    if (/\byour\b|^that combat\b/i.test(text)) return 'y';
+    if (/\b(?:your|on your turn)\b/i.test(text)) return quoted ? 'f' : 'y';
     return 'a';
-  }
-  /* A step named inside quotes. lead: the line before the quote. An emblem or a token has its own reminder, so null here. A copy, or the card
-     itself once it changed, does not carry the words: its controller's turn. "All creatures have …" is everybody's upkeep. */
-  function quotedTurn(lead, text) {
-    const s = lead.replace(/"[^"]*"/g, '""').replace(/"$/, '');
-    if (/\bemblems? with\b/i.test(s) || /\btokens?\b[^.]* with\b[^.]*$/i.test(s) || /\btokens?\b[^.]* named\b[^.]*\. It has\b[^.]*$/i.test(s)) return null;
-    if (/\bthat player's/i.test(text)) return null;
-    const o = turnOf(text);
-    if (/\b(?:except [^.]*\bhas|gains?)\b[^.]*$/i.test(s)) return 'y';
-    if (o !== 'y') return o;
-    if (/\bfor each opponent\b/i.test(s)) return 'o';
-    if (/^(?:all|other|each) [^.]*\bha(?:s|ve)\b[^.]*$/i.test(s) && !/\byou (?:control|own)\b/i.test(s)) return 'a';
-    return 'f';
-  }
-  // Said once, for a turn that is already fixed: no reminder every turn. "Your next upkeep" stays (Necropotence).
-  const ONCE = /^(?:that player's next|their next|that turn's|the first|your first upkeep|your first main phase of the game|your next main phase)\b/i;
-  /* "At the beginning of …": the steps a line names. [{ t: steps, o, nd }]; none: the line only names a step that is not reminded of. */
-  function stepsOf(line) {
-    const list = [];
-    let none = false;
-    for (const m of line.matchAll(/\bat the beginning of (?!the next\b)([^,.]*?\b(upkeep|end step|combat|draw step|main phase)s?\b[^,.]*)/gi)) {
-      const what = m[1], lead = line.slice(0, m.index), quoted = lead.split('"').length % 2 === 0;
-      const o = ONCE.test(what) ? null : quoted ? quotedTurn(lead, what) : turnOf(what);
-      const step = m[2].toLowerCase();
-      if (!o) { none ||= !/draw|main/.test(step); continue; }
-      const t = step === 'main phase' ? (/\b(?:first|precombat)\b/i.test(what) ? ['main1'] : /\b(?:second|postcombat)\b/i.test(what) ? ['main2'] : ['main1', 'main2'])
-        : [{ 'end step': 'end', 'draw step': 'draw' }[step] || step];
-      const nd = needAfter(line, m.index + m[0].length, { it: !quoted ? 's' : /^(?:enchanted|equipped)\b/i.test(unword(lead)) ? 'h' : o === 'a' || o === 'o' ? null : 's', turn: 1 }, quoted ? lead : '');
-      // "Enchanted creature has "At the beginning of your upkeep, if you …"": you is that creature's controller.
-      const x = { o, ...(nd ? { nd } : {}), ...(nd && quoted && o === 'f' ? { nf: 1 } : {}) };
-      const same = list.find(y => y.o === x.o && JSON.stringify(y.nd) === JSON.stringify(x.nd));
-      if (same) same.t = [...new Set([...same.t, ...t])]; else list.push({ t, ...x });
-    }
-    if (/^(cumulative upkeep|echo|vanishing|fading)\b/i.test(line)) list.push({ t: ['upkeep'], o: 'y' });
-    return { list, none };
   }
   /* "Whenever … attacks" and "… deals combat damage". g: 'a' attacking, 'd' combat damage. */
   function combatOf(line) {
-    const s = unword(line), m = s.match(/^(?:When|Whenever) ([^,]+),/i);
+    const m = unword(line).match(/^(?:When|Whenever) ([^,]+),/i);
     if (!m) return [];
     const c = m[1], out = [];
     const read = (g, re) => {
@@ -647,12 +428,10 @@ const CardDB = (() => {
       let o = 'a', h = 0;
       if (/^~/.test(who)) o = 'f';
       else if (/^(equipped|enchanted) creature/i.test(who)) { o = 'f'; h = 1; }
-      else if (/^you$/i.test(who) || /\byou control\b|\byour (?!opponents?\b)/i.test(who)) o = 'y';
+      else if (/^you$/i.test(who) || /\byou control\b/i.test(who)) o = 'y';
       else if (/\bopponents?\b|you don't control/i.test(who)) o = 'o';
       if (/^\s*(?:to )?(?:you\b|a planeswalker you control)/i.test(tail)) o = 'o';
-      // "it" is the attacker: this card, the creature it is on, or one the app does not know.
-      const nd = needAfter(s, m[0].length - 1, { it: /^~$/.test(who) ? 's' : h ? 'h' : null });
-      out.push({ k: 'at', g, o, ...(h ? { h } : {}), ...(/^~/.test(who) ? { self: 1 } : {}), ...(nd ? { nd } : {}) });
+      out.push({ k: 'at', g, o, ...(h ? { h } : {}), ...(/^~/.test(who) ? { self: 1 } : {}) });
     };
     read('a', /^(.+?) (?:enters(?: the battlefield)? or |blocks or |dies or |deals combat damage (?:to a player )?or )?(?:attacks?|becomes blocked)\b(.*)$/i);
     read('d', /^(.+?) (?:attacks or |enters or )?deals? combat damage\b(.*)$/i);
@@ -777,7 +556,7 @@ const CardDB = (() => {
     for (let n = words.length - 1; n > 0; n--) {
       const first = words.slice(0, n).join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (/^(The|A|An|Of)$/.test(first) || first.length < 3) continue;
-      text = text.replace(new RegExp(`(^|\\n|— |\\. |, |\\b(?:When|Whenever|[Aa]s long as|and|or|if) )${first}(?='s power|'s toughness| (?:enters?|entered|attacks?|dies|deals|gets|has|is|and|or|becomes|leaves|blocks)\\b)`, 'g'), '$1~');
+      text = text.replace(new RegExp(`(^|\\n|— |\\. |, |\\b(?:When|Whenever|[Aa]s long as|and|or) )${first}(?='s power|'s toughness| (?:enters?|attacks?|dies|deals|gets|has|is|and|or|becomes|leaves|blocks)\\b)`, 'g'), '$1~');
     }
     const st = stationOf(text);
     if (st !== null) rules.push({ fi, k: 'st', n: st });
@@ -819,10 +598,11 @@ const CardDB = (() => {
         add({ fi, k: 'ind' });
         continue;
       }
-      // Upkeep, draw step, main phase, combat and end step triggers, for reminders. "The next end step" is a one-off delayed trigger, so it is skipped.
-      const steps = stepsOf(line);
-      for (const x of steps.list) add({ fi, k: 'tr', t: x.t, o: x.t.map(() => x.o), tx: said, ...(x.nd ? { nd: x.nd } : {}), ...(x.nf ? { nf: 1 } : {}), ...(apply && x.t.includes('combat') ? { ap: apply } : {}) });
-      if (steps.none) open.covered = true;
+      // Upkeep and end step triggers, for reminders. "The next end step" is a one-off delayed trigger, so it is skipped.
+      const when = new Map([...line.matchAll(/\bat the beginning of (?!the next\b)([^,.]*?\b(upkeep|end step|combat)s?\b[^,.]*)/gi)]
+        .map(m => [({ upkeep: 'upkeep', combat: 'combat' })[m[2].toLowerCase()] || 'end', phaseTurn(m[1], line.slice(0, m.index).split('"').length % 2 === 0)]));
+      if (/^(cumulative upkeep|echo|vanishing|fading)\b/i.test(line)) when.set('upkeep', 'y');
+      if (when.size) add({ fi, k: 'tr', t: [...when.keys()], o: [...when.values()], tx: said, ...(apply && when.has('combat') ? { ap: apply } : {}) });
       const back = reflectOf(line), dd = damageOf(line);
       if (back) add({ fi, ...back, tx: said });
       if (dd) { add({ fi, ...dd }); continue; }
