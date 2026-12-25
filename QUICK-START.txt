@@ -99,8 +99,10 @@ counter and graveyard. Life, mana, library and more are optional: see
  - "Reset game" clears the board (option to keep commanders).
  - Activated and targeted abilities are not automatic. Adjust P/T or
    counters by hand. "Triggers" lists ongoing text the app could not read.
- - UP / COM / END chips beside the turn counter show reminders for this
-   turn. Tap them, or ignore them and end the turn.
+ - UP / DRAW / M1 / COM / M2 / END chips beside the turn counter show
+   reminders for this turn. Tap them, or ignore them and end the turn.
+   A card that says "if you gained life this turn" reminds only when you
+   entered it, so change your life total before you end the turn.
  - "Features" in the top bar switches on life, commander damage, player
    counters, mana, phases, library and hand, and the stack. Commander
    damage and player counters open from the small tab under the life total.

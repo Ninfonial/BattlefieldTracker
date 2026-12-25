@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 42;
+const VERSION = 43;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -151,19 +151,21 @@ function change(fn, label, merge = null) {
   const last = history_.at(-1);
   const joined = joins(merge);
   const before = joined ? last.json : JSON.stringify(S);
-  EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map() };
+  EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map(), fell: new Map() };
   fn();
   dropFx();
-  const entered = arrivals(JSON.parse(before));
+  const prev = JSON.parse(before);
+  const entered = arrivals(prev);
   normalize();
   alertEntered(entered);
   const died = stateBased();
   if (died.length) normalize();
+  recordPiles(prev);
   const ev = EV; EV = null;
   if (joined) { history_.pop(); S.log = JSON.parse(before).log; }
   else if (JSON.stringify(S) === before && !label) return;
   S.started ??= Date.now();
-  const what = describe(JSON.parse(before), ev);
+  const what = describe(prev, ev);
   if (joined && !label && !what) { JOIN = {}; commit(); render(); return; }   // tapped back to where it was
   // The log lives in the saved game, so Undo takes the matching line away too.
   const text = [label, what].filter(Boolean).join(' · ') || 'Rearranged cards';
@@ -370,10 +372,11 @@ const boostText = b => [b.p || b.h ? `${signed(b.p)}/${signed(b.h)}` : null, ...
 /* Reminders: read from the rules text, unless ticked or unticked by hand (c.flag). */
 const autoFlags = c => {
   const t = c.fd ? [] : rulesOf(c).filter(r => r.k === 'tr').flatMap(r => r.t);
-  return { u: t.includes('upkeep'), c: t.includes('combat'), e: t.includes('end') };
+  return Object.fromEntries(Object.keys(PHASES).map(k => [k, t.includes(PHASES[k][2])]));
 };
-const flagsOf = c => c.flag ? { ...autoFlags(c), ...c.flag } : autoFlags(c);
-const NO_FLAGS = { u: false, c: false, e: false };
+const flagsOf = c => c.flag ? { ...autoFlags(c), ...c.flag } : autoFlags(c);   // a card ticked before v43 has no draw step or main phase tick: read from the text
+const NO_FLAGS = {};
+const flagKeys = flags => Object.keys(PHASES).filter(k => flags[k]);
 /* ---------- effects other cards hand out ----------
    Read from rules text each time the board is drawn, never stored on the cards, so they vanish with their source. */
 let FX = null, NA = null, naBusy = false;
@@ -383,8 +386,9 @@ const dropFx = () => { FX = null; NA = null; LG = null; };
    off: effects whose condition is not met now. */
 const blankFx = () => ({ kw: new Map(), dp: 0, dt: 0, lines: [], pt: [], off: [], q: [], lk: new Map() });
 const NO_FX = blankFx();
-/* Who controls a card. An attached card sits on its host's field, but an Aura on an opponent's creature is still its owner's. */
-const sideOf = p => p.host && S.cards[p.host] ? p.owner : p.field;
+/* Who controls a card. An attached card sits on its host's field, but an Aura on an opponent's creature is still its owner's, or whoever had taken
+   control of it when it was attached (c.ctl, v43). */
+const sideOf = p => p.host && S.cards[p.host] ? p.ctl ?? p.owner : p.field;
 const colorsOf = c => c.fd ? '' : CardDB.info(c.o)?.c ?? '';
 const COLOR_KEYS = { White: 'W', Blue: 'U', Black: 'B', Red: 'R', Green: 'G' };
 const needsFx = w => !!w && !!(w.pt || w.kf || w.na);
@@ -466,7 +470,7 @@ function reaches(w, p, t) {
   if (w.eq && !kids(t.id).some(isEquipment)) return false;
   if (w.en && !kids(t.id).some(isAura)) return false;
   // Modified: a counter on it, Equipment on it, or an Aura its controller controls.
-  if (w.mod && !(t.counters || t.generic || customList(t).length || kids(t.id).some(k => isEquipment(k) || isAura(k) && k.owner === t.field))) return false;
+  if (w.mod && !(t.counters || t.generic || customList(t).length || kids(t.id).some(k => isEquipment(k) || isAura(k) && sideOf(k) === t.field))) return false;
   if (w.hi && !(legendary(t) || is(t, 'Artifact') || subtypesOf(t).includes('saga'))) return false;
   if (w.sn && !/\bSnow\b/.test(frontTypes(t))) return false;
   if (w.cmd && !t.commander) return false;
@@ -525,6 +529,137 @@ const holds = (r, p, t = null) => !r.if || r.if.every(c => {
   const n = amountOf(c.c, p, p);
   return c.max != null ? n <= c.max : n >= c.n;
 });
+/* ---------- v43: is what a reminder asks for met? ----------
+   "At the beginning of each end step, if you gained life this turn, …": the parts are in the rule (nd; see needOf in cards.js). true, false, or null when
+   the app cannot tell: a wording it does not read, or something nobody enters because that feature is off. Only a sure "no" hides the reminder. */
+const allOf = list => list.includes(false) ? false : list.includes(null) ? null : true;
+const anyOf = list => list.includes(true) ? true : list.includes(null) ? null : false;
+/* v at least q.n and at most q.max. Not sure: v may be too low, because not everything is entered. */
+const within = (v, q, sure = true) => sure ? (q.n === undefined || v >= q.n) && (q.max === undefined || v <= q.max) : q.max !== undefined ? (v > q.max ? false : null) : v >= q.n || null;
+// A player whose library and hand are kept in the app.
+const hasDeck = i => uses('library') && !!(S.zones.lib[i]?.length || S.zones.hand[i]?.length);
+/* An amount of a player: [number, sure], or null when the app does not keep it. */
+function amountFor(v, i) {
+  const f = S.fields[i], deck = hasDeck(i);
+  if (v === 'life') return uses('life') ? [f.life, true] : null;
+  if (v === 'poison') return uses('pcount') ? [f.pc.poison || 0, true] : null;
+  if (v === 'hand' || v === 'lib') return deck ? [S.zones[v][i].length, true] : null;
+  if (v === 'lost') return [lostSum(i), uses('life')];
+  return [didList(i).reduce((n, d) => n + (d.v === v ? d.c : 0), 0), v === 'gain' ? uses('life') : deck];
+}
+const nOf = (n, word) => `${n || 'no'} ${word}${n === 1 ? '' : 's'}`;
+const AMOUNTS = { life: n => `has ${n} life`, poison: n => `has ${n} poison`, hand: n => `has ${nOf(n, 'card')} in hand`, lib: n => `has ${nOf(n, 'card')} in the library`,
+  gain: n => `gained ${n || 'no'} life this turn`, lost: n => `lost ${n || 'no'} life this turn`, drew: n => `drew ${nOf(n, 'card')} this turn`, disc: n => `discarded ${nOf(n, 'card')} this turn` };
+/* The record of the turn (combat.js didList): which entries a part means, and how the reminder says it. */
+const DID = {
+  died: [d => d.v === 'left' && d.d === 'grave', 'died this turn'], left: [d => d.v === 'left', 'left the battlefield this turn'],
+  home: [d => d.v === 'left' && d.d === 'hand', 'went back to hand this turn'], sac: [d => !!d.s, 'sacrificed this turn'],
+  came: [d => d.v === 'came', 'entered this turn'], atk: [d => d.v === 'atk', 'attacked this turn'],
+  grave: [d => d.v === 'grave', 'put into the graveyard this turn'], dug: [d => d.v === 'dug', 'left the graveyard this turn']
+};
+// A card from the record, as far as it is known, to test like one on the board.
+const ghostOf = (d, i) => ({ id: null, o: d.o, face: d.f || 0, faces: [{ n: d.n, t: d.t, p: null, h: null }], token: !!d.k, fd: d.o === 'facedown', field: i, owner: d.w ?? i,
+  host: null, tapped: false, counters: 0, generic: 0, dp: 0, dt: 0, custom: {}, eot: [], notes: [], holds: [] });
+/* Each creature type of a party (Cleric, Rogue, Warrior, Wizard) from a different creature. */
+function fullParty(list) {
+  const go = roles => !roles.length || list.some((t, at) => !go.used.has(at) && hasTribe(t, roles[0]) && (go.used.add(at), go(roles.slice(1)) || (go.used.delete(at), false)));
+  go.used = new Set();
+  return go(['Cleric', 'Rogue', 'Warrior', 'Wizard']);
+}
+/* One part q for card c, whose controller is player `me`. why: collects what the reminder says. early: tested as the turn starts, before anything untapped. */
+function meets(q, c, me, why, early) {
+  const everyone = [...Array(S.players).keys()], foes = everyone.filter(i => i !== me);
+  const who = p => ({ y: [me], p: [S.active], o: foes, O: foes, a: everyone, e: everyone, b: everyone })[p] || [me];
+  const host = c.host && S.cards[c.host] || null, it = q.of === 'h' ? host : c;
+  const live = () => Object.values(S.cards).filter(t => t.field < S.players && inPlay(t) && !isEmblem(t));
+  const names = list => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ` +${list.length - 3} more` : ''}`;
+  switch (q.k) {
+    case 'or': return anyOf(q.l.map(l => allOf(l.map(x => meets(x, c, me, why, early)))));
+    case 'turn': return (me === S.active) !== !!q.no;
+    case 'mon': return q.p === 'n' ? S.monarch === null : q.p === 'o' ? S.monarch !== null && S.monarch !== me : S.monarch === (q.p === 'p' ? S.active : me);
+    case 'host': return holds({ if: [q] }, c);
+    case 'is':
+      // The active player's permanents untap before the upkeep, whether or not that was done in the app yet.
+      if (early && q.a[0] === 'p') return !!it && ((it.tapped && (it.field !== S.active || staysTapped(it))) === (q.a[1] === 'tapped')) !== !!q.no;
+      return holds({ if: [q] }, c);
+    case 'ctr': return within(countersOn(c, q.c), q);
+    case 'v': {
+      const need = q.up ? { n: START_LIFE + q.up } : q, got = who(q.p).map(i => [i, amountFor(q.v, i)]);
+      const res = got.map(([, a]) => a ? within(a[0], need, a[1]) : null), ok = (q.p === 'e' ? allOf : anyOf)(res);
+      if (ok) got.forEach(([i, a], at) => { if (res[at]) why.push(`${S.fields[i].name} ${AMOUNTS[q.v](a[0])}`); });
+      return ok;
+    }
+    case 'more': {
+      const val = i => q.w ? live().filter(t => sideOf(t) === i && reaches(q.w, c, t)).length : (a => a?.[1] ? a[0] : null)(amountFor(q.v, i));
+      const v = everyone.map(val), beats = (a, b) => v[a] === null || v[b] === null ? null : v[a] > v[b];
+      return anyOf(who(q.a).map(a => (q.b === 'E' ? allOf : anyOf)((q.b === 'y' ? [me] : q.b === 'o' ? foes : everyone).filter(b => b !== a).map(b => beats(a, b)))));
+    }
+    case 'num': {
+      if (q.c) return within(amountOf(q.c, { ...c, host: null, field: me }, c), q, hasDeck(me));
+      if (FIGHT.some(k => q.w[k]) && !live().some(t => t.atk)) return null;   // no attackers yet
+      const n = who(q.p).map(i => live().filter(t => sideOf(t) === i && reaches(q.w, c, t)).length);
+      return q.p === 'b' || q.p === 'O' ? within(n.reduce((a, b) => a + b, 0), q) : (q.p === 'e' ? allOf : anyOf)(n.map(x => within(x, q)));
+    }
+    case 'did': {
+      const [test, word] = DID[q.v], fits = t => !q.w || reaches(q.w, c, t), list = [];
+      for (const i of q.own ? everyone : who(q.p)) for (const d of didList(i))
+        if (test(d) && !(q.nb && d.b) && !(q.own && (d.w ?? i) !== me) && fits(ghostOf(d, i))) list.push(...Array(d.c).fill(d.n));
+      if (q.v === 'atk') list.push(...live().filter(t => t.atk && who(q.p).includes(t.field) && fits(t)).map(t => face(t).n));
+      const n = list.length - (q.x && q.v === 'came' && c.came === S.seq && fits(c) ? 1 : 0);   // "another"
+      const ok = within(n, q, q.v === 'atk' ? uses('phases') : q.v === 'grave' || q.v === 'dug' ? hasDeck(me) : true);
+      if (!ok) return ok;
+      if (n) why.push(`${names(tally(list))} ${word}`);
+      return q.q ? null : true;   // "a modified creature died": only that a creature did is known
+    }
+    case 'now': {
+      const p = live().filter(t => t.atk && sideOf(t) === me).map(t => sizeOf(t, 'p'));
+      return !p.length || p.includes(null) ? null : p.reduce((a, b) => a + b, 0) >= q.pw;
+    }
+    case 'me': {
+      if (!it) return null;
+      const yes = q.v === 'in' || (q.v === 'came' ? it.came === S.seq : q.v === 'atk' ? it.went === S.seq || !!it.atk : q.v === 'cr' ? isCreature(it) : q.v === 'tk' ? !!it.token : hasKw(it, q.w));
+      return q.v === 'atk' && !yes && !uses('phases') ? null : yes !== !!q.no;
+    }
+    case 'size': { const v = it && sizeOf(it, q.v); return v === null ? null : within(v, q); }
+    case 'sum': case 'pows': case 'party': case 'top': {
+      const all = live().filter(isCreature), mine = all.filter(t => sideOf(t) === me);
+      if (q.k === 'party') return fullParty(mine);
+      const size = list => list.map(t => sizeOf(t, q.v || 'p')), v = size(mine), open = v.includes(null);
+      if (q.k === 'sum') return v.reduce((a, b) => a + (b || 0), 0) >= q.n || (open ? null : false);
+      if (q.k === 'pows') return new Set(v.filter(x => x !== null)).size >= q.n || (open ? null : false);
+      const top = size(all), most = Math.max(...top.filter(x => x !== null));
+      return top.includes(null) ? null : !!all.length && (q.all ? all.every((t, i) => top[i] !== most || sideOf(t) === me) : v.includes(most));
+    }
+    default: return null;
+  }
+}
+const MET = { ok: true, why: '' };
+/* A whole requirement. In "Enchanted creature has "At the beginning of your upkeep, if you …"" (nf) "you" is that creature's controller. */
+function testNeed(r, c, early = false) {
+  if (!r.nd) return MET;
+  const why = [], ok = allOf(r.nd.map(q => meets(q, c, r.nf ? c.field : sideOf(c), why, early)));
+  return { ok, why: ok ? [...new Set(why)].join('. ') : '' };
+}
+/* Upkeep and draw step triggers look at the board as their step begins. So theirs are tested once, as the turn starts, and kept for the turn:
+   S.gate = { q: the turn, u / w: { muteKey: 0 not met, else why it is } }. A card that came later is tested as it is now. */
+function setGate() {
+  const gate = { q: S.seq, u: {}, w: {} };
+  dropFx();
+  for (const c of Object.values(S.cards)) {
+    if (c.field >= S.players || !inPlay(c) || c.fd) continue;
+    for (const r of rulesOf(c)) for (const key of r.nd && r.k === 'tr' ? ['u', 'w'] : []) {
+      const i = r.t.indexOf(PHASES[key][2]);
+      if (i < 0 || !onTurn(r.o[i], c)) continue;
+      const m = testNeed(r, c, true);
+      gate[key][muteKey(c.id, r.tx)] = m.ok === false ? 0 : m.why;
+    }
+  }
+  S.gate = gate;
+}
+function needMet(r, c, key) {
+  const kept = r.nd && S.gate?.q === S.seq ? S.gate[key]?.[muteKey(c.id, r.tx)] : undefined;
+  return kept === undefined ? testNeed(r, c) : { ok: kept !== 0, why: kept || '' };
+}
 /* A card's bonus sized by counting (Rat Colony, Relentless Rats, Pack Rat). Every card in a stack counts. */
 const LAND_OR_OBJECT = ['forest', 'island', 'swamp', 'mountain', 'plains', 'equipment', 'aura', 'vehicle', 'treasure', 'food', 'clue', 'gate', 'desert', 'shrine'];
 function isA(c, word) {
@@ -1009,6 +1144,7 @@ function sendHome(c) {
   Object.assign(c, { field: c.owner, section: 'Commander', onField: false, host: null, face: 0, tapped: false,
     counters: 0, generic: 0, dp: 0, dt: 0, base: null, custom: {}, phased: false, nonleg: false, loy: null, ctype: null, snapped: false,
     eot: [], holds: [], flag: null, arr: false, haste: false, setpt: null, notes: [], atk: false, back: false, group: newGroup(), order: S.nextId++ });
+  delete c.came; delete c.went; delete c.ctl;
 }
 /* Cards leave the field for `dest`: 'grave', 'exile', or null (hand, library or a mistake).
    Auras attached to a leaving card go to the graveyard; other attachments stay on the field.
@@ -1046,12 +1182,13 @@ function removeCards(ids, dest = null, why = null) {
   for (const c of Object.values(S.cards)) {
     if (!gone.has(c.id) && c.host && gone.has(c.host)) { c.host = null; c.section = naturalSection(c); }
   }
-  const held = [];
+  const held = [], sides = new Map([...gone].map(id => [id, sideOf(S.cards[id])]));   // an Aura's controller is only known while its creature is here
   gone.forEach(id => {
     const c = S.cards[id];
     const to = picked.has(id) ? dest : 'grave';
     const home = c.commander && (dest || !picked.has(id));
     EV?.gone.add(id);
+    recordGone(c, to, why === 'Sacrificed' && picked.has(id), home, sides.get(id));
     const name = c.hid ? c.hid.n : face(c).n;   // a card turned face down by hand is still known
     note(`${home ? 'Back to command zone' : to === 'grave' ? (picked.has(id) && why) || 'To graveyard' : to === 'exile' ? 'Exiled' : HIDDEN_DEST[to] ? `To ${HIDDEN_DEST[to]}` : 'Removed'} (${S.fields[c.field].name})`, name);
     held.push(...(c.holds || []));
@@ -1063,6 +1200,16 @@ function removeCards(ids, dest = null, why = null) {
   });
   returnHeld(held); // after everything has left, so a board wipe does not take them again
   return gone.size;
+}
+/* For the record of the turn (combat.js). A commander that would go to a graveyard died, even though it goes home. */
+function recordGone(c, to, sac = false, home = false, side = sideOf(c)) {
+  if (isEmblem(c)) return;
+  const card = cardMark(c);
+  if (c.atk) didAttack(c);
+  addDid(side, { v: 'left', d: to || '', ...(sac ? { s: 1 } : {}), ...(c.owner !== side ? { w: c.owner } : {}), ...card });
+  if (to !== 'grave' || c.token) return;
+  if (home) addDid(c.owner, { v: 'grave', b: 1, ...card });
+  else { const k = `${c.owner}|${(c.hid || c.orig || (c.fd ? UNKNOWN : c)).o}`; EV?.fell.set(k, (EV.fell.get(k) || 0) + 1); }
 }
 /* ---------- "exiled until this leaves the battlefield" ----------
    The source remembers what it exiled; when it leaves (not when it phases out) the cards come back to their owners. */
@@ -1101,6 +1248,7 @@ function commandInner(id) {
   removeCards([...kids(id).filter(isAura).map(k => k.id)], 'grave');
   kids(id).forEach(k => { k.host = null; k.section = naturalSection(k); });
   const held = c.holds;
+  recordGone(c, null);
   sendHome(c);
   returnHeld(held);
 }
@@ -1201,8 +1349,9 @@ function attach(id, hostId) {
   if (!canAttach(id, hostId)) return;
   const name = face(S.cards[id]).n, host = face(S.cards[hostId]).n;
   change(() => {
-    const c = S.cards[id];
+    const c = S.cards[id], side = sideOf(c);
     c.host = hostId; c.order = S.nextId++; c.group = newGroup(); c.ts = S.nextId++;
+    if (side === c.owner) delete c.ctl; else c.ctl = side;
     setField(id, S.cards[hostId].field);
   });
   toast(`${name} attached to ${host}`);
@@ -1362,11 +1511,15 @@ function endTurn() {
     if (S.had.length >= S.players) { S.turn++; S.had = []; }
     for (const k of Object.keys(S.done)) if (Number(k) < S.seq - 5) delete S.done[k];
     restack([...fresh_, ...marked]);
+    setGate();
   }, `End turn: ${S.fields[from].name} → ${S.fields[next].name}`);
   toast(`${S.fields[next].name}'s turn${boosted.length ? `. Boosts cleared from ${boosted.length}` : ''}${back.length ? `. ${back.length} back to ${back.length > 1 ? 'their owners' : 'its owner'}` : ''}`);
-  const up = phaseItems('u');
   setDue('u');
-  if (up.length) addNotice(`Upkeep: ${itemNames(up)}`, { label: 'Open', run: () => phaseDialog('u') });
+  // Without the phase tracker the draw step has no moment of its own: its reminders come now too (v43).
+  if (mayRemind()) for (const key of uses('phases') ? ['u'] : ['u', 'w']) {
+    const list = phaseItems(key);
+    if (list.length) addNotice(`${PHASES[key][1]}: ${itemNames(list)}`, { label: 'Open', run: () => phaseDialog(key) });
+  }
 }
 /* End turn as the buttons and the space bar do it: end step reminders come first, once. v40: not when every one is muted, and again when
    one came that was not on the list yet when it was last looked at this turn. */
@@ -1380,7 +1533,7 @@ function tryEndTurn() {
    = the keys that player's list has shown (an unmuted one not in it is marked New). Neither is in Undo; both go with Reset. */
 const muteKey = (id, text) => `${id}|${text}`;
 const rowKeys = x => x.ids.map(id => muteKey(id, x.text));
-const endKeys = () => [...phaseItems('e').flatMap(rowKeys), ...(monarchDraws('e') ? ['monarch'] : [])];
+const endKeys = (every = false) => [...phaseItems('e', every).flatMap(rowKeys), ...(monarchDraws('e') ? ['monarch'] : [])];
 const isMuted = k => !!S.mute[S.active]?.includes(k);
 function setMuted(keys, on) {
   const rest = (S.mute[S.active] || []).filter(k => !keys.includes(k));
@@ -1390,9 +1543,10 @@ function setMuted(keys, on) {
 /* Whose turn it is mutes their own reminders. PlayCommander: only on that player's device. */
 function mayMute() { return true; }
 /* A card that left, or went back to its command zone, and a lost monarchy count as new when they come back. As a player's turn ends (from),
-   whatever is no longer on their list goes too. Used inside change() and by render(). */
+   whatever is no longer on their list goes too; a trigger whose requirement is not met this turn counts as still on it (v43). Used inside change()
+   and by render(). */
 function pruneMutes(from = null) {
-  const now = from === null ? null : endKeys();
+  const now = from === null ? null : endKeys(true);
   for (const store of [S.mute, S.shown]) for (const p of Object.keys(store)) store[p] = store[p].filter(k => {
     if (Number(p) === from && !now.includes(k)) return false;
     if (k === 'monarch') return S.monarch === Number(p);
@@ -1430,34 +1584,49 @@ function setBack(ids, on) {
   change(() => ids.forEach(id => { const c = S.cards[id]; if (c && c.field !== c.owner) c.back = on; }));
 }
 
-/* ---------- reminders for the active player's turn: upkeep, combat, end step ----------
-   Not a phase tracker: nothing has to be stepped through. Chips beside the turn counter show only phases with something in them. */
-const PHASES = { u: ['UP', 'Upkeep', 'upkeep'], c: ['COM', 'Combat', 'combat'], e: ['END', 'End step', 'end'] };
-/* Is this card's reminder for the active player's turn? o: see phaseTurn in cards.js. Without it (older card data) it always shows. */
-const onTurn = (o, c) => o === 'y' ? sideOf(c) === S.active : o === 'f' ? c.field === S.active : o === 'o' ? sideOf(c) !== S.active : true;
+/* ---------- reminders for the active player's turn: upkeep, draw step, main phases (v43), combat, end step ----------
+   Not a phase tracker: nothing has to be stepped through. Chips beside the turn counter show only phases with something in them.
+   key: [chip, name, the step in a rule]. 's', 'a' and 'd' are parts of combat, so they are not used as keys. */
+const PHASES = { u: ['UP', 'Upkeep', 'upkeep'], w: ['DRAW', 'Draw step', 'draw'], m: ['M1', 'Main 1', 'main1'], c: ['COM', 'Combat', 'combat'],
+  p: ['M2', 'Main 2', 'main2'], e: ['END', 'End step', 'end'] };
+/* Is this card's reminder for the active player's turn? o: see turnOf in cards.js; without it (card data from before SCHEMA 13) its controller's.
+   The enchanted player ('e') or opponent ('q') is the one on whose field the card lies, when that is not its owner's. */
+function onTurn(o, c) {
+  const mine = sideOf(c) === S.active, here = c.field === S.active;
+  return o === 'a' ? true : o === 'f' ? here : o === 'o' ? !mine : o === 'm' ? S.monarch === S.active
+    : o === 'e' || o === 'q' ? (c.field !== c.owner ? here : o === 'e' || !mine) : mine;
+}
+/* Whose screen shows them. PlayCommander: notices and halo only the active player's, a chip also where one of your own cards triggers. */
+function mayRemind() { return true; }
+function seesChip() { return true; }
 const FIGHT = ['atk', 'blk', 'cb'];
 const caresAttack = r => ['g', 'cg'].includes(r.k) && (FIGHT.some(k => r.w?.[k]) || r.if?.some(c => FIGHT.includes(c.a?.[0]) || FIGHT.some(k => c.c?.w?.[k]))) || !!r.ap?.w?.atk;
-/* What a phase holds: [{ c, n: cards with that name, ids, text, ap, part }]. part (combat): 's' start, 'a' attacking, 'd' damage. */
-function phaseItems(key) {
+/* What a phase holds: [{ c, n: cards with that name, ids, text, ap, part, why }]. part (combat): 's' start, 'a' attacking, 'd' damage.
+   why: what met its requirement. every: also the ones whose requirement is not met. */
+function phaseItems(key, every = false) {
   const found = new Map();
-  const add = (c, part, text, ap = null) => {
+  const add = (c, part, text, ap = null, why = '') => {
     const k = `${c.field}|${face(c).n}|${part}|${text}`;
-    if (!found.has(k)) found.set(k, { c, ids: [], text, ap, part });
-    found.get(k).ids.push(c.id);
+    if (!found.has(k)) found.set(k, { c, ids: [], text, ap, part, why });
+    const { ids } = found.get(k);
+    if (ids.at(-1) !== c.id) ids.push(c.id);
   };
+  const need = (r, c) => every ? MET : needMet(r, c, key);
   for (const c of Object.values(S.cards)) {
     if (c.field >= S.players || !inPlay(c)) continue;
-    const rules = c.fd ? [] : rulesOf(c), auto = autoFlags(c);
-    if (c.flag && c.flag[key] && !auto[key]) { if (c.field === S.active) add(c, 's', 'Reminder set by hand'); }
-    else if (!c.flag || c.flag[key]) {
+    const rules = c.fd ? [] : rulesOf(c), auto = rules.some(r => r.k === 'tr' && r.t.includes(PHASES[key][2])), on = c.flag?.[key] ?? auto;
+    if (on && !auto) { if (c.field === S.active) add(c, 's', 'Reminder set by hand'); }
+    else if (on) {
       for (const r of rules) {
         const i = r.k === 'tr' ? r.t.indexOf(PHASES[key][2]) : -1;
-        if (i >= 0 && onTurn(r.o?.[i], c)) add(c, 's', r.tx || '', key === 'c' ? r.ap : null);
+        if (i < 0 || !onTurn(r.o?.[i], c)) continue;
+        const m = need(r, c);
+        if (m.ok !== false) add(c, 's', r.tx || '', key === 'c' ? r.ap : null, m.why);
       }
     }
     if (key !== 'c') continue;
     for (const r of rules) {
-      if (r.k === 'at' && onTurn(r.o, c) && !(r.h && !c.host) && !(r.self && !isCreature(c))) add(c, r.g, r.t, r.ap);
+      if (r.k === 'at' && onTurn(r.o, c) && !(r.h && !c.host) && !(r.self && !isCreature(c))) { const m = need(r, c); if (m.ok !== false) add(c, r.g, r.t, r.ap, m.why); }
       if (r.k === 'g' && r.w?.atk && onTurn(r.w.s === 's' || r.w.s === 'h' ? 'f' : r.w.s, c)) add(c, 'a', `Attacking creatures: ${grantText(r)}. Applied once attackers are picked.`);
     }
   }
@@ -1482,11 +1651,13 @@ function phaseDone(key, parts) {
 function drawPhases() {
   $('#phases').replaceChildren(...Object.keys(PHASES).map(key => {
     const n = phaseCount(key);
-    if (!n) return null;
-    return btn(`${PHASES[key][0]} ${n}`, () => phaseDialog(key), { class: 'phasechip' + (phaseDone(key) ? ' done' : ''), data: { phase: key },
+    if (!n || !seesChip(key)) return null;
+    return btn(el('span', {}, `${PHASES[key][0]} `, el('b', {}, String(n))), () => phaseDialog(key), { class: 'phasechip' + (phaseDone(key) ? ' done' : ''), data: { phase: key },
       'aria-label': `${PHASES[key][1]}: ${n} reminder${n > 1 ? 's' : ''}${phaseDone(key) ? ', looked at' : ''}`, title: `${PHASES[key][1]} reminders` });
   }).filter(Boolean));
 }
+/* v43: what met a reminder's requirement ("Ben gained 5 life this turn"). */
+const whyLine = why => why ? el('p', { class: 'metby' }, `✓ ${why}`) : null;
 function phaseDialog(key, ending = false, only = null) {
   const items = phaseItems(key).filter(x => !only || only.includes(x.part));
   const mark = only ? `${key}:${only}` : key, end_ = key === 'e', mayTick = end_ && mayMute();
@@ -1504,21 +1675,21 @@ function phaseDialog(key, ending = false, only = null) {
     const go = x.ap ? btn('Apply', () => { if (applyCombat(x)) { go.textContent = 'Applied ✓'; go.disabled = true; } }, { class: 'boostbtn', 'aria-label': `Apply ${face(x.c).n}` }) : null;
     return el('div', { class: 'phaserow' },
       el('div', { class: 'phasehead' }, dot(x.c.field), btn(`${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, () => showCard(x.c.id), { class: 'link' }), go),
-      x.text ? el('p', { class: 'where' }, x.text) : null);
+      x.text ? el('p', { class: 'where' }, x.text) : null, whyLine(x.why));
   };
   /* v40, end step: a box on every trigger, in the same rectangle as the name. A ticked row dims at once and moves down next time. */
-  const muteRow = (keys, name, head, open, text, act = null) => {
+  const muteRow = (keys, name, head, open, text, act = null, why = '') => {
     const muted = keys.every(isMuted), box = mayTick ? el('input', { type: 'checkbox', 'aria-label': `Do not remind me: ${name}` }) : null;
     const row_ = el('div', { class: 'phaserow endrow' + (muted && mayTick ? ' muted' : ''), data: { keys: keys.length } },
       el('div', { class: 'phasehead' }, head, el('div', { class: 'remindbox' },
         open ? btn(el('span', {}, name, isNew(keys) ? el('span', { class: 'newtag' }, 'New') : null), open, { class: 'link', 'aria-label': name }) : el('b', {}, name, isNew(keys) ? el('span', { class: 'newtag' }, 'New') : null),
         box ? el('label', {}, box) : null)),
-      text ? el('p', { class: 'where' }, text) : null, act);
+      text ? el('p', { class: 'where' }, text) : null, whyLine(why), act);
     if (box) { box.checked = muted; box.addEventListener('change', () => { setMuted(keys, box.checked); row_.classList.toggle('muted', box.checked); }); }
     return { row: row_, muted, fresh: isNew(keys) };
   };
   const parts = key === 'c' ? [['s', 'Start of combat'], ['a', 'When attacking'], ['d', 'On combat damage']].filter(([p]) => !only || only.includes(p)) : [['s', null]];
-  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text, lossRow(x))),
+  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text, lossRow(x), x.why)),
     ...(monarchDraws(key) ? [muteRow(['monarch'], '♛ The monarch draws a card', null, null, null)] : [])]
     .sort((a, b) => a.muted - b.muted || b.fresh - a.fresh).map(x => x.row);
   lossPaint.length = 0;
@@ -1664,7 +1835,7 @@ function triggersDialog() {
   const live = Object.values(S.cards).filter(c => c.field < S.players && inPlay(c));
   const blocks = [];
   for (let i = 0; i < S.players; i++) {
-    const parts = [['u', 'Upkeep'], ['c', 'Combat'], ['e', 'End step']].map(([key, label]) => {
+    const parts = Object.entries(PHASES).map(([key, [, label]]) => {
       const seen = new Map();
       for (const c of live.filter(c => c.field === i && flagsOf(c)[key])) {
         const name = face(c).n;
@@ -2030,12 +2201,12 @@ function badges(c, big = false) {
   const charge = chargeOf(c);
   const fx = fxOf(c);
   const loy = loyaltyOf(c);
-  const flags = waiting(c) ? NO_FLAGS : flagsOf(c);
+  const flags = flagKeys(waiting(c) ? NO_FLAGS : flagsOf(c));
   const holds = c.holds?.length || 0;
   const lost = [...new Set([...lostKw(c), ...[...fx.lk.keys()].filter(k => printedKw(c).includes(k))])];
-  if (!modified(c) && !tax && !c.fd && loy === null && !ptShown(c) && !flags.u && !flags.c && !flags.e && !holds && !c.ctype && !lost.length && !c.orig && !c.notes?.length && !c.atk && !c.back && !c.blk && !c.dmg) return null;
+  if (!modified(c) && !tax && !c.fd && loy === null && !ptShown(c) && !flags.length && !holds && !c.ctype && !lost.length && !c.orig && !c.notes?.length && !c.atk && !c.back && !c.blk && !c.dmg) return null;
   const b = el('div', { class: 'badges' });
-  if (flags.u || flags.c || flags.e) b.append(el('span', { class: 'chip trig' }, `⏰ ${[flags.u ? 'UP' : null, flags.c ? 'COM' : null, flags.e ? 'END' : null].filter(Boolean).join(' ')}`));
+  if (flags.length) b.append(el('span', { class: 'chip trig' }, `⏰ ${flags.map(k => PHASES[k][0]).join(' ')}`));
   if (c.atk) b.append(el('span', { class: 'chip atk', title: attackTarget(c) ? `Attacking ${targetName(attackTarget(c))}` : 'Attacking' }, '⚔ ATK'));
   if (c.blk) b.append(el('span', { class: 'chip blk', title: S.cards[c.blk] ? `Blocking ${face(S.cards[c.blk]).n}` : 'Blocking' }, '🛡 BLK'));
   if (c.dmg) b.append(el('span', { class: 'chip dmgchip' + (c.dtd || toughOf(c) !== null && c.dmg >= toughOf(c) ? ' lethal' : ''), title: `${c.dmg} damage this turn${c.dtd ? ' (deathtouch)' : ''}` }, `💥 ${c.dmg}`));
@@ -2661,7 +2832,7 @@ function resetDialog() {
       S.turn = 1; S.first = first; S.active = first; S.dir = 1; S.had = []; S.seq = 0; S.done = {};
       clearNotices(); closeFind();
       history_.length = 0; redo_.length = 0;
-      S.ack = {}; S.mute = {}; S.shown = {};
+      S.ack = {}; S.mute = {}; S.shown = {}; delete S.gate;
       extra.after();
       attaching = null; exiling = null; arrowing = null; focus = null; stopPicking();
       closeOverlay(); commit(); render();
@@ -2748,14 +2919,14 @@ function trackPanel(c, solid) {
     box.addEventListener('change', () => {
       change(() => {
         const next = { ...flagsOf(S.cards[c.id]), [key]: box.checked };
-        S.cards[c.id].flag = next.u === auto.u && next.c === auto.c && next.e === auto.e ? null : next;
+        S.cards[c.id].flag = Object.keys(PHASES).every(k => next[k] === auto[k]) ? null : next;
       });
       showCard(c.id);
     });
     return el('label', { class: 'check' }, box, label);
   };
   return el('div', { class: 'track' },
-    el('div', { class: 'remind' }, el('h4', {}, 'Remind me'), tick('u', 'Upkeep'), tick('c', 'Combat'), tick('e', 'End step')),
+    el('div', { class: 'remind' }, el('h4', {}, 'Remind me'), ...Object.entries(PHASES).map(([k, [, label]]) => tick(k, label))),
     c.holds.length ? el('p', { class: 'where' }, `Exiled until this leaves: ${c.holds.map(h => `${h.n} (${S.fields[h.owner].name})`).join(', ')}`) : null,
     solid && !c.phased ? btn('Exile with this…', () => { exiling = c.id; attaching = null; closeOverlay(); render(); }, { class: 'exilebtn' }) : null);
 }
@@ -2863,7 +3034,7 @@ function showCard(id) {
     solid && (hasPT(c) || isCreature(c) || c.setpt) ? btn('Set base P/T…', () => baseDialog(id)) : null,
     c.commander || emblem ? null : btn('Attach to…', () => { attaching = id; exiling = null; closeOverlay(); render(); }),
     host ? btn('Detach', redo(() => detach(id))) : null].filter(Boolean);
-  const more = moreKids.length ? el('details', { class: 'more', ...(moreFor === id || flagsNow.u || flagsNow.c || flagsNow.e || c.holds.length || c.setpt ? { open: '' } : {}) },
+  const more = moreKids.length ? el('details', { class: 'more', ...(moreFor === id || flagKeys(flagsNow).length || c.holds.length || c.setpt ? { open: '' } : {}) },
     el('summary', {}, 'More'), el('div', { class: 'moregrid' }, ...moreKids)) : null;
   more?.addEventListener('toggle', () => { moreFor = more.open ? id : (moreFor === id ? null : moreFor); });
   const panel = el('div', { class: 'panel' },
@@ -3121,7 +3292,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 17 ? 'Update from Scryfall so combat damage is doubled by cards like Mjölnir, Furnace of Rath and Gratuitous Violence, and Wound Reflection and Archfiend of Despair can be applied in the End step (new in version 42).'
+      ? CardDB.schemaNow >= 18 ? 'Update from Scryfall so reminders come only on the turns they trigger and only when what they ask for is met (“if you gained life this turn”), and so draw step and main phase triggers have reminders too (new in version 43).'
+      : CardDB.schemaNow >= 17 ? 'Update from Scryfall so combat damage is doubled by cards like Mjölnir, Furnace of Rath and Gratuitous Violence, and Wound Reflection and Archfiend of Despair can be applied in the End step (new in version 42).'
       : CardDB.schemaNow >= 16 ? 'Update from Scryfall so bonuses that last “as long as it’s not attacking or blocking” (The Muckslinger Gang) and Auras like Tahngarth’s Rage and Spectral Cloak check each creature (new in version 30).'
       : CardDB.schemaNow >= 15 ? 'Update from Scryfall so cards imported by a printed name, such as “Shadowbringers”, show as that printing on the field (new in version 26).'
       : CardDB.schemaNow >= 14 ? 'Update from Scryfall so deck lists and search know the names printed on special printings, such as “Shadowbringers” for Dovin’s Veto, and show those cards as printed (new in versions 25 and 26).'
@@ -3282,6 +3454,7 @@ function arrivals(prev) {
     if (cameIn) out.push(c.id);
     if (cameIn || was.field !== c.field) { c.arr = !EV.settled?.has(c.id); c.atk = false; c.blk = null; delete c.atap; }
     if (cameIn) { c.dmg = 0; delete c.dtd; }
+    if (cameIn && !isEmblem(c)) { c.came = S.seq; addDid(sideOf(c), { v: 'came', ...cardMark(c) }); }
     if (c.field === c.owner) c.back = false;
   }
   return out;
@@ -3307,8 +3480,11 @@ function noticeBox() {
   return box;
 }
 function addNotice(text, action) {
-  noticeBox().append(el('div', { class: 'notice' }, el('span', {}, text),
-    action ? btn(action.label, () => { clearNotices(); action.run(); }, { class: action.plain || action.label === 'Open' ? 'add' : 'danger' }) : null));
+  // "Open" leaves the other notices: upkeep and draw step can come together (v43).
+  const node = el('div', { class: 'notice' }, el('span', {}, text),
+    action ? btn(action.label, () => { node.remove(); if (action.label !== 'Open' || !document.querySelector('#alerts .notice')) clearNotices(); action.run(); },
+      { class: action.plain || action.label === 'Open' ? 'add' : 'danger' }) : null);
+  noticeBox().append(node);
 }
 function showNotices(lines) { clearNotices(); lines.forEach(t => addNotice(t)); }
 
