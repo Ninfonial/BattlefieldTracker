@@ -377,8 +377,8 @@ function zoneKey(name) {
 }
 
 /* ---------- the halo ----------
-   Cards with a reminder for the step that is going on. With the phase tracker on it follows the steps. Without it there are three moments:
-   the turn starts (upkeep, until its reminders were looked at), the COM chip is opened, and the end step reminders are shown. */
+   Cards with a reminder for the step that is going on. With the phase tracker on it follows the steps. Without it there are these moments:
+   the turn starts (upkeep, until its reminders were looked at), another chip is opened, and the end step reminders are shown. */
 let DUE = null;   // { seq, key, ids }: only used while the phase tracker is off
 function dueIds() {
   const live = key => new Set(phaseItems(key).flatMap(x => x.ids));
@@ -390,7 +390,7 @@ function dueIds() {
 }
 function setDue(key) { DUE = { seq: S.seq, key, ids: new Set(key === 'u' ? phaseItems('u').flatMap(x => x.ids) : []) }; paintDue(); }
 function paintDue() {
-  const due = dueIds();
+  const due = mayRemind() ? dueIds() : new Set();
   for (const n of document.querySelectorAll('#board .card')) n.classList.toggle('due', due.size > 0 && (tileIds(n) || [n.dataset.id]).some(id => due.has(id)));
 }
 
