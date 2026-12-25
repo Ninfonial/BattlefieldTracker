@@ -349,6 +349,7 @@ function moreMenu(i, node) {
     btn('+ Emblem', inMenu(() => openSearch(i, 'emblem')), { class: 'emblembtn' }),
     btn(allOut ? 'Phase all in' : 'Phase all out', inMenu(() => phaseField(i)), { class: 'phasebtn', 'aria-label': allOut ? 'Phase everything in' : 'Phase everything out' }),
     btn('Rename…', inMenu(() => rename(i)), { class: 'mrename' }),
+    ...outButtons(i),
     el('hr', { class: 'menusep' }),
     btn('Destroy…', inMenu(() => destroyDialog([i], f.name)), { class: 'mdestroy' }),
     btn('Exile…', inMenu(() => destroyDialog([i], f.name, 'exile')), { class: 'mexile' }));

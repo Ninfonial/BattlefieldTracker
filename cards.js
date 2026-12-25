@@ -21,7 +21,8 @@ const CardDB = (() => {
   // 18 reads damage doublers and "loses life equal to the life they lost this turn" (Wound Reflection).
   // 19 reads the "if …" of reminders (`needOf`), draw step and main phase triggers, and whose turn a step is more exactly (`turnOf`, `quotedTurn`).
   // 20 reads what changes how a card enters (tapped, with counters), becoming the monarch, "exile it instead", and token and counter doublers (`arrivalOf`).
-  const SCHEMA = 20;
+  // 21 reads what keeps a player in the game (`stayOf`) and simple effects the app can carry out (`actOf`).
+  const SCHEMA = 21;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -813,6 +814,53 @@ const CardDB = (() => {
     }
     return [];
   }
+  /* ---------- v45: losing the game ----------
+       cl   its controller can't lose. lf: only not for having 0 or less life; op: its controller's opponents can't; h: the controller of the creature it is on;
+            att: only while it is attached to a creature; if: conditions
+       wl   "If you would lose the game, instead …": by hand
+       lf   damage does not bring its controller's life below n (min: only from that much life on; cr: with a creature), or takes none at all (none; mon: as monarch) */
+  function stayOf(line) {
+    const s = unword(line);
+    if (/^(?:Equipped|Enchanted) creature [^"]*"You can't lose the game(?: and your opponents can't win the game)?\."$/i.test(s)) return [{ k: 'cl', h: 1 }];
+    if (/^If you would lose the game, instead /i.test(s)) return [{ k: 'wl' }];
+    let m = s.match(/^(?:As long as you have (\d+) or more life, |(If you control a creature, ))?damage that would reduce your life total to less than (\d+) reduces it to (\d+) instead\.$/i);
+    if (m && m[3] === m[4]) return [{ k: 'lf', n: Number(m[3]), ...(m[1] ? { min: Number(m[1]) } : {}), ...(m[2] ? { cr: 1 } : {}) }];
+    if (/^As long as you're the monarch, damage doesn't cause you to lose life\.$/i.test(s)) return [{ k: 'lf', none: 1, mon: 1 }];
+    m = s.match(/^As long as ([^,]+), (.+)$/i);
+    const body = m ? up(m[2]) : s, att = !!m && /^~ is attached to a creature$/i.test(m[1]), cond = m && !att ? condsOf(m[1]) : [];
+    if (!cond) return [];
+    const more = { ...(att ? { att: 1 } : {}), ...(cond.length ? { if: cond } : {}) };
+    if (/^You can't lose the game(?: and your opponents can't win the game)?\.$/i.test(body)) return [{ k: 'cl', ...more }];
+    if (/^You (?:have no maximum hand size and )?don't lose the game for having 0 or less life\.$/i.test(body)) return [{ k: 'cl', lf: 1, ...more }];
+    if (/^You can't win the game and your opponents can't lose the game\.$/i.test(body)) return [{ k: 'cl', op: 1, ...more }];
+    return [];
+  }
+  /* ---------- v45: an effect with nothing to choose, which the app can carry out ----------
+     { g: life you gain, l: life each opponent loses, m: life you lose, a: life each player loses, c: { n, w } +1/+1 counters on (w null: this card),
+       t: { n, nm, p, h, tp } tokens (tp: tapped) }, or null when any part is something else. it: "it" is this card. */
+  function actOf(text, it = false) {
+    const t = text.trim().replace(/\.$/, '');
+    if (/[."§]|\b(?:may|target|if|unless|choose|chosen|for each|where|X|up to|copy|instead|then|equal|that)\b/.test(t)) return null;
+    const out = {};
+    for (const part of t.split(/,? and (?=(?:you|each|create|put)\b)/i)) {
+      let m;
+      if ((m = part.match(/^(you gain|you lose|each opponent loses|each player loses) (\w+) life$/i))) {
+        const n = numberOf(m[2]), key = { 'you gain': 'g', 'you lose': 'm', 'each opponent loses': 'l', 'each player loses': 'a' }[m[1].toLowerCase()];
+        if (!n || key in out) return null;
+        out[key] = n;
+      } else if ((m = part.match(new RegExp(`^put (${COUNT}) \\+1\\/\\+1 counters? on (.+)$`, 'i')))) {
+        const n = howFew(m[1]), who = m[2];
+        const w = who === '~' || it && /^(?:it|him|her|them)$/i.test(who) ? null : /^(?:equipped|enchanted) creature$/i.test(who) || /^each .+ you control$/i.test(who) ? whoOf(who) : undefined;
+        if (!n || out.c || w === undefined || w === null && who !== '~' && !it) return null;
+        out.c = { n, w };
+      } else if ((m = part.match(new RegExp(`^create (${COUNT}) (tapped )?(.+? tokens?)(?: with [a-z, ]+)?$`, 'i')))) {
+        const n = howFew(m[1]), nm = tokenName(m[3]), size = m[3].match(/^(\d+)\/(\d+)/);
+        if (!n || !nm || out.t || !/^(?:\d+\/\d+ )?(?:(?:white|blue|black|red|green|colorless|and|,) ?)*(?:[A-Z][\w'-]* )+(?:(?:artifact|enchantment|creature) )*tokens?$/.test(m[3])) return null;
+        out.t = { n, nm, ...(size ? { p: size[1], h: size[2] } : {}), ...(m[2] ? { tp: 1 } : {}) };
+      } else return null;
+    }
+    return Object.keys(out).length ? out : null;
+  }
   /* One sentence of an ongoing ability. True when all of it was understood. */
   function readSentence(sentence, quotes, add) {
     let s = sentence, conds = null, ift = null, it = null;
@@ -913,7 +961,9 @@ const CardDB = (() => {
       const ev = eventsOf(line);
       if (ev) {
         // Becoming the monarch is carried out (v44): no "enters" alert for it.
-        if (!entry.some(r => r.k === 'em')) ev.rules.forEach(r => add({ fi, ...r }));
+        // v45: life for fixed amounts, or +1/+1 counters on this card: it can be done by itself.
+        const does = ev.full && actOf(unword(line).replace(/^(?:When|Whenever) [^,]+, /i, '')), act = does && !does.t && !does.c?.w ? { act: does } : {};
+        if (!entry.some(r => r.k === 'em')) ev.rules.forEach(r => add({ fi, ...r, ...act }));
         open.covered = ev.full; open.missed = !ev.full;
       }
       const said = line.split('~').join(name), apply = applyOf(line);
@@ -929,9 +979,11 @@ const CardDB = (() => {
         continue;
       }
       // Upkeep, draw step, main phase, combat and end step triggers, for reminders. "The next end step" is a one-off delayed trigger, so it is skipped.
-      const steps = stepsOf(line);
-      for (const x of steps.list) add({ fi, k: 'tr', t: x.t, o: x.t.map(() => x.o), tx: said, ...(x.nd ? { nd: x.nd } : {}), ...(x.nf ? { nf: 1 } : {}), ...(apply && x.t.includes('combat') ? { ap: apply } : {}) });
+      const steps = stepsOf(line), then_ = unword(line).match(/^At the beginning of [^,]+, (?:if [^,]+(?:, [^,]+)*?, (?=you\b|each\b|create\b|put\b))?(.+)$/i), act = then_ && actOf(then_[1], true);
+      for (const x of steps.list) add({ fi, k: 'tr', t: x.t, o: x.t.map(() => x.o), tx: said, ...(x.nd ? { nd: x.nd } : {}), ...(x.nf ? { nf: 1 } : {}), ...(apply && x.t.includes('combat') ? { ap: apply } : {}), ...(act ? { act } : {}) });
       if (steps.none) open.covered = true;
+      const stays = later ? [] : stayOf(line);
+      if (stays.length) { stays.forEach(r => add({ fi, ...r })); open.covered = true; if (!/^(?:Equipped|Enchanted)\b/i.test(line)) continue; }
       const back = reflectOf(line), dd = damageOf(line);
       if (back) add({ fi, ...back, tx: said });
       if (dd) { add({ fi, ...dd }); continue; }

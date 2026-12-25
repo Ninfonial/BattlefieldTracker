@@ -8,7 +8,7 @@
      c.as   an attacker's damage split by hand: { recipient id: amount }
      c.dmg  damage marked this turn; c.dtd some of it came from deathtouch
    S.fields[i].lost (v42, was S.dealt): [{ s, sf, si, n, k, c, q }] the life that player lost this turn: source name, its controller, its card id,
-   amount; ps: poison it gave (v44; n is 0 when it was dealt as poison); k: none = combat damage, 'life' / 'cd' = life / commander damage taken by hand, 'end' = Wound Reflection and the like; c: a
+   amount; ps: poison it gave (v44; n is 0 when it was dealt as poison); k: none = combat damage, 'life' / 'cd' = life / commander damage taken by hand, 'end' = Wound Reflection and the like, 'trig' = a trigger the app carried out; c: a
    commander; q: the turn (S.seq) it belongs to.
    The Damage step shows what each line will deal; Resolve damage (Next in the Damage step) applies it all as one Undo step. */
 const ATTACK_STEP = 4, BLOCK_STEP = 5, DAMAGE_STEP = 6, MAIN2_STEP = 7;
@@ -26,6 +26,9 @@ function normalizeCombat() {
   for (const f of S.fields) { f.lost ??= []; f.did ??= []; }
   for (const c of Object.values(S.cards)) {
     c.blk ??= null; c.dmg ??= 0;
+    // v45: a player who is out neither attacks, blocks nor is attacked.
+    if (c.atk && (isOut(c) || playerOf(attackTarget(c) || '') !== null && !isIn(playerOf(c.atk)) || S.cards[attackTarget(c)] && isOut(S.cards[c.atk]))) c.atk = false;
+    if (c.blk && isOut(c)) { c.blk = null; delete c.bo; }
     const t = attackTarget(c);
     if (t && (playerOf(t) === null ? !S.cards[t] || !inPlay(S.cards[t]) : false)) c.atk = true;
     if (c.blk && !attackTarget(S.cards[c.blk])) { c.blk = null; delete c.bo; }
@@ -49,6 +52,7 @@ function combatLine(from, b) {
 function declareAttack(from, b) {
   const walker = S.cards[b] && isWalker(S.cards[b]) && inPlay(S.cards[b]) ? S.cards[b] : null;
   if (playerOf(b) === null && !walker) return false;
+  if (playerOf(b) !== null && !isIn(playerOf(b))) { toast(`${S.fields[playerOf(b)].name} is ${S.out[playerOf(b)] === 'dead' ? 'out of the game' : 'away'}.`); return true; }
   const list = from.map(id => S.cards[id]).filter(c => c && mayAttack(c));
   if (!list.length) return false;
   const def = walker ? sideOf(walker) : playerOf(b);
@@ -64,6 +68,7 @@ function declareAttack(from, b) {
       }
       c.atk = b; delete c.as;
     }
+    dropExalted();
   }, `${list.length > 1 ? `${list.length} creatures attack` : `${face(list[0]).n} attacks`} ${targetName(b)}`);
   if (warn.length) toast(`Check: ${warn.join(', ')}.`, 4000);
   return true;
@@ -336,13 +341,14 @@ function landHits(hits, own = () => true) {
       if (S.monarch === p && h.n > 0) crown = h.sf;
       if (own(p)) {
         const f = S.fields[p], inf = h.inf || uses('life') && life[p] <= 0 && unlife(p), ps = (inf ? h.n : 0) + (h.tox || 0);
-        if (!inf && uses('life')) f.life -= h.n;
+        const took = inf ? 0 : uses('life') ? f.life - lifeAfter(p, f.life, h.n, life[p]) : h.n;   // v45: Worship and the like keep some of it away
+        if (!inf && uses('life')) f.life -= took;
         if (src?.commander && uses('cmdr')) {
           const real = src.orig || src.hid || src, key = `${src.owner}|${real.o}`;
           f.cd[key] = { n: (f.cd[key]?.n || 0) + h.n, name: real.n, owner: src.owner };
         }
         if (ps) { f.pc.poison = (f.pc.poison || 0) + ps; poison = true; }
-        addLost(p, { s: h.s, sf: h.sf, si: h.from, n: inf ? 0 : h.n, ...(ps ? { ps } : {}), ...(src?.commander ? { c: 1 } : {}) });
+        if (took || ps) addLost(p, { s: h.s, sf: h.sf, si: h.from, n: took, ...(ps ? { ps } : {}), ...(src?.commander ? { c: 1 } : {}) });
       }
     } else if (t && own(t.field)) {
       if (loyKind(t)) t.loy = (loyaltyOf(t) ?? 0) - h.n;
@@ -401,7 +407,7 @@ function dealtDialog(first = null) {
     el('h3', {}, dot(i), el('span', {}, S.fields[i].name), el('b', {}, String(lostSum(i)))),
     ...lostRows(i).map(d => el('div', { class: 'lostrow' },
       el('span', {}, d.k === 'life' ? 'Lost by hand' : `${d.s}${!d.k && d.ids.size > 1 ? ` ×${d.ids.size}` : ''}`,
-        d.k === 'life' ? null : el('small', {}, [S.fields[d.sf]?.name, d.c || d.k === 'cd' ? 'commander' : null, d.k === 'cd' ? 'by hand' : d.k === 'end' ? 'end step' : null].filter(Boolean).join(' · '))),
+        d.k === 'life' ? null : el('small', {}, [S.fields[d.sf]?.name, d.c || d.k === 'cd' ? 'commander' : null, d.k === 'cd' ? 'by hand' : d.k === 'end' ? 'end step' : d.k === 'trig' ? 'trigger' : null].filter(Boolean).join(' · '))),
       el('b', {}, [d.n || !d.ps ? String(d.n) : null, d.ps ? `☠ ${d.ps}` : null].filter(Boolean).join(' · '))))))  : [el('p', { class: 'where' }, 'No player has lost life this turn.')]));
 }
 
@@ -446,7 +452,7 @@ const lossRule = (c, tx) => rulesOf(c).find(r => r.k === 'll' && (tx === undefin
 const lossDone = id => S.fields.some((_, i) => lostList(i).some(d => d.k === 'end' && d.si === id));
 /* PlayCommander: only the active player and the card's controller. */
 function mayLoss() { return true; }
-const lossHits = (c, to = null) => [...Array(S.players).keys()].filter(j => j !== sideOf(c) && (to === null || j === to)).map(j => [j, lostSum(j)]).filter(([, n]) => n);
+const lossHits = (c, to = null) => playersIn().filter(j => j !== sideOf(c) && (to === null || j === to)).map(j => [j, lostSum(j)]).filter(([, n]) => n);
 const lossText = hits => hits.map(([j, n]) => `${S.fields[j].name} loses ${n}`).join(', ');
 function applyLoss(id, to = null) {
   const c = S.cards[id], r = c && lossRule(c), hits = r ? lossHits(c, to) : [];

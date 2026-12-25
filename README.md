@@ -64,7 +64,7 @@ Every field's header is one row: the player's dot and name (♛ on the monarch),
 |---|---|
 | **+ Card** | Search any card. **Face down** (next to Filters) adds a face-down 2/2. |
 | **+ Token** | Search tokens, with a quantity box. |
-| **⋯** | **Counters…** (on every creature on that field), **Boost all creatures…**, **Become the monarch**, **+ Emblem**, **Phase all out / in**, **Rename…**, and under a line **Destroy…** / **Exile…** (the whole field to graveyards or exile). |
+| **⋯** | **Counters…** (on every creature on that field), **Boost all creatures…**, **Become the monarch**, **+ Emblem**, **Phase all out / in**, **Rename…**, **Extra turn**, **Out of the game**, **Away (AFK)** (see *Players who are out*), and under a line **Destroy…** / **Exile…** (the whole field to graveyards or exile). |
 | **Untap** | In the strip at the bottom. Untaps all of that player's cards. **Auto** beside it (green when on, one per player) does it by itself as that player's turn starts, as part of End turn. With a card out that limits untapping (Winter Orb, Stasis, Meekstone) nothing untaps by itself and the message names that card; cards you *may choose not to untap* stay tapped. |
 
 ### Work with a card
@@ -179,6 +179,7 @@ Always there:
 ## Turns
 
 - **End turn** on the active player's field passes the turn. The arrow beside the turn counter reverses the turn order.
+- **Extra turn** in a field's **⋯** menu gives that player the turn after this one. The one added last goes first, then the normal order goes on. An extra turn is not a new round.
 - **UP / DRAW / M1 / COM / M2 / END** chips appear only when a card has something for that player's upkeep, draw step, first main phase, combat, second main phase or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once, and again in the same turn only when a new one came. Every end step reminder has a box under **Do not remind me**: ticked, that card's reminder no longer stops you on your turns (it stays in the list, dimmed, at the bottom; untick it there, also from the **END** chip). A reminder that is new in the list is marked *New*, and another copy, or the same card when it comes back, reminds you again. Reset game clears the ticks.
 - **Whose turn:** *your end step* reminds only on the turns of the card's controller, *each end step* on everybody's, *each opponent's upkeep* on the others'.
 - **“If …” in a reminder:** a card that asks for something (*At the beginning of each end step, if you gained life this turn, …*) reminds only when that is met, and the list says why: *✓ Ben gained 5 life this turn*. The app goes by what was entered in it: life changed, cards drawn, discarded, that came, left, died, were sacrificed or attacked this turn, and what is on the field, in graveyards and in hands. So enter life gained at the table before you press End turn. When the app cannot know (spells cast, or a feature that is switched off, such as Life totals), the reminder always shows. Upkeep and draw step reminders are checked once, as the turn starts.
@@ -193,10 +194,23 @@ Always there:
   - A creature that deals combat damage to the **monarch** makes its controller the monarch.
   - Click a combat line to take that attack or block back. Marked damage clears when the turn ends, and so does **💥 damage this turn**: a number beside each player's life total for what that player lost this turn. Tap it for the creatures that did it (life and commander damage taken off by hand count too). Mark damage by hand in the enlarged card.
 - **Wound Reflection, Archfiend of Despair** and cards like them have **Apply** in the End step window, with what each opponent loses. Apply them one after the other: 10 life lost becomes 20, then 40.
+- **Apply** is also there for reminders with nothing to choose: named tokens (Sandwurm Convergence), fixed life (Dogged Pursuit) and +1/+1 counters without a target, in the lists of every step. Once per card and turn. Targets, choices, X, copies and drawing stay yours.
 - **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
 - **Boosts** and **notes** can last until end of turn, until a player's next turn, or until removed. A boost that lasts until removed is listed on the enlarged card with ✕ to take it off.
 - A card moved to another field can be set to go back **at end of turn**.
 - In the **Log**, tap a line to go back to that point.
+
+---
+
+## Players who are out
+
+**⋯ → Out of the game** or **Away (AFK)** works like phasing out a whole player. Nothing is removed: their cards, and everything on their field, count as not there, their turns are skipped, nobody can attack them, and *each opponent* leaves them out. The field is dimmed and says **OUT** or **AWAY**. **⋯ → Back in the game** brings everything back as it was.
+
+- A player goes **out by themselves** at 0 or less life, 10 poison or 21 damage from one commander, as far as those features are on. When you tap the life down by hand the app waits three seconds first. Undo brings them back.
+- Cards that keep a player in the game count: Platinum Angel and Herald of Eternal Dawn against everything, Phyrexian Unlife, Pact Weapon and Lich only against 0 or less life. Worship and Ali from Cairo keep combat damage from going below 1. With Exquisite Archangel and the like the app tells you, and you do the rest. Effects of one turn (Angel's Grace) it cannot see: use **Back in the game**.
+- If your card is on the field of a player who is out, **Take back** on the enlarged card returns it. It does not count as entering.
+- A card they had exiled *until this leaves the battlefield* stays exiled. Put it back by hand from the exile pile.
+- When only one player is left, **Reset game** has the winner filled in for the match history.
 
 ---
 
@@ -209,6 +223,9 @@ Always there:
 | **Enters with counters** | Fixed numbers are put on by the app, Vanishing, Fading and Modular too. X, *for each* and *if* are yours to add. |
 | **Doublers** | Doubling Season, Parallel Lives, Hardened Scales, Chatterfang and others count for the counters a card enters with, a planeswalker's starting loyalty, and the tokens you add with a card's own **Makes** or **Copies** button. What you type under **+ Token** or tap on a counter stays as you entered it. |
 | **Sagas** | A chapter badge (*II / III*, gold on the last one). A lore counter comes as it enters and in each of your first main phases (without the phase tracker: as your turn starts). The **M1** chip shows the chapter's text. After the last chapter, sacrifice or flip it yourself. |
+| **Always do it** | A button on an *enters* or *dies* alert whose effect is fixed: life for you, life from each opponent, or a +1/+1 counter on the card itself (Soul Warden, Zulaport Cutthroat, Champion of the Parish). It is done at once, and from then on without an alert, with a line in the log. Remembered on this device; the enlarged card has a tick to stop it. |
+| **Undying, persist** | The creature comes back by itself with its counter. Commanders go to the command zone as always. |
+| **Exalted** | When exactly one creature attacks, it gets its +1/+1 as you leave the Attack step (without the phase tracker: after Pick attackers). |
 | **Exile it instead** | With Rest in Peace, Leyline of the Void, Dauthi Voidwalker and others, cards go to exile instead of the graveyard: destroyed, discarded, milled or from the stack. A creature exiled this way did not die, so it gives no "dies" alerts. |
 | **Zero toughness** | A creature that reaches 0 toughness goes to the graveyard, with a message and Undo. Cards with printed 0 toughness (they enter with counters) are left for you to handle. |
 | **Legend rule** | A red **LEG** badge appears on duplicate legendary permanents. Tick **Not a legendary** for copies that aren't legendary, or tap **Keep this one**. Cards like Mirror Gallery switch it off. |

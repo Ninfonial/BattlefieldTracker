@@ -524,6 +524,209 @@ function autoButton(i) {
     'aria-label': `Untap by itself as ${S.fields[i].name}'s turn starts` });
 }
 
+/* ---------- players who are out (v45) ----------
+   S.out = { player: 'dead' | 'away' }. Like phasing everything of that player out: nothing is removed. Their cards and everything on their field count as
+   not there (app.js inPlay), their turns are passed over, nobody can attack them, "each opponent" leaves them out. In Undo.
+   A player goes out by themselves at 0 or less life, 10 poison or 21 damage from one commander, unless a card keeps them in (deathWatch). */
+const OUT_WORDS = { dead: 'OUT', away: 'AWAY' };
+const lifeSign = (i, state = S) => { const f = state.fields[i]; return JSON.stringify([f.life, f.pc?.poison || 0, Math.max(0, ...Object.values(f.cd || {}).map(x => x.n))]); };
+function setOut(i, how) {
+  let got = null;
+  change(() => {
+    dropFx();
+    if (!how) { delete S.out[i]; S.fields[i].alive = lifeSign(i); return; }   // back at 0 life: stays in until the numbers change
+    S.out[i] = how;
+    S.extra = S.extra.filter(x => x !== i);
+    if (S.monarch === i) { const n = isIn(S.active) ? S.active : nextPlayer(i); S.monarch = isIn(n) ? n : null; }
+    if (S.active === i && playersIn().length) got = passTurn(whoNext());
+  }, `${S.fields[i].name} is ${how === 'dead' ? 'out of the game' : how ? 'away' : 'back in the game'}`);
+  if (got) afterTurn(got);
+  toast(`${S.fields[i].name} is ${how === 'dead' ? 'out of the game' : how ? 'away' : 'back in the game'}${got ? `. ${S.fields[S.active].name}'s turn` : ''}`, 3500);
+}
+/* Has this player lost? "Can't lose the game" stops everything, "don't lose the game for having 0 or less life" only that. */
+function hasLost(i) {
+  const f = S.fields[i], low = uses('life') && f.life <= 0;
+  const other = uses('pcount') && (f.pc.poison || 0) >= 10 || uses('cmdr') && (worstCommander(f)?.n || 0) >= LETHAL;
+  if (!low && !other) return false;
+  dropFx();
+  if (Object.values(S.cards).some(c => c.field === i && inPlay(c) && countersOn(c, 'enlightened') > 0)) return false;   // The Book of Exalted Deeds
+  const safe = liveRules('cl').filter(([r, p]) => {
+    const host = p.host && S.cards[p.host];
+    if (r.h ? !(host && host.field === i) : r.op ? sideOf(p) === i : sideOf(p) !== i) return false;
+    return (!r.att || !!host && isCreature(host)) && holds(r, p);
+  });
+  return !safe.some(([r]) => !r.lf) && (other || !safe.length);
+}
+/* After every change. By hand (tapping life) it waits a moment, so a tap too many does nothing. */
+const dyingSoon = new Map();
+function deathWatch(byHand = false) {
+  for (let i = 0; i < S.players; i++) {
+    if (!isIn(i) || !ownBoard(i) || S.fields[i].alive === lifeSign(i) || !hasLost(i)) { clearTimeout(dyingSoon.get(i)); dyingSoon.delete(i); continue; }
+    if (dyingSoon.has(i) && !byHand) continue;
+    clearTimeout(dyingSoon.get(i));
+    dyingSoon.set(i, setTimeout(() => { dyingSoon.delete(i); if (i < S.players && isIn(i) && S.fields[i].alive !== lifeSign(i) && hasLost(i)) loses(i); }, byHand ? 3000 : 60));
+  }
+}
+function loses(i) {
+  const instead = liveRules('wl').find(([, p]) => sideOf(p) === i);
+  if (!instead) return setOut(i, 'dead');
+  S.fields[i].alive = lifeSign(i); persist();   // said once
+  addNotice(`${S.fields[i].name} would lose: ${face(instead[1]).n} does something else instead. Do that by hand.`, { label: 'Open', run: () => showCard(instead[1].id) });
+}
+/* Life after n damage. before: the life total when the damage of this combat pass began. */
+function lifeAfter(i, now, n, before) {
+  let next = now - n;
+  for (const [r, p] of liveRules('lf')) {
+    if (sideOf(p) !== i || r.mon && S.monarch !== i || r.cr && !Object.values(S.cards).some(c => c.field === i && inPlay(c) && isCreature(c))) continue;
+    if (r.none) return now;
+    if (now >= r.n && before >= (r.min || r.n) && next < r.n) next = r.n;
+  }
+  return next;
+}
+/* In ⋯. PlayCommander: only for yourself, or the room owner for somebody who is away. */
+function mayOut() { return true; }
+function outButtons(i) {
+  const waits = S.extra.filter(x => x === i).length, own = mayOut(i);
+  if (!isIn(i)) return [own ? btn('Back in the game', inMenu(() => setOut(i, null)), { class: 'mback' }) : null];
+  return [btn(waits ? `Extra turn (${waits} waiting)` : 'Extra turn', inMenu(() => { change(() => { S.extra.push(i); }, `Extra turn for ${S.fields[i].name}`); toast(`${S.fields[i].name} takes an extra turn after this one`); }), { class: 'mextra' }),
+    waits ? btn('Take back extra turn', inMenu(() => change(() => { S.extra.splice(S.extra.lastIndexOf(i), 1); }, `No extra turn for ${S.fields[i].name}`)), { class: 'mextraback' }) : null,
+    own ? btn('Out of the game', inMenu(() => setOut(i, 'dead')), { class: 'mout' }) : null,
+    own ? btn('Away (AFK)', inMenu(() => setOut(i, 'away')), { class: 'maway' }) : null];
+}
+/* Your card on the field of a dead player goes back to you. It was on the battlefield already, so it does not enter. */
+const canTakeBack = c => c.owner !== c.field && S.out[c.field] === 'dead' && isIn(c.owner) && !waiting(c) && ownBoard(c.owner);
+function takeBack(id) {
+  change(() => takeBackInner(id), `${face(S.cards[id]).n} goes back to ${S.fields[S.cards[id].owner].name}`);
+}
+function takeBackInner(id) {
+  const c = S.cards[id];
+  // Attached cards of the same owner come along, the others stay behind.
+  for (const k of subtree(id)) if (k.id !== id && k.owner !== c.owner) { k.host = null; k.section = naturalSection(k); k.group = newGroup(); }
+  delete c.ctl;
+  moveInner([id], c.owner, null, null);
+  S.cards[id].back = false;
+}
+
+/* ---------- triggers the app carries out (v45) ----------
+   Only effects with nothing to choose (cards.js actOf): fixed life, +1/+1 counters, named tokens. "Enters" and "dies" abilities for which "Always do it"
+   was chosen on this device (by card), and the Apply buttons in the reminder lists. */
+const BY_ITSELF = 'battlefield-byitself-v1';
+let byItself = new Set((() => { try { const l = JSON.parse(localStorage.getItem(BY_ITSELF)); return Array.isArray(l) ? l : []; } catch { return []; } })());
+function setByItself(o, on) { on ? byItself.add(o) : byItself.delete(o); writeStore(BY_ITSELF, [...byItself]); }
+const lifeOf = a => !!(a.g || a.l || a.m || a.a);
+// Life needs somewhere to be kept.
+const mayAct = a => !lifeOf(a) || uses('life');
+const foesOf = side => playersIn().filter(j => j !== side);
+/* What it comes to, in words. */
+function actText(a, side) {
+  const foes = foesOf(side), out = [];
+  if (a.t) out.push(`create ${a.t.n > 1 ? `${a.t.n} × ` : ''}${a.t.nm}`);
+  if (a.c) out.push(`${a.c.n > 1 ? `${a.c.n} ` : ''}+1/+1 counter${a.c.n > 1 ? 's' : ''}${!a.c.w ? '' : a.c.w.s === 'h' ? ' on its creature' : ' on each'}`);
+  if (a.g) out.push(`${S.fields[side].name} +${a.g}`);
+  if (a.m) out.push(`${S.fields[side].name} −${a.m}`);
+  if (a.l) out.push(foes.length ? `${foes.map(j => S.fields[j].name).join(', ')} −${a.l}` : 'no opponents');
+  if (a.a) out.push(`each player −${a.a}`);
+  return cap(out.join(', '));
+}
+/* Another player's life. PlayCommander sends it, because only their device changes it. */
+function drain(j, n, src) { S.fields[j].life -= n; addLost(j, { s: src.n, sf: src.side, si: src.id, n, k: 'trig' }); }
+/* Used inside change(). src: { id, n: name, side }. Tokens are made by the caller. */
+function doAct(a, src) {
+  const f = S.fields[src.side], card = S.cards[src.id];
+  if (a.g) { f.life += a.g; addDid(src.side, { v: 'gain' }, a.g); }
+  if (a.m || a.a) { const n = (a.m || 0) + (a.a || 0); f.life -= n; addLost(src.side, { s: src.n, sf: src.side, si: src.id, n, k: 'trig' }); }
+  if (a.l || a.a) for (const j of foesOf(src.side)) drain(j, a.l || a.a, src);
+  if (a.c && card) {
+    dropFx();
+    const on = !a.c.w ? [card] : Object.values(S.cards).filter(t => t.field < S.players && inPlay(t) && !isEmblem(t) && reaches(a.c.w, card, t));
+    on.map(t => [t, countersPut(t, '+1/+1', a.c.n)]).forEach(([t, n]) => putCounters(t, '+1/+1', n));
+  }
+}
+function runActs() {
+  const said = new Map();
+  for (const x of EV.acts.splice(0)) {
+    if (x.act.c && !S.cards[x.id]) continue;
+    doAct(x.act, x);
+    const k = `${x.n}: ${actText(x.act, x.side)}`;
+    said.set(k, (said.get(k) || 0) + 1);
+  }
+  said.forEach((n, k) => note(n > 1 ? `${k} (×${n})` : k));
+}
+/* "Always do it" on an alert: does it now, and from now on without asking. */
+function alwaysDo(a) {
+  setByItself(a.o, true);
+  change(() => { for (let k = 0; k < a.times; k++) EV.acts.push({ id: [...a.from][k % a.from.size], o: a.o, n: a.name, side: a.by, act: a.act }); });
+  toast(`${a.name}: done, and from now on by itself. Its card has a tick to stop that.`, 4000);
+}
+/* The tick on the enlarged card. */
+function byItselfRow(c) {
+  if (c.fd || waiting(c) || !ownBoard(sideOf(c)) || !rulesOf(c).some(r => r.k === 'ev' && r.act && !r.q)) return null;
+  const tick = el('input', { type: 'checkbox', id: 'byitself' });
+  tick.checked = byItself.has(c.o);
+  tick.addEventListener('change', () => setByItself(c.o, tick.checked));
+  return el('label', { class: 'check' }, tick, 'Do its trigger by itself, without an alert');
+}
+/* Apply in a reminder list. Once per card and turn (c.ap), in Undo. */
+const actDone = (c, text) => c.ap?.q === S.seq && c.ap.l.includes(text);
+function actRow(x) {
+  const side = sideOf(x.c);
+  if (!x.act || !mayAct(x.act)) return null;
+  const node = el('div', { class: 'lossrow actrow' });
+  const paint = () => {
+    const todo = x.ids.filter(id => S.cards[id] && !actDone(S.cards[id], x.text));
+    if (!todo.length) return node.replaceChildren(el('span', { class: 'done' }, 'Applied ✓'));
+    node.replaceChildren(...[el('span', {}, actText(x.act, side)), ownBoard(side) ? btn(todo.length > 1 ? `Apply ×${todo.length}` : 'Apply', () => applyAct(x, todo).then(paint), { class: 'boostbtn', 'aria-label': `Apply ${face(x.c).n}` }) : null].filter(Boolean));
+  };
+  paint();
+  return node;
+}
+let applying = false;
+async function applyAct(x, ids) {
+  if (applying) return;
+  applying = true;
+  try {
+    const side = sideOf(x.c), t = x.act.t, name = face(x.c).n;
+    let plan = null;
+    if (t) {
+      const list = (await CardDB.tokensFor(x.c.o)).list.filter(y => y.n.toLowerCase() === t.nm.toLowerCase());
+      const hit = list.find(y => t.p === undefined || y.f[0].p === t.p && y.f[0].h === t.h) || list[0];
+      if (!hit) return toast(`${t.nm} was not found: add it with + Token.`, 4000);
+      plan = await tokenPlan(hit, side, t.n * ids.length);
+    }
+    change(() => {
+      for (const id of ids) {
+        const c = S.cards[id];
+        if (!c || actDone(c, x.text)) continue;
+        doAct(x.act, { id, n: name, side });
+        c.ap = { q: S.seq, l: [...(c.ap?.q === S.seq ? c.ap.l : []), x.text] };
+      }
+      if (plan) tokensInner(plan.list, side).forEach(id => { if (t.tp) S.cards[id].tapped = true; });
+    }, `${name}: ${plan ? planText(plan.list) : actText(x.act, side)}`);
+    toast(`${name}: ${plan ? `${planText(plan.list)} added${plan.why.length ? ` (${plan.why.join(', ')})` : ''}${plan.lost.length ? `. ${plan.lost.join('. ')}` : ''}` : actText(x.act, side)}`, 3000);
+  } finally { applying = false; }
+}
+
+/* ---------- exalted (v45) ----------
+   Leaving the Attack step (without the tracker: when the attackers were picked) with exactly one attacker: +1/+1 until end of turn for every exalted on
+   its side. ex marks that boost, so it goes again when a second creature attacks after all. */
+function exaltedCount(side) {
+  return Object.values(S.cards).filter(c => c.field < S.players && inPlay(c) && !c.fd && sideOf(c) === side).reduce((n, c) => {
+    if (lostKw(c).has('exalted') || fxOf(c).lk.has('exalted')) return n;
+    return n + (printedKw(c).includes('exalted') ? 1 : 0) + (fxOf(c).kw.get('exalted')?.length || 0);
+  }, 0);
+}
+function exaltedDue() {
+  dropFx();
+  const list = Object.values(S.cards).filter(c => c.atk && c.field === S.active && inPlay(c)), n = list.length === 1 && !list[0].eot.some(b => b.ex) ? exaltedCount(S.active) : 0;
+  return n ? [list[0].id, n] : null;
+}
+function exaltedInner(due = exaltedDue()) { dropExalted(); if (due) S.cards[due[0]].eot.push({ p: due[1], h: due[1], kw: [], lose: [], ex: 1 }); }
+function exaltedNow() { const due = ownBoard(S.active) && exaltedDue(); if (due) change(() => exaltedInner(due), `Exalted: ${face(S.cards[due[0]]).n}`); }
+function dropExalted() {
+  if (Object.values(S.cards).filter(c => c.atk && c.field === S.active).length < 2) return;
+  for (const c of Object.values(S.cards)) if (c.eot.some(b => b.ex)) c.eot = c.eot.filter(b => !b.ex);
+}
+
 /* ---------- Sagas (v44) ----------
    One lore counter as it enters (app.js asTheyEnter) and one each turn as its player's first main phase begins: with the phase tracker when Main 1
    is reached or passed, or else as the turn ends; without it as the turn starts. Once a turn (S.done, so not again after Undo). c.lq: the turn it got
@@ -576,10 +779,12 @@ const stepNow = () => S.phase.seq === S.seq ? S.phase.i : 0;
 const stepItems = i => { const [, key, parts] = STEPS[i]; return key ? phaseItems(key).filter(x => !parts || parts.includes(x.part)) : []; };
 const STEP_NAMES = { sa: 'Attack', d: 'Combat damage' };
 function setStep(i) {
+  const left = stepNow();
   S.phase = { seq: S.seq, i, v: 2 };
   if (i >= MAIN1_STEP && !S.done[S.seq]?.lore) loreStep();
   persist(); drawSteps(); clearNotices(); paintDue(); drawArrows();
   const [, key, parts] = STEPS[i];
+  if (left <= ATTACK_STEP && i > ATTACK_STEP) exaltedNow();   // v45
   if (i > DAMAGE_STEP) combatOver();   // v41
   // v29: going past Damage another way than Next leaves the fight on the board; offer to resolve it.
   if (i > DAMAGE_STEP && combatPending()) addNotice('Combat damage was not resolved.', { label: 'Resolve', run: () => resolveAsking(drawSteps) });
@@ -1507,7 +1712,8 @@ function matchesDialog() {
 function resetExtras() {
   const result = el('select', { 'aria-label': 'Match history' }, el('option', { value: 'no' }, 'Don’t save'), el('option', { value: '' }, 'Save, no winner'),
     ...Array.from({ length: S.players }, (_, i) => el('option', { value: i }, `${S.fields[i].name} won`)));
-  result.value = S.turn > 1 ? '' : 'no';
+  const inside = [...Array(S.players).keys()].filter(i => S.out[i] !== 'dead');
+  result.value = S.players > 1 && inside.length === 1 ? String(inside[0]) : S.turn > 1 ? '' : 'no';   // v45: the last one left won
   const decks = readStore(DECK_STORE, {}), have = [...Array(8).keys()].filter(i => decks[i]?.list?.length && (S.zones.lib[i].length || S.zones.hand[i].length));
   const again = el('input', { type: 'checkbox', id: 'keepdecks' });
   const mull = mullSelect();   // takes effect with Confirm

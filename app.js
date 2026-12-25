@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 44;
+const VERSION = 45;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -151,7 +151,7 @@ function change(fn, label, merge = null) {
   const last = history_.at(-1);
   const joined = joins(merge);
   const before = joined ? last.json : JSON.stringify(S);
-  EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map(), fell: new Map(), first: [], asis: new Set() };
+  EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map(), fell: new Map(), first: [], asis: new Set(), acts: [], again: [] };
   fn();
   dropFx();
   const prev = JSON.parse(before);
@@ -161,6 +161,7 @@ function change(fn, label, merge = null) {
   alertEntered(entered);
   const died = stateBased();
   if (died.length) normalize();
+  if (EV.acts.length) { runActs(); normalize(); }
   recordPiles(prev);
   const ev = EV; EV = null;
   if (joined) { history_.pop(); S.log = JSON.parse(before).log; }
@@ -179,8 +180,10 @@ function change(fn, label, merge = null) {
   JOIN = merge ? { key: merge, id: history_.at(-1).id, t: Date.now() } : {};
   commit(); render();
   if (ev.alerts.size) showNotices(alertLines(ev.alerts));
+  deathWatch(!!merge);
   const msg = [];
   if (died.length) msg.push(`${died.length > 3 ? `${died.length} creatures` : died.join(', ')} died: 0 toughness. Undo brings back.`);
+  if (ev.again.length) msg.push(`${ev.again.join(', ')} came back.`);
   if (ev.back.length) msg.push(`Returned from exile: ${ev.back.join(', ')}. Check enter triggers.`);
   // After the caller's own message, so it is not lost.
   if (msg.length) setTimeout(() => toast(msg.join(' '), ev.back.length ? 6000 : undefined), 0);
@@ -191,6 +194,8 @@ function restore(json) {
   const next = JSON.parse(json);
   next.size = S.size; next.layout = S.layout; next.ack = S.ack; next.done = S.done; next.mute = S.mute; next.shown = S.shown;
   keepExtras(next);
+  // Undo of "is out": that player stays in until their numbers change, or they would be out again at once.
+  for (const i of Object.keys(S.out || {})) if (S.out[i] === 'dead' && !next.out?.[i]) next.fields[i].alive = lifeSign(i, next);
   S = next;
   dropFx(); normalize();   // a step from an older version may lack newer fields
   attaching = null; exiling = null; arrowing = null; stopPicking();
@@ -364,7 +369,11 @@ const ptChanged = c => !!(c.counters || c.dp || c.dt || c.base);
 // A commander waiting in its command zone is not on the battlefield.
 const waiting = c => c.commander && c.section === 'Commander' && !c.onField;
 // Phased-out permanents are treated as though they do not exist: no effects given or received, no devotion, no legend rule.
-const inPlay = c => !waiting(c) && !c.phased;
+// v45: so is everything of a player who is out of the game or away (extras.js "players who are out").
+const isIn = i => !S.out?.[i];
+const playersIn = () => [...Array(S.players).keys()].filter(isIn);
+const isOut = c => !isIn(c.field) || !isIn(c.owner);
+const inPlay = c => !waiting(c) && !c.phased && !isOut(c);
 const MAX_COMMANDERS = 2;
 const customList = c => Object.entries(c.custom || {}).sort();
 const modified = c => ptChanged(c) || !!c.generic || customList(c).length > 0;
@@ -504,7 +513,7 @@ const BASICS = ['plains', 'island', 'swamp', 'mountain', 'forest'];
 /* What "for each …" and "the number of …" come to. p: the card with the ability, t: the card that gets the bonus. */
 function amountOf(k, p, t) {
   if (k.gy) {
-    const me = sideOf(p), owners = [...Array(S.players).keys()].filter(i => k.gy === 'a' || (k.gy === 'y') === (i === me));
+    const me = sideOf(p), owners = playersIn().filter(i => k.gy === 'a' || (k.gy === 'y') === (i === me));
     const recs = owners.flatMap(i => S.piles.grave[i]);
     if (k.types) return new Set(recs.flatMap(pileTypes)).size;
     return recs.reduce((n, r) => n + (!k.ty || pileTypes(r).some(x => k.ty.includes(x)) ? r.count : 0), 0);
@@ -570,7 +579,7 @@ function fullParty(list) {
 }
 /* One part q for card c, whose controller is player `me`. why: collects what the reminder says. early: tested as the turn starts, before anything untapped. */
 function meets(q, c, me, why, early) {
-  const everyone = [...Array(S.players).keys()], foes = everyone.filter(i => i !== me);
+  const everyone = playersIn(), foes = everyone.filter(i => i !== me);
   const who = p => ({ y: [me], p: [S.active], o: foes, O: foes, a: everyone, e: everyone, b: everyone })[p] || [me];
   const host = c.host && S.cards[c.host] || null, it = q.of === 'h' ? host : c;
   const live = () => Object.values(S.cards).filter(t => t.field < S.players && inPlay(t) && !isEmblem(t));
@@ -681,7 +690,7 @@ function counted(r, p, live) {
 /* Cards in graveyards that work from there (Anger). Two copies add nothing. */
 function buried() {
   const out = [];
-  for (let i = 0; i < S.players; i++) for (const r of S.piles?.grave?.[i] || []) {
+  for (const i of playersIn()) for (const r of S.piles?.grave?.[i] || []) {
     if (!CardDB.rulesFor(r.o, 0).some(x => x.gy)) continue;
     out.push({ id: null, o: r.o, faces: r.faces, face: 0, field: i, owner: i, host: null, custom: {}, ts: 0, buried: true, ...(r.pn ? { pn: r.pn } : {}) });
   }
@@ -880,7 +889,7 @@ function normalize() {
   if (S.active >= S.players) S.active = 0;
   if (S.first >= S.players) S.first = 0;
   S.log ??= []; S.recent ??= []; S.ack ??= {};
-  S.dir ??= 1; S.seq ??= 0; S.done ??= {}; S.mute ??= {}; S.shown ??= {};
+  S.dir ??= 1; S.seq ??= 0; S.done ??= {}; S.mute ??= {}; S.shown ??= {}; S.out ??= {}; S.extra ??= [];
   normalizeExtras();
   normalizeCombat();
   // A game from before turn order could be reversed: the players from the first one up to now have had their turn.
@@ -1227,6 +1236,7 @@ function removeCards(ids, dest = null, why = null) {
   for (const c of Object.values(S.cards)) {
     if (!gone.has(c.id) && c.host && gone.has(c.host)) { c.host = null; c.section = naturalSection(c); }
   }
+  const again = v45Returns([...gone].filter(id => (picked.has(id) ? dest : 'grave') === 'grave' && !exiled.has(id)));
   const held = [], sides = new Map([...gone].map(id => [id, sideOf(S.cards[id])]));   // an Aura's controller is only known while its creature is here
   gone.forEach(id => {
     const c = S.cards[id];
@@ -1244,8 +1254,30 @@ function removeCards(ids, dest = null, why = null) {
     if (instead && !c.token) exiledWith(c.owner, instead);
     delete S.cards[id];
   });
+  comeBack(again);
   returnHeld(held); // after everything has left, so a board wipe does not take them again
   return gone.size;
+}
+/* ---------- undying and persist (v45) ----------
+   A creature that dies without a +1/+1 (undying) or -1/-1 (persist) counter comes back to its owner's field with one. Not tokens; a commander goes to
+   the command zone as before. Asked before anything leaves, done once everything has. */
+const v45Returns = ids => ids.map(id => S.cards[id]).filter(c => c && !c.token && !c.commander && !c.fd && !c.orig && isCreature(c)).map(c => {
+  const how = hasKw(c, 'undying') && countersOn(c, '+1/+1') === 0 ? '+1/+1' : hasKw(c, 'persist') && countersOn(c, '-1/-1') === 0 ? '-1/-1' : null;
+  return how && { o: c.o, owner: c.owner, how };
+}).filter(Boolean);
+function comeBack(list) {
+  for (const { o, owner, how } of list) {
+    const rec = S.piles.grave[owner].filter(r => r.o === o && !Object.keys(r.ct || {}).length).sort((a, b) => (b.z || 0) - (a.z || 0))[0];
+    if (!rec) continue;
+    const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false, pn: rec.pn }, owner);
+    takeFromPile('grave', owner, recKey(rec), 1);
+    dropFx();
+    putCounters(c, how, countersPut(c, how, 1));
+    c.group = newGroup(); joinPile(c);
+    note(`${how === '+1/+1' ? 'Undying' : 'Persist'}: back on the field (${S.fields[owner].name})`, face(c).n);
+    EV?.again.push(face(c).n);
+    EV?.backIds.add(c.id);
+  }
 }
 /* For the record of the turn (combat.js). A commander that would go to a graveyard died, even though it goes home. */
 function recordGone(c, to, sac = false, home = false, side = sideOf(c)) {
@@ -1527,14 +1559,35 @@ function boostDialog(ids, what) {
 }
 const fieldBoost = i => boostDialog(Object.values(S.cards).filter(c => c.field === i).map(c => c.id), S.fields[i].name);
 /* Who plays after `from`, in the current direction. */
-const nextPlayer = (from = S.active) => (from + (S.dir < 0 ? S.players - 1 : 1)) % S.players;
+const nextPlayer = (from = S.active) => {   // players who are out are passed over (v45)
+  let i = from;
+  for (let k = 0; k < S.players; k++) { i = (i + (S.dir < 0 ? S.players - 1 : 1)) % S.players; if (isIn(i)) return i; }
+  return from;
+};
+/* Who has the turn after this one (v45). S.extra: extra turns waiting, the last one added goes first; S.norm: whose normal turn it was before the extra
+   ones, so the order goes on from there; S.xt: this is an extra turn. due: whose "until your next turn" ends now, with the players passed over. */
+function whoNext() {
+  const waiting_ = S.extra.filter(isIn);
+  if (waiting_.length) return { next: waiting_.at(-1), extra: true, norm: S.norm ?? S.active, due: new Set([waiting_.at(-1)]) };
+  const base = S.norm ?? S.active, next = nextPlayer(base), due = new Set([next]), step = S.dir < 0 ? S.players - 1 : 1;
+  for (let i = (base + step) % S.players, k = 0; i !== next && k < S.players; i = (i + step) % S.players, k++) due.add(i);
+  return { next, extra: false, due };
+}
 /* Ends the active player's turn. Boosts are cleared. "new" (haste) marks go now; "sick" marks go when their controller's turn starts.
    Boosts and notes "until X's next turn" end as X's turn starts. Cards marked to go back return to their owners. */
 function endTurn() {
   dropFx();
-  const from = S.active, next = nextPlayer(from);
-  const stays = b => b.till === 'x' || b.till != null && b.till !== next && b.till < S.players;   // boosts: no `till` means this turn, 'x' until removed
-  const keeps = x => x.till === undefined || x.till !== null && x.till !== next;   // notes: no `till` means until removed
+  const turn = whoNext(), from = S.active;
+  let got;
+  clearNotices();
+  change(() => { got = passTurn(turn); }, `End turn: ${S.fields[from].name} → ${S.fields[turn.next].name}${turn.extra ? ' (extra turn)' : ''}`);
+  afterTurn(got);
+}
+/* The turn goes on to turn.next (see whoNext). Used inside change(). */
+function passTurn(turn) {
+  const from = S.active, next = turn.next;
+  const stays = b => b.till === 'x' || b.till != null && !turn.due.has(b.till) && b.till < S.players;   // boosts: no `till` means this turn, 'x' until removed
+  const keeps = x => x.till === undefined || x.till !== null && !turn.due.has(x.till);   // notes: no `till` means until removed
   const all = Object.values(S.cards);
   const boosted = all.filter(c => c.eot.some(b => !stays(b)));
   // Haste is read before the boosts are cleared.
@@ -1542,29 +1595,33 @@ function endTurn() {
   const marked = all.filter(c => c.atk || c.notes.some(x => !keeps(x))).map(c => c.id);
   const back = all.filter(c => c.back && c.owner !== c.field).map(c => c.id);
   let untapped = null;
-  clearNotices();
-  change(() => {
-    EV.ending = true;
-    boosted.forEach(c => { S.cards[c.id].eot = S.cards[c.id].eot.filter(stays); });
-    marked.forEach(id => { const c = S.cards[id]; c.atk = false; c.notes = c.notes.filter(keeps); });
-    fresh_.forEach(id => { S.cards[id].arr = false; });
-    // A card that returns to the player whose turn starts now is ready to attack.
-    EV.settled = new Set(back.filter(id => S.cards[id].owner === next));
-    sendBack(back);
-    loreLate(from);
-    pruneMutes(from);
-    S.active = next; S.seq++;
-    if (S.done[S.seq]) delete S.done[S.seq].lore;   // this turn began before and was undone
-    endTurnExtras();
-    if (S.fields[next].au) untapped = untapInner(next);
-    loreEarly(next);
-    S.had = [...new Set([...S.had, from])].filter(i => i < S.players);
-    if (S.had.length >= S.players) { S.turn++; S.had = []; }
-    for (const k of Object.keys(S.done)) if (Number(k) < S.seq - 5) delete S.done[k];
-    restack([...fresh_, ...marked]);
-    setGate();
-  }, `End turn: ${S.fields[from].name} → ${S.fields[next].name}`);
-  toast(`${S.fields[next].name}'s turn${untapped ? untapText(untapped, true) : ''}${boosted.length ? `. Boosts cleared from ${boosted.length}` : ''}${back.length ? `. ${back.length} back to ${back.length > 1 ? 'their owners' : 'its owner'}` : ''}`);
+  EV.ending = true;
+  boosted.forEach(c => { S.cards[c.id].eot = S.cards[c.id].eot.filter(stays); });
+  marked.forEach(id => { const c = S.cards[id]; c.atk = false; c.notes = c.notes.filter(keeps); });
+  fresh_.forEach(id => { S.cards[id].arr = false; });
+  // A card that returns to the player whose turn starts now is ready to attack.
+  EV.settled = new Set(back.filter(id => S.cards[id].owner === next));
+  sendBack(back);
+  loreLate(from);
+  pruneMutes(from);
+  const wasExtra = !!S.xt;
+  if (turn.extra) { S.extra.splice(S.extra.lastIndexOf(next), 1); S.norm = turn.norm; S.xt = 1; } else { delete S.norm; delete S.xt; }
+  S.active = next; S.seq++;
+  if (S.done[S.seq]) delete S.done[S.seq].lore;   // this turn began before and was undone
+  endTurnExtras();
+  if (S.fields[next].au) untapped = untapInner(next);
+  loreEarly(next);
+  // An extra turn is not part of the round, and neither are players who are out.
+  if (!wasExtra) S.had = [...new Set([...S.had, from])].filter(i => i < S.players);
+  const inside = playersIn();
+  if (!wasExtra && inside.length && inside.every(i => S.had.includes(i))) { S.turn++; S.had = []; }
+  for (const k of Object.keys(S.done)) if (Number(k) < S.seq - 5) delete S.done[k];
+  restack([...fresh_, ...marked]);
+  setGate();
+  return { next, extra: turn.extra, boosted, back, untapped };
+}
+function afterTurn({ next, extra, boosted, back, untapped }) {
+  toast(`${S.fields[next].name}'s ${extra ? 'extra ' : ''}turn${untapped ? untapText(untapped, true) : ''}${boosted.length ? `. Boosts cleared from ${boosted.length}` : ''}${back.length ? `. ${back.length} back to ${back.length > 1 ? 'their owners' : 'its owner'}` : ''}`);
   setDue('u');
   // Without the phase tracker the draw step has no moment of its own: its reminders come now too (v43).
   if (mayRemind()) for (const key of uses('phases') ? ['u'] : ['u', 'w']) {
@@ -1656,9 +1713,9 @@ const caresAttack = r => ['g', 'cg'].includes(r.k) && (FIGHT.some(k => r.w?.[k])
    why: what met its requirement. every: also the ones whose requirement is not met. */
 function phaseItems(key, every = false) {
   const found = new Map();
-  const add = (c, part, text, ap = null, why = '') => {
+  const add = (c, part, text, ap = null, why = '', act = null) => {
     const k = `${c.field}|${face(c).n}|${part}|${text}`;
-    if (!found.has(k)) found.set(k, { c, ids: [], text, ap, part, why });
+    if (!found.has(k)) found.set(k, { c, ids: [], text, ap, part, why, act });
     const { ids } = found.get(k);
     if (ids.at(-1) !== c.id) ids.push(c.id);
   };
@@ -1672,7 +1729,7 @@ function phaseItems(key, every = false) {
         const i = r.k === 'tr' ? r.t.indexOf(PHASES[key][2]) : -1;
         if (i < 0 || !onTurn(r.o?.[i], c)) continue;
         const m = need(r, c);
-        if (m.ok !== false) add(c, 's', r.tx || '', key === 'c' ? r.ap : null, m.why);
+        if (m.ok !== false) add(c, 's', r.tx || '', key === 'c' ? r.ap : null, m.why, r.act || null);
       }
     }
     if (key === 'm' && c.lq === S.seq && c.field === S.active && !c.fd) { const n = countersOn(c, 'lore'), t = chaptersOf(c)[n]; if (t) { add(c, 's', `Chapter ${roman(n)}: ${t}`); found.get(`${c.field}|${face(c).n}|s|Chapter ${roman(n)}: ${t}`).quiet = 1; } }
@@ -1727,7 +1784,7 @@ function phaseDialog(key, ending = false, only = null) {
     const go = x.ap ? btn('Apply', () => { if (applyCombat(x)) { go.textContent = 'Applied ✓'; go.disabled = true; } }, { class: 'boostbtn', 'aria-label': `Apply ${face(x.c).n}` }) : null;
     return el('div', { class: 'phaserow' },
       el('div', { class: 'phasehead' }, dot(x.c.field), btn(`${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, () => showCard(x.c.id), { class: 'link' }), go),
-      x.text ? el('p', { class: 'where' }, x.text) : null, whyLine(x.why));
+      x.text ? el('p', { class: 'where' }, x.text) : null, whyLine(x.why), actRow(x));
   };
   /* v40, end step: a box on every trigger, in the same rectangle as the name. A ticked row dims at once and moves down next time. */
   const muteRow = (keys, name, head, open, text, act = null, why = '') => {
@@ -1741,7 +1798,7 @@ function phaseDialog(key, ending = false, only = null) {
     return { row: row_, muted, fresh: isNew(keys) };
   };
   const parts = key === 'c' ? [['s', 'Start of combat'], ['a', 'When attacking'], ['d', 'On combat damage']].filter(([p]) => !only || only.includes(p)) : [['s', null]];
-  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text, lossRow(x), x.why)),
+  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text, lossRow(x) || actRow(x), x.why)),
     ...(monarchDraws(key) ? [muteRow(['monarch'], '♛ The monarch draws a card', null, null, null)] : [])]
     .sort((a, b) => a.muted - b.muted || b.fresh - a.fresh).map(x => x.row);
   lossPaint.length = 0;
@@ -1794,6 +1851,8 @@ function finishPicking() {
     was.forEach(id => { S.cards[id].atk = false; });
     ids.forEach(id => { S.cards[id].atk = true; });
     restack(was.filter(id => !ids.includes(id)));
+    if (!uses('phases')) exaltedInner();
+    else dropExalted();
   });
   render();
   toast(`${ids.length} attacker${ids.length === 1 ? '' : 's'}${skipped ? `. ${skipped} skipped: only ${S.fields[S.active].name}'s creatures can attack now` : ''}`);
@@ -2297,7 +2356,7 @@ function fxBadge(c) {
   return n;
 }
 const legBadge = c => legends().has(c.id) ? el('i', { class: 'legbadge', title: 'Legend rule: another legendary permanent with this name. Tap the card to choose.' }, 'LEG') : null;
-const phaseTag = c => c.phased ? el('span', { class: 'phasetag' }, 'PHASED') : null;
+const phaseTag = c => isOut(c) && isIn(c.field) ? el('span', { class: 'phasetag' }, OUT_WORDS[S.out[c.owner]]) : c.phased ? el('span', { class: 'phasetag' }, 'PHASED') : null;
 function dot(field, cls = '') {
   const d = el('i', { class: 'dot ' + cls, title: `${COLORS[field][0]}: ${S.fields[field].name}` });
   d.style.background = COLORS[field][1];
@@ -2314,7 +2373,7 @@ const markTag = c => {
   return el('i', { class: 'mark ' + (quick ? 'new' : 'sick'), title: quick ? 'New this turn (has haste)' : 'Summoning sick' }, quick ? 'new' : 'sick');
 };
 const commanderBadge = c => c.commander && !waiting(c) ? el('i', { class: 'cmdmark', title: 'Commander' }, '★') : null;
-const cardClass = c => (c.tapped ? ' tapped' : '') + (sel.has(c.id) ? ' sel' : '') + (c.phased ? ' phased' : '') + (loyaltyOf(c) !== null && loyaltyOf(c) <= 0 ? ' loy0' : '');
+const cardClass = c => (c.tapped ? ' tapped' : '') + (sel.has(c.id) ? ' sel' : '') + (c.phased || isOut(c) && isIn(c.field) ? ' phased' : '') + (loyaltyOf(c) !== null && loyaltyOf(c) <= 0 ? ' loy0' : '');
 function cardNode(c) {
   return el('div', { class: 'card' + cardClass(c), data: { id: c.id }, 'aria-label': face(c).n },
     el('div', { class: 'turn' }, cardImage(c)), badges(c), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), commanderBadge(c), markTag(c), legBadge(c), phaseTag(c));
@@ -2425,14 +2484,15 @@ function fieldNode(i, seat) {
   // v36: full screen has one bar: this header, with the top bar's most used buttons in .barleft and .barmid (extras.js fillBar).
   const full = focus === i;
   const adds = [btn('+ Card', () => openSearch(i, false), { class: 'add' }), btn('+ Token', () => openSearch(i, true), { class: 'token' })];
-  return el('article', { class: 'field' + (S.monarch === i ? ' monarch' : '') + (active ? ' active' : ''), data: { field: i }, style: (seat ? `grid-column:${seat.col};grid-row:${seat.row};` : '') + `--pc:${COLORS[i][1]}` },
+  return el('article', { class: 'field' + (S.monarch === i ? ' monarch' : '') + (active ? ' active' : '') + (isIn(i) ? '' : ' out'), data: { field: i }, style: (seat ? `grid-column:${seat.col};grid-row:${seat.row};` : '') + `--pc:${COLORS[i][1]}` },
     el('header', full ? { class: 'onebar' } : {},
       el('div', { class: 'ident' }, dot(i),
         // The monarch banner: from just right of the dot up to the buttons.
         el('div', { class: 'mbanner' },
           el('button', { type: 'button', class: 'name', title: focus === i ? 'Back to all fields' : 'Show this field full screen',
             onclick: () => { focus = focus === i ? null : i; render(); } }, f.name),
-          S.monarch === i ? el('span', { class: 'crown', title: 'Monarch', 'aria-label': `${f.name} is the monarch` }, '♛') : null)),
+          S.monarch === i ? el('span', { class: 'crown', title: 'Monarch', 'aria-label': `${f.name} is the monarch` }, '♛') : null,
+          isIn(i) ? null : el('span', { class: 'outtag', title: S.out[i] === 'dead' ? 'Out of the game: treated as if not there. ⋯ → Back in the game' : 'Away: treated as if not there. ⋯ → Back in the game' }, OUT_WORDS[S.out[i]]))),
       // v38: + Card and + Token on the left, after life, in both views (PlayCommander hides .tools > .add: keep them in a .tools).
       el('div', { class: 'tools addtools' }, ...adds), full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
       active ? btn('End turn', () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
@@ -2928,6 +2988,7 @@ function resetDialog() {
       for (const c of kept) { sendHome(c); c.tax = 0; S.cards[c.id] = c; }
       S.piles = emptyPiles(); S.monarch = null; S.log = []; S.recent = [];
       S.turn = 1; S.first = first; S.active = first; S.dir = 1; S.had = []; S.seq = 0; S.done = {};
+      S.out = {}; S.extra = []; delete S.norm; delete S.xt; S.fields.forEach(f => { delete f.alive; });
       clearNotices(); closeFind();
       history_.length = 0; redo_.length = 0;
       S.ack = {}; S.mute = {}; S.shown = {}; delete S.gate;
@@ -3147,6 +3208,9 @@ function showCard(id) {
     c.orig ? btn('Stop copying', redo(() => change(() => { const x = S.cards[id]; uncopy(x); if (!x.host && x.section !== 'Commander') x.section = naturalSection(x); }))) : null,
     godPanel(c),
     c.fd ? el('p', { class: 'where' }, 'Face down: a 2/2 with no name, colour, types or abilities. Turn it face up when it is revealed.') : null,
+    isOut(c) ? el('p', { class: 'where' }, `${S.fields[isIn(c.field) ? c.owner : c.field].name} is ${S.out[isIn(c.field) ? c.owner : c.field] === 'dead' ? 'out of the game' : 'away'}: treated as if it is not there.`) : null,
+    canTakeBack(c) ? btn(`Take back to ${S.fields[c.owner].name}'s field`, () => { closeOverlay(); takeBack(id); }, { class: 'add takeback' }) : null,
+    byItselfRow(c),
     c.phased ? el('p', { class: 'where' }, 'Phased out: treated as if it is not there.') : null,
     fxPanel(c),
     loyBy,
@@ -3514,18 +3578,21 @@ function alertFor(event, subjects) {
   dropFx();
   const live = Object.values(S.cards).filter(p => p.field < S.players && inPlay(p) && !p.fd);
   for (const t of subjects) {
-    if (!t || isEmblem(t) || t.field >= S.players || t.phased) continue;
+    if (!t || isEmblem(t) || t.field >= S.players || t.phased || isOut(t)) continue;
     for (const p of live) {
       for (const r of rulesOf(p)) {
         if (r.k !== 'ev' || r.e !== event) continue;
         const own = !!r.self && p.id === t.id;
         const seen = own ? 'yes' : watches(r, p, t, event);
         if (!seen) continue;
+        const act = r.act && seen === 'yes' && !r.q && mayAct(r.act) ? r.act : null;
+        if (act && byItself.has(p.o) && ownBoard(sideOf(p))) { EV.acts.push({ id: p.id, o: p.o, n: face(p).n, side: sideOf(p), act }); continue; }
         const key = `${event}|${own ? 'own' : 'sees'}|${p.field}|${face(p).n}`;
         let a = EV.alerts.get(key);
         if (!a) EV.alerts.set(key, a = { event, own, field: p.field, name: face(p).n, from: new Set(), subjects: new Map(), check: false });
         a.from.add(p.id);
         a.subjects.set(t.id, face(t).n);
+        if (act) { a.act = act; a.o = p.o; a.times = (a.times || 0) + 1; a.by = sideOf(p); }
         if (r.q || seen === 'maybe') a.check = true;
       }
     }
@@ -3612,9 +3679,10 @@ function alertLines(map) {
   return [...map.values()].map(a => {
     const who = `${a.name}${a.from.size > 1 ? ` ×${a.from.size}` : ''} (${S.fields[a.field].name})`;
     const check = a.check ? ' Check its condition.' : '';
-    if (a.own) return `${who}: its ${a.event === 'd' ? '“dies”' : '“enters”'} ability.${check}`;
+    const line = text => ({ text, act: a.act && !a.check ? a : null });
+    if (a.own) return line(`${who}: its ${a.event === 'd' ? '“dies”' : '“enters”'} ability.${check}`);
     const names = tally([...a.subjects.values()]);
-    return `${who} saw ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3} more` : ''} ${a.event === 'd' ? 'die' : 'enter'}.${check}`;
+    return line(`${who} saw ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3} more` : ''} ${a.event === 'd' ? 'die' : 'enter'}.${check}`);
   });
 }
 /* The notice box: stays a while, longer than a toast, and can be closed. */
@@ -3631,11 +3699,13 @@ function noticeBox() {
 function addNotice(text, action) {
   // "Open" leaves the other notices: upkeep and draw step can come together (v43).
   const node = el('div', { class: 'notice' }, el('span', {}, text),
-    action ? btn(action.label, () => { node.remove(); if (action.label !== 'Open' || !document.querySelector('#alerts .notice')) clearNotices(); action.run(); },
+    action ? btn(action.label, () => { node.remove(); if (action.label !== 'Open' && !action.keep || !document.querySelector('#alerts .notice')) clearNotices(); action.run(); },
       { class: action.plain || action.label === 'Open' ? 'add' : 'danger' }) : null);
   noticeBox().append(node);
 }
-function showNotices(lines) { clearNotices(); lines.forEach(t => addNotice(t)); }
+function showNotices(lines) { clearNotices(); lines.forEach(addAlert); }
+/* An alert whose effect the app can carry out has a button for it (v45, extras.js). */
+function addAlert(x) { addNotice(x.text, x.act ? { label: 'Always do it', plain: true, keep: true, run: () => alwaysDo(x.act) } : undefined); }
 
 /* ---------- find on board ---------- */
 function findHit(c, q) {
