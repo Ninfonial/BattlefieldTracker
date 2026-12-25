@@ -483,11 +483,17 @@ details.more[open] > summary { margin-bottom:2px; }
 #findcount { color:var(--dim); white-space:nowrap; }
 .card.found .art { outline:3px solid #fff; outline-offset:-3px; box-shadow:0 0 10px 3px #fff; }
 .card.dim { opacity:.25; }
-#alerts { position:fixed; left:50%; transform:translateX(-50%); bottom:60px; z-index:35; width:min(520px, 94vw); max-height:34dvh; overflow:auto; display:flex; flex-direction:column; gap:4px; padding:8px; background:#10131af5; border:1px solid var(--accent); border-radius:10px; box-shadow:0 6px 24px #000c; }
-.noticeclose { align-self:flex-end; min-height:28px; padding:0 10px; }
-.notice { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:13px; }
+/* v46: a box for each player over the top of their field (app.js placeAlerts); the layer itself lets everything through. Above the lines, under the trays. */
+#alerts { position:fixed; inset:0; z-index:8; pointer-events:none; }
+.alertbox { position:fixed; pointer-events:auto; cursor:pointer; overflow:auto; overscroll-behavior:contain; display:grid; grid-template-columns:1fr auto; gap:2px 8px; align-items:start; padding:5px 6px 5px 10px; background:#10131af5; border:1px solid var(--accent); border-radius:10px; box-shadow:0 6px 20px #000a; }
+.alertbox[hidden] { display:none; }
+.alertbox .whose { display:none; grid-column:1 / -1; align-items:center; gap:6px; font-size:12px; } .alertbox.other .whose { display:flex; }
+.alertbox .rows { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.alertbox button { min-height:28px; padding:0 9px; font-size:12px; }
+.noticeclose { position:sticky; top:0; }
+.notice { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 8px; font-size:13px; min-height:28px; } .notice span { flex:1 1 130px; min-width:0; overflow-wrap:anywhere; }
 .notice button { flex:none; }
-body.hasbar #alerts { bottom:112px; }
+.alertlog h4 { margin:10px 0 2px; } .alertlog .log { max-height:none; overflow:visible; } .alertlog .logline { min-height:32px; align-items:center; }
 body.dragging #alerts { display:none; }
 .panel .actions.leave { grid-template-columns:1fr 1fr; }
 
@@ -600,11 +606,10 @@ textarea { font:inherit; color:var(--ink); background:#252a34; border:1px solid 
 .strip, .field .body { --sw:clamp(32px, 9.6cqw, 104px); --sh:calc(var(--sw) * 1.396); --cut:calc(var(--sh) * .45); }
 .strip { position:absolute; left:0; right:0; bottom:calc(var(--cut) * -1); z-index:3; display:flex; align-items:flex-end; gap:5px; padding:3px 5px 0; pointer-events:none; }
 .strip button, .strip .zpile, .strip .zcmd, .hcard, .fanempty { pointer-events:auto; }
-.field .body { padding-bottom:calc(var(--sh) - var(--cut) + 32px); }
+.field .body { padding-bottom:max(calc(var(--sh) - var(--cut) + 32px), 82px); }   /* 82: the three rows of buttons */
 .stripleft { flex:1 1 0; min-width:0; display:flex; align-items:flex-end; gap:4px; }
-.striptools { order:2; display:flex; flex-direction:column; align-items:stretch; gap:3px; flex:none; margin-bottom:calc(var(--cut) + 4px); }
+.striptools { order:2; position:relative; z-index:1; display:flex; flex-direction:column; align-items:stretch; gap:3px; flex:none; margin-bottom:calc(var(--cut) + 4px); }
 .striptools button { min-height:21px; padding:0 7px; font-size:12px; white-space:nowrap; border-radius:6px; }
-.untapbtn .long { display:none; }
 .handbtn.ask { background:var(--accent); color:#171204; font-weight:800; }
 .zpile { flex:none; width:var(--sw); display:flex; flex-direction:column; gap:2px; align-items:center; cursor:pointer; }
 .zlabel, .ztax { height:20px; display:flex; align-items:center; justify-content:center; gap:3px; font-size:11px; letter-spacing:-.02em; color:var(--dim); white-space:nowrap; } .zlabel b { color:var(--ink); } .zlabel .short { display:none; }
@@ -644,9 +649,9 @@ body.dragging .fan::before { content:""; position:absolute; left:50%; top:0; bot
 @keyframes shimmy { 0%, 100% { transform:none; } 12% { transform:translate(-4px, -1px) rotate(-5deg); } 28% { transform:translate(4px, -3px) rotate(5deg); } 44% { transform:translate(-4px, -2px) rotate(-4deg); } 60% { transform:translate(3px, -1px) rotate(4deg); } 78% { transform:translate(-2px, 0) rotate(-2deg); } }
 @media (prefers-reduced-motion:reduce) { .zslot.shimmy { animation:none; } }
 /* Narrow fields: the buttons go back above the fan */
-@container (max-width:440px) { .stripleft { flex-direction:column; align-items:stretch; } .striptools { order:0; flex-direction:row; margin-bottom:0; } .untapbtn .long { display:inline; } .fan { --pip:11px; flex:none; padding:0 8px 0 12px; } .zpile .long { display:none; } .zpile .short { display:inline; } .strip .zlabel, .strip .ztax output { padding:0 3px; } .field .body { padding-bottom:calc(var(--sh) - var(--cut) + 48px); } }
+@container (max-width:440px) { .stripleft { flex-direction:column; align-items:stretch; } .striptools { order:0; flex-direction:row; margin-bottom:10px; } .fan { --pip:11px; flex:none; padding:0 8px 0 12px; } .zpile .long { display:none; } .zpile .short { display:inline; } .strip .zlabel, .strip .ztax output { padding:0 3px; } .field .body { padding-bottom:calc(var(--sh) - var(--cut) + 58px); } }
 .fanempty { align-self:flex-start; margin-top:14px; padding:1px 6px; border-radius:8px; background:#0f1115d9; text-align:center; font-size:11px; color:var(--dim); }
-@container (max-width:360px) { .striptools button { padding:0 4px; font-size:11px; letter-spacing:-.02em; } .strip { gap:4px; padding:3px 4px 4px; } .untapbtn .long { display:none; } .field header .tools .morebtn { flex:0 0 18px; } }
+@container (max-width:360px) { .striptools button { padding:0 4px; font-size:11px; letter-spacing:-.02em; } .strip { gap:4px; padding:3px 4px 4px; } .field header .tools .morebtn { flex:0 0 18px; } }
 /* A thin yellow halo: this card has a reminder for the step that is going on */
 #board .card.due .art { box-shadow:0 0 0 2px #ffe14d, 0 0 9px 3px #ffe14dbb; }
 /* The stack */
@@ -846,6 +851,7 @@ body.onefield #board { padding-top:max(6px, env(safe-area-inset-top)); }
 .untaprow { display:flex; } .untaprow .untapbtn { flex:1 1 auto; } .untaprow .untapbtn:not(:last-child) { border-top-right-radius:0; border-bottom-right-radius:0; }
 .autobtn { flex:none; border-top-left-radius:0; border-bottom-left-radius:0; border-left:1px solid #0b1119; background:#26333f; color:#9fb0bf; } .autobtn.on { background:#2f7d5f; color:#fff; }
 .striptools .untaprow button { padding:0 6px; }
+.alertsbtn { background:#26333f; color:#9fb0bf; } .alertsbtn.new { background:#5b4a1c; color:#f3dfa6; } .alertsbtn b { color:#fff; }
 .chip.saga { background:#e7d3a1; color:#2b2004; } .chip.saga.last { background:#ffc83d; }
 /* v45: a player who is out of the game or away, dimmed like phased cards */
 .field.out .body, .field.out .strip, .field.out .pbar { opacity:.42; filter:grayscale(.85); }

@@ -83,7 +83,7 @@ Along the bottom of every field, from left to right: the hand, the library, the 
 - **Drop a card on a pile** to send it there. From the field, the graveyard means *destroy* (indestructible cards ask first). From the hand it is a *discard*. A card always goes to its owner's pile, and that pile lights up.
 - **Drag a card out** of the hand, off the top of a pile, or out of an open pile window. Drop an Aura from the hand on a permanent to attach it.
 - **Point at** a hand card to lift it and see it large. Its mana cost is shown above it.
-- **Hand** and **Untap** sit left of the library: the hand count opens the hand.
+- **Hand**, **Untap** and **Alerts** sit left of the library: the hand count opens the hand, Alerts the list of that player's *enters* and *dies* alerts.
 - **Click the library** to draw a card. **Hold** it for half a second to open it.
 - **Click** any other pile or a hand card to open it. **Right-click** a hand card, or the library, for a menu: draw X, look at or move the top X, random card, play with the top card revealed, and more.
 - In the **Top X** and **Bottom X** windows, **tick** several cards and move them together: to hand, to the field, graveyard, exile, library top or bottom (in their order, or random). **Right-click** a card there, or in the library window, for the same choices as its enlarged card.
@@ -223,6 +223,7 @@ Always there:
 | **Enters with counters** | Fixed numbers are put on by the app, Vanishing, Fading and Modular too. X, *for each* and *if* are yours to add. |
 | **Doublers** | Doubling Season, Parallel Lives, Hardened Scales, Chatterfang and others count for the counters a card enters with, a planeswalker's starting loyalty, and the tokens you add with a card's own **Makes** or **Copies** button. What you type under **+ Token** or tap on a counter stays as you entered it. |
 | **Sagas** | A chapter badge (*II / III*, gold on the last one). A lore counter comes as it enters and in each of your first main phases (without the phase tracker: as your turn starts). The **M1** chip shows the chapter's text. After the last chapter, sacrifice or flip it yourself. |
+| **Alerts** | When something enters or dies and a card cares, a box comes up at the top of the field of the player whose card it is (*Soul Warden saw Grizzly Bears enter*, or *Elvish Visionary: ETB* for its own ability). It closes after 12 seconds, or when you tap it anywhere beside its buttons. The **Alerts** button under Untap lists that player's last 50, newest first, with the number that is new; tap a line to open the card. Reminders for a step use the same box, on the active player's field, but are not in the list. |
 | **Always do it** | A button on an *enters* or *dies* alert whose effect is fixed: life for you, life from each opponent, or a +1/+1 counter on the card itself (Soul Warden, Zulaport Cutthroat, Champion of the Parish). It is done at once, and from then on without an alert, with a line in the log. Remembered on this device; the enlarged card has a tick to stop it. |
 | **Undying, persist** | The creature comes back by itself with its counter. Commanders go to the command zone as always. |
 | **Exalted** | When exactly one creature attacks, it gets its +1/+1 as you leave the Attack step (without the phase tracker: after Pick attackers). |

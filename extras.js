@@ -571,7 +571,7 @@ function loses(i) {
   const instead = liveRules('wl').find(([, p]) => sideOf(p) === i);
   if (!instead) return setOut(i, 'dead');
   S.fields[i].alive = lifeSign(i); persist();   // said once
-  addNotice(`${S.fields[i].name} would lose: ${face(instead[1]).n} does something else instead. Do that by hand.`, { label: 'Open', run: () => showCard(instead[1].id) });
+  addNotice(`${S.fields[i].name} would lose: ${face(instead[1]).n} does something else instead. Do that by hand.`, { label: 'Open', run: () => showCard(instead[1].id) }, i);
 }
 /* Life after n damage. before: the life total when the damage of this combat pass began. */
 function lifeAfter(i, now, n, before) {
@@ -801,7 +801,7 @@ function nextStep() {
    picking a step or ▴ closes it again. Open or closed is not saved: it starts closed. */
 let stepsOpen = false;
 const nextLabel = now => now === STEPS.length - 1 ? 'End turn' : now === DAMAGE_STEP && combatPending() ? 'Resolve damage' : 'Next';
-function openSteps(on) { stepsOpen = on; drawSteps(); fitHeaders(); fitChips(); drawArrows(); }
+function openSteps(on) { stepsOpen = on; drawSteps(); fitHeaders(); fitChips(); drawArrows(); placeAlerts(); }
 function drawSteps() {
   const bar = $('#steps'), pill = $('#steppill');
   const on = uses('phases');
@@ -1952,8 +1952,9 @@ function initExtras() {
   $('#features').addEventListener('click', featuresDialog);
   $('#cleararrows').addEventListener('click', clearArrows);
   document.addEventListener('scroll', moveArrows, true);
-  new ResizeObserver(() => fitManaTrays()).observe($('#board'));
-  window.addEventListener('resize', () => { fitHeaders(); fitChips(); fitManaTrays(); fitFull(); placeStack(); moveArrows(); drawTray(); });
+  document.addEventListener('scroll', e => { if (!e.target.closest?.('.field, #alerts, #overlay')) placeAlerts(); }, true);
+  new ResizeObserver(() => { fitManaTrays(); placeAlerts(); }).observe($('#board'));
+  window.addEventListener('resize', () => { fitHeaders(); fitChips(); fitManaTrays(); fitFull(); placeStack(); moveArrows(); drawTray(); placeAlerts(); });
   watchArrows();
   // A turn that changed during a drag: full screen follows once the card is let go.
   document.addEventListener('pointerup', () => setTimeout(() => { if (follow && focus !== null && followed !== S.active && !drag && !picking) render(); }, 0));

@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 45;
+const VERSION = 46;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -192,7 +192,7 @@ function change(fn, label, merge = null) {
 function restore(json) {
   clearNotices();
   const next = JSON.parse(json);
-  next.size = S.size; next.layout = S.layout; next.ack = S.ack; next.done = S.done; next.mute = S.mute; next.shown = S.shown;
+  next.size = S.size; next.layout = S.layout; next.ack = S.ack; next.done = S.done; next.mute = S.mute; next.shown = S.shown; next.heard = S.heard;
   keepExtras(next);
   // Undo of "is out": that player stays in until their numbers change, or they would be out again at once.
   for (const i of Object.keys(S.out || {})) if (S.out[i] === 'dead' && !next.out?.[i]) next.fields[i].alive = lifeSign(i, next);
@@ -889,7 +889,7 @@ function normalize() {
   if (S.active >= S.players) S.active = 0;
   if (S.first >= S.players) S.first = 0;
   S.log ??= []; S.recent ??= []; S.ack ??= {};
-  S.dir ??= 1; S.seq ??= 0; S.done ??= {}; S.mute ??= {}; S.shown ??= {}; S.out ??= {}; S.extra ??= [];
+  S.dir ??= 1; S.seq ??= 0; S.done ??= {}; S.mute ??= {}; S.shown ??= {}; S.heard ??= {}; S.out ??= {}; S.extra ??= [];
   normalizeExtras();
   normalizeCombat();
   // A game from before turn order could be reversed: the players from the first one up to now have had their turn.
@@ -1214,7 +1214,7 @@ function sendOff(ids, dest, force = false) {
   let n = 0;
   if (go.length) change(() => { n = removeCards(go, dest, sac ? 'Sacrificed' : null); });
   if (stay.length) addNotice(stay.length === 1 ? `${face(S.cards[stay[0]]).n} is indestructible.` : `${stay.length} cards are indestructible.`,
-    { label: stay.length === 1 ? 'Destroy it too' : 'Destroy them too', run: () => sendOff(stay, 'grave', true) });
+    { label: stay.length === 1 ? 'Destroy it too' : 'Destroy them too', run: () => sendOff(stay, 'grave', true) }, noticeAt(stay));
   const done = n ? `${n} card${n === 1 ? '' : 's'} ${sac ? 'sacrificed' : dest === 'grave' ? 'destroyed' : dest === 'exile' ? 'exiled' : HIDDEN_DEST[dest] ? `to ${HIDDEN_DEST[dest]}` : 'removed'}. Undo brings them back.` : '';
   if (done) toast(done);
 }
@@ -1686,7 +1686,7 @@ function offerBack(ids) {
   if (!list.length) return;
   clearNotices();
   addNotice(`${list.length === 1 ? face(list[0]).n : `${list.length} cards`} now on ${S.fields[list[0].field].name}'s field.`,
-    { label: 'Only until end of turn', plain: true, run: () => setBack(list.map(c => c.id), true) });
+    { label: 'Only until end of turn', plain: true, run: () => setBack(list.map(c => c.id), true) }, noticeAt(list.map(c => c.id)));
 }
 function setBack(ids, on) {
   change(() => ids.forEach(id => { const c = S.cards[id]; if (c && c.field !== c.owner) c.back = on; }));
@@ -2549,6 +2549,7 @@ function render() {
   if (exiling && !S.cards[exiling]) exiling = null;
   if (arrowing && !(arrowing = arrowing.filter(arrowName)).length) arrowing = null;
   document.body.classList.toggle('targeting', !!(attaching || exiling || arrowing));
+  placeAlerts();
   bar.hidden = !attaching && !exiling && !arrowing;
   if (arrowing) bar.replaceChildren(el('span', {}, `Tap what ${arrowing.length > 1 ? `the ${arrowing.length} cards point` : `${arrowName(arrowing[0])} points`} at: a card, or a player's field`),
     btn('Cancel', () => { arrowing = null; render(); }));
@@ -2991,7 +2992,7 @@ function resetDialog() {
       S.out = {}; S.extra = []; delete S.norm; delete S.xt; S.fields.forEach(f => { delete f.alive; });
       clearNotices(); closeFind();
       history_.length = 0; redo_.length = 0;
-      S.ack = {}; S.mute = {}; S.shown = {}; delete S.gate;
+      S.ack = {}; S.mute = {}; S.shown = {}; S.heard = {}; delete S.gate;
       extra.after();
       attaching = null; exiling = null; arrowing = null; focus = null; stopPicking();
       closeOverlay(); commit(); render();
@@ -3587,9 +3588,9 @@ function alertFor(event, subjects) {
         if (!seen) continue;
         const act = r.act && seen === 'yes' && !r.q && mayAct(r.act) ? r.act : null;
         if (act && byItself.has(p.o) && ownBoard(sideOf(p))) { EV.acts.push({ id: p.id, o: p.o, n: face(p).n, side: sideOf(p), act }); continue; }
-        const key = `${event}|${own ? 'own' : 'sees'}|${p.field}|${face(p).n}`;
+        const key = `${event}|${own ? 'own' : 'sees'}|${p.field}|${sideOf(p)}|${face(p).n}`;
         let a = EV.alerts.get(key);
-        if (!a) EV.alerts.set(key, a = { event, own, field: p.field, name: face(p).n, from: new Set(), subjects: new Map(), check: false });
+        if (!a) EV.alerts.set(key, a = { event, own, field: p.field, at: sideOf(p), name: face(p).n, from: new Set(), subjects: new Map(), check: false });
         a.from.add(p.id);
         a.subjects.set(t.id, face(t).n);
         if (act) { a.act = act; a.o = p.o; a.times = (a.times || 0) + 1; a.by = sideOf(p); }
@@ -3677,35 +3678,139 @@ function arrivals(prev) {
 }
 function alertLines(map) {
   return [...map.values()].map(a => {
-    const who = `${a.name}${a.from.size > 1 ? ` ×${a.from.size}` : ''} (${S.fields[a.field].name})`;
+    const who = `${a.name}${a.from.size > 1 ? ` ×${a.from.size}` : ''}`;   // whose it is, is where the box stands (v46)
     const check = a.check ? ' Check its condition.' : '';
-    const line = text => ({ text, act: a.act && !a.check ? a : null });
-    if (a.own) return line(`${who}: its ${a.event === 'd' ? '“dies”' : '“enters”'} ability.${check}`);
+    const line = text => ({ text, act: a.act && !a.check ? a : null, at: a.at ?? a.field, name: a.name, id: [...a.from][0] });
+    if (a.own) return line(`${who}: ${a.event === 'd' ? 'its “dies” ability' : 'ETB'}.${check}`);
     const names = tally([...a.subjects.values()]);
     return line(`${who} saw ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3} more` : ''} ${a.event === 'd' ? 'die' : 'enter'}.${check}`);
   });
 }
-/* The notice box: stays a while, longer than a toast, and can be closed. */
-let noticeTimer;
-function clearNotices() { clearTimeout(noticeTimer); const box = $('#alerts'); box.hidden = true; box.replaceChildren(); }
-function noticeBox() {
-  const box = $('#alerts');
-  if (box.hidden) box.replaceChildren(btn('✕', clearNotices, { class: 'noticeclose', 'aria-label': 'Close alerts' }));
-  box.hidden = false;
-  clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(clearNotices, 12000);
+/* The notice boxes: they stay a while, longer than a toast, and can be closed. v46: one for each player, over the top of that player's field
+   (never below three quarters of it). They live in #alerts, a layer above the board, so a redraw leaves them alone; placeAlerts puts them in place. */
+const ALERT_MS = 12000, ALERT_W = 460;
+const alertBoxes = new Map();   // player → { node, rows, timer }
+function closeAlerts(i) {
+  const box = alertBoxes.get(i);
+  if (!box) return;
+  clearTimeout(box.timer); box.node.remove(); alertBoxes.delete(i);
+  $('#alerts').hidden = !alertBoxes.size;
+  placeAlerts();
+}
+/* What a turn or step change leaves standing. PlayCommander: alerts that another device just sent. */
+function keepNotice(node) { return false; }
+function clearNotices() {
+  for (const [i, box] of [...alertBoxes]) {
+    const keep = [...box.rows.children].filter(n => keepNotice(n));
+    if (keep.length) box.rows.replaceChildren(...keep); else closeAlerts(i);
+  }
+}
+function alertBox(i) {
+  let box = alertBoxes.get(i);
+  if (!box) {
+    const rows = el('div', { class: 'rows' });
+    // A tap anywhere in it closes it, except on a button.
+    const node = el('div', { class: 'alertbox', data: { field: i }, onclick: e => { if (!e.target.closest('button')) closeAlerts(i); } },
+      el('b', { class: 'whose' }, dot(i), S.fields[i].name), rows, btn('✕', () => closeAlerts(i), { class: 'noticeclose', 'aria-label': `Close alerts of ${S.fields[i].name}` }));
+    alertBoxes.set(i, box = { node, rows });
+    $('#alerts').append(node);
+    $('#alerts').hidden = false;
+  }
+  clearTimeout(box.timer);
+  // Not while a window covers it.
+  const end = () => { if ($('#overlay').hidden) closeAlerts(i); else box.timer = setTimeout(end, 4000); };
+  box.timer = setTimeout(end, ALERT_MS);
   return box;
 }
-function addNotice(text, action) {
+function addNotice(text, action, i = S.active) {
+  if (!(i >= 0 && i < S.players)) i = S.active;
+  const box = alertBox(i);
   // "Open" leaves the other notices: upkeep and draw step can come together (v43).
   const node = el('div', { class: 'notice' }, el('span', {}, text),
-    action ? btn(action.label, () => { node.remove(); if (action.label !== 'Open' && !action.keep || !document.querySelector('#alerts .notice')) clearNotices(); action.run(); },
+    action ? btn(action.label, () => { node.remove(); if (action.label !== 'Open' && !action.keep || !box.rows.children.length) closeAlerts(i); else placeAlerts(); action.run(); },
       { class: action.plain || action.label === 'Open' ? 'add' : 'danger' }) : null);
-  noticeBox().append(node);
+  box.rows.append(node);
+  placeAlerts();
+  return node;
 }
-function showNotices(lines) { clearNotices(); lines.forEach(addAlert); }
+/* The field for a notice about these cards: theirs, or the active player's when they are on several fields (one button does them all at once). */
+function noticeAt(ids) { const l = new Set(ids.map(id => S.cards[id]?.field)); return l.size === 1 ? [...l][0] : S.active; }
+/* New alerts take the place of that player's old ones. The others keep theirs. */
+function showNotices(lines) {
+  for (const i of new Set(lines.map(x => x.at))) closeAlerts(i);
+  lines.forEach(addAlert);
+  if (lines.length) persist();   // the Alerts log
+}
 /* An alert whose effect the app can carry out has a button for it (v45, extras.js). */
-function addAlert(x) { addNotice(x.text, x.act ? { label: 'Always do it', plain: true, keep: true, run: () => alwaysDo(x.act) } : undefined); }
+function addAlert(x) {
+  logAlert(x);
+  return addNotice(x.text, x.act ? { label: 'Always do it', plain: true, keep: true, run: () => alwaysDo(x.act) } : undefined, x.at);
+}
+function placeAlerts() {
+  if (!alertBoxes.size) return;
+  const board = $('#board').getBoundingClientRect();
+  for (const { node } of alertBoxes.values()) node.hidden = true;
+  for (const f of document.querySelectorAll('#board > .field')) {
+    const i = Number(f.dataset.field);
+    // With one field full screen the other players' boxes are there too, with their names.
+    const list = [...alertBoxes].filter(([j]) => j === i || focus !== null).sort(([a], [b]) => (b === i) - (a === i));
+    if (!list.length) continue;
+    const r = f.getBoundingClientRect(), under = [f.querySelector('header'), f.querySelector(':scope > .pbar')].map(n => n ? n.getBoundingClientRect().bottom : 0);
+    const mana = Math.min(r.right, ...[...f.querySelectorAll('.manatray:not(.shut) .mrow')].map(n => n.getBoundingClientRect().left));
+    const low = r.top + r.height * .75, width = Math.min(ALERT_W, Math.max(170, mana - r.left - 15));
+    let y = Math.max(board.top, ...under) + 5;
+    for (const [j, { node }] of list) {
+      if (low - y < 40) break;   // no room left, or scrolled out of sight
+      node.hidden = false;
+      node.classList.toggle('other', j !== i);
+      Object.assign(node.style, { left: `${r.left + 8}px`, top: `${y}px`, width: `${width}px`, maxHeight: `${low - y}px` });
+      y += node.offsetHeight + 5;
+    }
+  }
+}
+/* The Alerts log (v46): only "enters" and "dies" alerts, for each player their own, the last ALERTS_KEPT. S.heard[player] = { l: [newest last], n: new
+   since it was opened }. Like S.mute: kept after a reload, not in Undo, emptied by Reset, never sent. */
+const ALERTS_KEPT = 50;
+function logAlert(x) {
+  if (!ownBoard(x.at)) return;
+  const h = S.heard[x.at] ||= { l: [], n: 0 };
+  h.l.push({ q: S.seq, t: S.turn, a: S.active, m: x.text, c: x.id, o: x.name });
+  h.l = h.l.slice(-ALERTS_KEPT);
+  h.n = Math.min(h.n + 1, ALERTS_KEPT);
+  paintAlertsButton(x.at);
+}
+function alertsButton(i) {
+  if (!ownBoard(i)) return null;
+  const n = S.heard[i]?.n || 0;
+  return btn(el('span', {}, 'Alerts', n ? el('b', {}, ` ${n}`) : null), () => alertsDialog(i), { class: 'alertsbtn' + (n ? ' new' : ''), title: 'Its “enters” and “dies” alerts', 'aria-label': `Alerts of ${S.fields[i].name}${n ? `: ${n} new` : ''}` });
+}
+function paintAlertsButton(i) {
+  const old = document.querySelector(`#board .field[data-field="${i}"] .alertsbtn`), now = alertsButton(i);
+  if (old && now) old.replaceWith(now);
+}
+/* The card of a line: on the battlefield, or else in a graveyard or exile. */
+function alertCard(x) {
+  if (S.cards[x.c]) return () => showCard(x.c);
+  for (const zone of ['grave', 'exile']) for (let i = 0; i < S.players; i++) {
+    const rec = S.piles[zone][i].find(r => r.faces?.some(f => f.n === x.o));
+    if (rec) return () => pileCard(zone, i, recKey(rec));
+  }
+  return null;
+}
+function alertsDialog(i) {
+  const h = S.heard[i] || { l: [], n: 0 }, news = h.l.length - h.n, turns = [];
+  h.l.forEach((x, k) => {
+    if (turns.at(-1)?.q !== x.q) turns.push({ q: x.q, name: `Turn ${x.t} · ${S.fields[x.a].name}`, rows: [] });
+    const open = alertCard(x), body = [el('span', {}, x.m, k >= news ? el('span', { class: 'newtag' }, 'New') : null)];
+    turns.at(-1).rows.push(el('li', {}, open ? el('button', { type: 'button', class: 'logline', onclick: open }, ...body) : el('div', { class: 'logline' }, ...body)));
+  });
+  if (h.n) { h.n = 0; persist(); paintAlertsButton(i); }
+  closeAlerts(i);
+  dialog(`${S.fields[i].name} · Alerts`, h.l.length
+    ? el('div', { class: 'log alertlog' }, ...turns.reverse().flatMap(t => [el('h4', {}, t.name), el('ol', { class: 'log' }, ...t.rows.reverse())]))
+    : el('p', { class: 'where' }, 'Nothing yet. “Enters” and “dies” alerts are listed here.'),
+    h.l.length ? el('small', { class: 'hint' }, `Newest first, the last ${ALERTS_KEPT}. Tap a line to open the card.`) : null);
+}
 
 /* ---------- find on board ---------- */
 function findHit(c, q) {

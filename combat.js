@@ -376,7 +376,7 @@ function resolveCombat(then = null) {
   then?.();   // e.g. on to Main 2, before the notice below (a new step clears notices)
   // Lethal damage: listed to destroy, not moved by itself. Indestructible ones stay.
   const dying = [...plan.dead].filter(id => S.cards[id] && !indestructible(S.cards[id]));
-  if (dying.length) addNotice(`Lethal damage: ${dying.map(id => face(S.cards[id]).n).join(', ')}`, { label: 'Destroy', run: () => sendOff(dying.filter(id => S.cards[id]), 'grave') });
+  if (dying.length) addNotice(`Lethal damage: ${dying.map(id => face(S.cards[id]).n).join(', ')}`, { label: 'Destroy', run: () => sendOff(dying.filter(id => S.cards[id]), 'grave') }, noticeAt(dying));
   return true;
 }
 
