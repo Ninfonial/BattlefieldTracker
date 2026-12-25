@@ -18,6 +18,7 @@ Out of the box it tracks the **battlefield only**. Life, commander damage, playe
 - **A card strip on every field**: graveyard, exile and command zone as piles you drag cards to and from, plus a hand fan and a library when you switch them on.
 - **Large card preview** while you point at a card with a mouse or a stylus.
 - **Commander zone** for up to two commanders, with commander tax.
+- **Cards enter as they say**: tapped, with their counters, doubled when something doubles them.
 - **Rules helpers**: zero-toughness deaths, the legend rule (LEG badge), planeswalker loyalty, devotion gods, phasing, monarch.
 - **Face-down cards** for morphs and manifests you can't see yet.
 - **Select, box-select and right-click** for acting on many cards at once.
@@ -64,7 +65,7 @@ Every field's header is one row: the player's dot and name (♛ on the monarch),
 | **+ Card** | Search any card. **Face down** (next to Filters) adds a face-down 2/2. |
 | **+ Token** | Search tokens, with a quantity box. |
 | **⋯** | **Counters…** (on every creature on that field), **Boost all creatures…**, **Become the monarch**, **+ Emblem**, **Phase all out / in**, **Rename…**, and under a line **Destroy…** / **Exile…** (the whole field to graveyards or exile). |
-| **Untap** | In the strip at the bottom. Untaps all of that player's cards. |
+| **Untap** | In the strip at the bottom. Untaps all of that player's cards. **Auto** beside it (green when on, one per player) does it by itself as that player's turn starts, as part of End turn. With a card out that limits untapping (Winter Orb, Stasis, Meekstone) nothing untaps by itself and the message names that card; cards you *may choose not to untap* stay tapped. |
 
 ### Work with a card
 - **Point at a card** with a mouse, or hold a stylus just above it, to see it large on the other side of the screen. Works in windows too. Card backs and face-down cards stay hidden.
@@ -188,6 +189,8 @@ Always there:
   - **Block:** draw a line from a defending creature to an attacker. The attacker's line now ends at its blocker(s); flying and menace give a warning.
   - **Damage:** each line shows how much damage it will deal (first strike / double strike, trample, deathtouch count). With several blockers or trample, tap the dashed number to assign the damage by hand; when an attacker without trample has two or more blockers, an **Assign damage** button shows beside Next as well.
   - **Resolve damage** (Next in the Damage step): when a blocked creature with trample has a choice, the **Assign damage** window comes first, already filled in: lethal damage to each blocker, the rest to the player. Change it with − / +, **All here** (everything on one blocker) or **Extra to …** (the filled-in split again), or just accept it. It warns when a blocker gets less than lethal while damage tramples over. Then: life (with Life totals on), commander damage (with Commander damage on), loyalty, damage marked on creatures (💥), lifelink. One Undo step. Creatures and planeswalkers with lethal damage are listed with **Destroy**; nothing is moved by itself. **Damage doublers** count: Mjölnir, Hammer of Thor, Furnace of Rath, Gratuitous Violence, Fiery Emancipation (×3) and others multiply combat damage, two of them together ×4. Damage is assigned first and multiplied after, so the Assign damage window shows “deals ×2”. Creatures stop counting as attacking or blocking then, so a bonus like The Muckslinger Gang's is back in Main 2.
+  - **Infect, wither and toxic**: infect gives players poison instead of taking life, infect and wither put -1/-1 counters on creatures, toxic adds its poison to the damage. The line then reads *☠ 3* or *3 ☠1*. Poison is not life lost. If Player counters is off, the first poison switches it on.
+  - A creature that deals combat damage to the **monarch** makes its controller the monarch.
   - Click a combat line to take that attack or block back. Marked damage clears when the turn ends, and so does **💥 damage this turn**: a number beside each player's life total for what that player lost this turn. Tap it for the creatures that did it (life and commander damage taken off by hand count too). Mark damage by hand in the enlarged card.
 - **Wound Reflection, Archfiend of Despair** and cards like them have **Apply** in the End step window, with what each opponent loses. Apply them one after the other: 10 life lost becomes 20, then 40.
 - **COM** lists start of combat, attack and combat damage abilities. **Apply** gives simple "until end of turn" boosts to the right creatures. **Pick attackers** appears when a card cares who attacks.
@@ -202,12 +205,17 @@ Always there:
 | Feature | What you see |
 |---|---|
 | **Effect badge** (bottom left of a card) | Effects from other cards. Tap the card to see each effect, its color and its source. |
+| **Enters tapped** | Cards that say so come in tapped, also because of another card (Authority of the Consuls, Kismet). *"Unless you control …"* is checked on the field. A land that asks you to pay life or reveal a card comes in untapped: tap it yourself if you don't pay. |
+| **Enters with counters** | Fixed numbers are put on by the app, Vanishing, Fading and Modular too. X, *for each* and *if* are yours to add. |
+| **Doublers** | Doubling Season, Parallel Lives, Hardened Scales, Chatterfang and others count for the counters a card enters with, a planeswalker's starting loyalty, and the tokens you add with a card's own **Makes** or **Copies** button. What you type under **+ Token** or tap on a counter stays as you entered it. |
+| **Sagas** | A chapter badge (*II / III*, gold on the last one). A lore counter comes as it enters and in each of your first main phases (without the phase tracker: as your turn starts). The **M1** chip shows the chapter's text. After the last chapter, sacrifice or flip it yourself. |
+| **Exile it instead** | With Rest in Peace, Leyline of the Void, Dauthi Voidwalker and others, cards go to exile instead of the graveyard: destroyed, discarded, milled or from the stack. A creature exiled this way did not die, so it gives no "dies" alerts. |
 | **Zero toughness** | A creature that reaches 0 toughness goes to the graveyard, with a message and Undo. Cards with printed 0 toughness (they enter with counters) are left for you to handle. |
 | **Legend rule** | A red **LEG** badge appears on duplicate legendary permanents. Tick **Not a legendary** for copies that aren't legendary, or tap **Keep this one**. Cards like Mirror Gallery switch it off. |
 | **Loyalty and defense** | Planeswalkers and battles start at their printed number, with a +/- stepper. Red at 0. |
 | **Devotion gods** | Thassa, Purphoros and friends switch between creature and enchantment on their own. |
 | **Phasing** | Phased cards are dimmed, give no effects, and are skipped by mass destroy and exile. Attachments phase with their host. |
-| **Monarch** | Set it in a field's **⋯** menu; a ♛ shows beside the name. Only one at a time. |
+| **Monarch** | Set it in a field's **⋯** menu; a ♛ shows beside the name. Only one at a time. It moves by itself when a creature deals combat damage to the monarch and when a card that makes you the monarch enters. |
 | **Face-down cards** | A 2/2 with no name. **Turn face up** when revealed; if it dies unseen, you are asked what it was (or Skip). |
 | **Token copies** | Helm of the Host and Splinter Twin copy the creature they are attached to; Kiki-Jiki style cards let you pick which creature to copy. |
 

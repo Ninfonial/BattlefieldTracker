@@ -842,3 +842,8 @@ body.onefield #board { padding-top:max(6px, env(safe-area-inset-top)); }
 #tray .lifeform + * { margin-top:10px; } #tray .lifeform + h5 { border-top:1px solid var(--line); padding-top:8px; }
 .lossrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:6px; font-size:14px; } .lossrow span { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; } .lossrow .done { color:var(--dim); }
 .splitrow .times2 { color:#ffb38a; }
+/* v44: Auto beside Untap (one button in two parts), a Saga's chapter */
+.untaprow { display:flex; } .untaprow .untapbtn { flex:1 1 auto; } .untaprow .untapbtn:not(:last-child) { border-top-right-radius:0; border-bottom-right-radius:0; }
+.autobtn { flex:none; border-top-left-radius:0; border-bottom-left-radius:0; border-left:1px solid #0b1119; background:#26333f; color:#9fb0bf; } .autobtn.on { background:#2f7d5f; color:#fff; }
+.striptools .untaprow button { padding:0 6px; }
+.chip.saga { background:#e7d3a1; color:#2b2004; } .chip.saga.last { background:#ffc83d; }

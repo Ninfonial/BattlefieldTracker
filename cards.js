@@ -20,7 +20,8 @@ const CardDB = (() => {
   // (The Muckslinger Gang, Tahngarth's Rage, Spectral Cloak).
   // 18 reads damage doublers and "loses life equal to the life they lost this turn" (Wound Reflection).
   // 19 reads the "if …" of reminders (`needOf`), draw step and main phase triggers, and whose turn a step is more exactly (`turnOf`, `quotedTurn`).
-  const SCHEMA = 19;
+  // 20 reads what changes how a card enters (tapped, with counters), becoming the monarch, "exile it instead", and token and counter doublers (`arrivalOf`).
+  const SCHEMA = 20;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -140,7 +141,7 @@ const CardDB = (() => {
     return t.replace(m[0], '');
   }
   const ADJECTIVES = { tapped: ['p', 'tapped'], untapped: ['p', 'untapped'], legendary: ['l', 1], attacking: ['atk', 1], blocking: ['blk', 1], equipped: ['eq', 1], enchanted: ['en', 1],
-    modified: ['mod', 1], multicolored: ['mc', 2], monocolored: ['mc', 1], historic: ['hi', 1], snow: ['sn', 1], commander: ['cmd', 1], 'face-down': ['fd', 1] };
+    modified: ['mod', 1], multicolored: ['mc', 2], monocolored: ['mc', 1], historic: ['hi', 1], snow: ['sn', 1], commander: ['cmd', 1], 'face-down': ['fd', 1], basic: ['bs', 1], nonbasic: ['bs', 0] };
   /* "other white Elf creatures you control" → who it reaches. Null when any word is not understood. */
   function subjectOf(text) {
     let t = text.trim();
@@ -400,6 +401,7 @@ const CardDB = (() => {
       return n && c && { k: 'num', c, ...n };
     }
     // ----- the battlefield
+    if ((m = t.match(/^you have (\w+) or more opponents$/i))) return countWord(m[1]) && { k: 'foes', n: countWord(m[1]) };
     if ((m = t.match(/^creatures you control have total (power|toughness) (\w+) or greater$/i))) return countWord(m[2]) && { k: 'sum', v: m[1].toLowerCase() === 'power' ? 'p' : 'h', n: countWord(m[2]) };
     if ((m = t.match(/^you control (\w+) or more creatures with different powers$/i))) return countWord(m[1]) && { k: 'pows', n: countWord(m[1]) };
     if (/^you have a full party$/i.test(t)) return { k: 'party' };
@@ -708,6 +710,109 @@ const CardDB = (() => {
     const m = unword(line).match(/^At the beginning of (?:each|your) end step, (each|target) opponent loses life equal to the (?:amount of )?life (?:that player|they) lost this turn(?:\.|$)(.*)$/i);
     return m && { k: 'll', ...(/^target$/i.test(m[1]) ? { t: 1 } : {}), ...(/you gain life equal to the life lost this way/i.test(m[2]) ? { g: 1 } : {}) };
   }
+  /* ---------- v44: how a card enters, and what happens instead ----------
+     Carried out by app.js, not only reminded of:
+       et   this card enters tapped. nd: requirement parts (needOf); un: "unless", so it is tapped only when the parts surely do not hold
+       ea   other cards (ws) enter tapped; un: untapped
+       ew   this card enters with n counters named c
+       em   you become the monarch when it enters
+       xi   exile it instead of the graveyard. own: this card itself; on 'die' (a creature w that dies), 'perm' (any permanent), 'gy' (a card put into the
+            graveyard of p: 'a' anybody, 'y' its controller, 'o' an opponent). tk: tokens too; ty: card types; col: colors; ow: w is about the owner; nb: not from
+            the battlefield; nc: not controlled by you; ct: exiled with cn counters of that name
+       tt   tokens. x: times that many; nm: plus one token of that name (many: as many as the others; as: those instead). w: only for creature, artifact or named tokens; s: 'y' yours, 'a' everybody's
+       cx   counters. x times, then a more, or half; c: only that kind; w: on what; by: 'y' you put them, 'o' an opponent does; ef: only counters an effect puts
+       ai   all damage to its controller at 0 or less life is dealt as though its source had infect (Phyrexian Unlife) */
+  const COUNT = '(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\\d+)';
+  const KIND = '(?:[+-]\\d\\/[+-]\\d|[a-z]+(?: [a-z]+)?)';
+  const howFew = x => /^an?$/i.test(x) ? 1 : numberOf(x);
+  const TIMES = { twice: 2, 'three times': 3 };
+  const noArticle = t => t.trim().replace(/^(?:an?|any) /i, '');
+  const tokenName = t => t.match(/((?:[A-Z][\w'-]*)(?: [A-Z][\w'-]*)*) (?:(?:artifact|enchantment|legendary) )*(?:creature )?tokens?\b/)?.[1] || null;
+  function entersWith(text) {
+    const out = [];
+    for (const part of text.split(new RegExp(`(?:,\\s*(?:and\\s+)?|\\s+and\\s+)(?=${COUNT}\\s)`, 'i'))) {
+      const m = part.trim().match(new RegExp(`^(${COUNT}) (?:additional )?(${KIND}) counters?$`, 'i')), n = m && howFew(m[1]);
+      if (!n || /^loyalty$/i.test(m[2])) return null;
+      out.push({ k: 'ew', c: m[2].toLowerCase(), n });
+    }
+    return out;
+  }
+  function arrivalOf(line) {
+    const s = unword(line);
+    let m;
+    if ((m = s.match(/^(vanishing|fading|modular) (\d+)$/i))) return [{ k: 'ew', c: { v: 'time', f: 'fade', m: '+1/+1' }[m[1][0].toLowerCase()], n: Number(m[2]) }];
+    if (/^As long as you have 0 or less life, all damage is dealt to you as though its source had infect\.$/i.test(s)) return [{ k: 'ai' }];
+    if (/^When ~ enters(?: the battlefield)?, you become the monarch\.$/i.test(s)) return [{ k: 'em' }];
+    // ----- this card
+    if ((m = s.match(/^If (.+), ~ enters(?: the battlefield)? tapped\.$/i))) { const nd = needOf(m[1], { it: 's' }); return nd ? [{ k: 'et', nd }] : []; }
+    if (/^~ enters\b/i.test(s)) {
+      const out = [];
+      if ((m = s.match(/^~ enters(?: the battlefield)? tapped unless ([^.]+)\./i))) { const nd = needOf(m[1], { it: 's' }); if (nd) out.push({ k: 'et', un: 1, nd }); }
+      else if (/^~ enters(?: the battlefield)? tapped(?:\.| with\b| and\b)/i.test(s)) out.push({ k: 'et' });
+      if ((m = s.match(/^~ enters(?: the battlefield)?(?: tapped)? with ([^.]+?) on (?:it|him|her|them)\./i))) out.push(...(entersWith(m[1]) || []));
+      return out;
+    }
+    // ----- other cards: "Artifacts and creatures your opponents control enter tapped."
+    if ((m = s.match(/^(?:As long as ([^,]+), )?([^.]+?) enter(?: the battlefield)? (tapped|untapped)\.$/i)) && !/^(?:When|Whenever|If|At|Until)\b/i.test(s)) {
+      const cond = m[1] ? condsOf(m[1]) : [], who = m[2].replace(/ played by your opponents$/i, ' your opponents control');
+      const side = who.match(new RegExp(`\\s+(?:${SIDE})$`, 'i'))?.[0] || '';
+      const ws = who.slice(0, who.length - side.length).split(/\s*,\s*(?:and\s+)?|\s+and\s+/i).map(x => subjectOf(x + side));
+      return cond && ws.every(Boolean) ? [{ k: 'ea', ws, ...(cond.length ? { if: cond } : {}), ...(/^un/i.test(m[3]) ? { un: 1 } : {}) }] : [];
+    }
+    // ----- "exile it instead"
+    const first = s.split(/\.(?:\s|$)/)[0];
+    if (/^If .+ would (?:die|be put into)\b.*\bexile\b/i.test(first) && /\binstead\b/i.test(first) && !/\b(?:this turn|this way|cycl\w+|cast)\b/i.test(first)) {
+      const with_ = first.match(new RegExp(`(?:with|put) (${COUNT}) (${KIND}) counters? on it`, 'i')), more = with_ ? { ct: with_[2].toLowerCase(), cn: howFew(with_[1]) } : {};
+      const whose = x => /^your/i.test(x) ? 'y' : /opponent/i.test(x) ? 'o' : 'a';
+      const dies = who => {
+        if (who === '~') return { k: 'xi', own: 1, on: 'die', ...more };
+        const x = noArticle(who), ow = / an opponent owns$/i.test(x), w = subjectOf(ow ? x.replace(/ owns$/i, ' controls') : x);
+        return w && { k: 'xi', on: 'die', w, ...(ow ? { ow: 1 } : {}), ...more };
+      };
+      if ((m = first.match(/^If (.+?) would die or an? (.+?) card not on the battlefield would be put into (a|your|an opponent's) graveyard,/i))) {
+        const a = dies(m[1]), ty = CARD_NOUNS[m[2].toLowerCase()];
+        return a && ty ? [a, { k: 'xi', on: 'gy', p: whose(m[3]), ty: [ty], nb: 1, ...more }] : [];
+      }
+      if ((m = first.match(/^If (.+?) would die,/i))) return [dies(m[1])].filter(Boolean);
+      if ((m = first.match(/^If (.+?) would be put into (a|your|an opponent's|its owner's) graveyard(?: from (?:anywhere|the battlefield))?,/i))) {
+        const p = whose(m[2]), what = m[1];
+        if (what === '~') return [{ k: 'xi', own: 1, on: 'gy', ...more }];
+        if (/^a permanent$/i.test(what)) return [{ k: 'xi', on: 'perm', ...more }];
+        let x;
+        if (/^a card(?: or token)?$/i.test(what)) return [{ k: 'xi', on: 'gy', p, ...(/token/i.test(what) ? { tk: 1 } : {}), ...more }];
+        if (/^a card you didn't control$/i.test(what)) return [{ k: 'xi', on: 'gy', p, nc: 1, ...more }];
+        if ((x = what.match(/^an? (\w+) or (\w+) permanent, spell, or card not on the battlefield$/i)) && COLOR_WORDS[x[1].toLowerCase()] && COLOR_WORDS[x[2].toLowerCase()])
+          return [{ k: 'xi', on: 'gy', p, tk: 1, col: COLOR_WORDS[x[1].toLowerCase()] + COLOR_WORDS[x[2].toLowerCase()], ...more }];
+        const ty = what.match(/^an? (.+) card$/i)?.[1].split(/\s+or\s+/i).map(y => CARD_NOUNS[y.toLowerCase()]);
+        if (ty?.every(Boolean)) return [{ k: 'xi', on: 'gy', p, ty, ...more }];
+      }
+      return [];
+    }
+    // ----- tokens
+    if (/^If\b.*\btokens?\b.*\binstead\b/i.test(first) && !/\bmay\b|this turn/i.test(first)) {
+      if (/^If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead$/i.test(first)) return [{ k: 'tt', s: 'y', x: 2 }];
+      m = first.match(/^If (?:one or more (?:([A-Za-z]+) )?tokens would be created( under your control)?|you would create one or more (?:([A-Za-z]+) )?tokens), (.+)$/i);
+      if (!m) return [];
+      const kind = m[1] || m[3], base = { k: 'tt', s: m[2] || /^If you/i.test(first) ? 'y' : 'a', ...(kind ? { w: kind } : {}) }, then = m[4];
+      let x;
+      if ((x = then.match(/^(twice|three times) that many of those tokens are created instead$/i))) return [{ ...base, x: TIMES[x[1].toLowerCase()] }];
+      if ((x = then.match(/^(?:instead create )?those tokens plus (an additional|an?|that many) (.+?)(?: are created instead)?$/i))) { const nm = tokenName(x[2]); return nm ? [{ ...base, nm, ...(/^that/i.test(x[1]) ? { many: 1 } : {}) }] : []; }
+      if ((x = then.match(/^that many (.+) are created instead$/i))) { const nm = tokenName(x[1]); return nm ? [{ ...base, nm, as: 1 }] : []; }
+      return [];
+    }
+    // ----- counters
+    if (/^If\b.*\bcounters?\b.*\binstead\b/i.test(first)) {
+      m = first.match(new RegExp(`^If (an effect|you|an opponent) would put one or more (?:(${KIND}) )?counters on (.+?), (?:it puts|they put|put) (.+)$`, 'i'));
+      const p = !m && first.match(new RegExp(`^If one or more (?:(${KIND}) )?counters would be put on (.+?), (.+) (?:are|is) put on (?:it|that .+) instead$`, 'i'));
+      if (!m && !p) return [];
+      const [by, kind, on, then] = m ? [m[1].toLowerCase(), m[2], m[3], m[4]] : [null, p[1], p[2], p[3]];
+      const how = /^twice that many/i.test(then) ? { x: 2 } : /^three times that many/i.test(then) ? { x: 3 } : /^that many\b.*?\bplus one\b/i.test(then) ? { a: 1 } : /^half that many/i.test(then) ? { half: 1 } : null;
+      const what = noArticle(on.replace(/ or (?:on yourself|player)$/i, '').replace(/\byour team controls\b/i, 'you control')), w = what === '~' ? { s: 's' } : subjectOf(what);
+      if (!how || !w) return [];
+      return [{ k: 'cx', ...how, w, ...(kind ? { c: kind.toLowerCase() } : {}), ...(by === 'an effect' ? { ef: 1 } : by ? { by: by === 'you' ? 'y' : 'o' } : {}) }];
+    }
+    return [];
+  }
   /* One sentence of an ongoing ability. True when all of it was understood. */
   function readSentence(sentence, quotes, add) {
     let s = sentence, conds = null, ift = null, it = null;
@@ -777,11 +882,11 @@ const CardDB = (() => {
     for (let n = words.length - 1; n > 0; n--) {
       const first = words.slice(0, n).join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (/^(The|A|An|Of)$/.test(first) || first.length < 3) continue;
-      text = text.replace(new RegExp(`(^|\\n|— |\\. |, |\\b(?:When|Whenever|[Aa]s long as|and|or|if) )${first}(?='s power|'s toughness| (?:enters?|entered|attacks?|dies|deals|gets|has|is|and|or|becomes|leaves|blocks)\\b)`, 'g'), '$1~');
+      text = text.replace(new RegExp(`(^|\\n|— |\\. |, |\\b(?:When|Whenever|[Aa]s long as|and|or|[Ii]f) )${first}(?='s power|'s toughness| (?:enters?|entered|attacks?|dies|deals|gets|has|is|and|or|becomes|leaves|blocks|would)\\b)`, 'g'), '$1~');
     }
     const st = stationOf(text);
     if (st !== null) rules.push({ fi, k: 'st', n: st });
-    let pickedType = false, level = 0;
+    let pickedType = false, level = 0, later = false;   // later: under "Level 2" of a Class; the app does not know which level it has
     const add = r => rules.push(level ? { ...r, th: level } : r);
     let open = null;   // the line being read, until we know whether it was understood
     const settle = () => {
@@ -802,9 +907,13 @@ const CardDB = (() => {
         else if (/^\d+\/\d+$/.test(line)) continue;
       }
       open = { line, had: rules.length, missed: false, covered: false };
+      if (/^\{.*: Level \d+$/.test(line)) later = true;
+      const entry = later || /^Solved — /.test(line) ? [] : arrivalOf(line);
+      entry.forEach(r => add({ fi, ...r }));
       const ev = eventsOf(line);
       if (ev) {
-        ev.rules.forEach(r => add({ fi, ...r }));
+        // Becoming the monarch is carried out (v44): no "enters" alert for it.
+        if (!entry.some(r => r.k === 'em')) ev.rules.forEach(r => add({ fi, ...r }));
         open.covered = ev.full; open.missed = !ev.full;
       }
       const said = line.split('~').join(name), apply = applyOf(line);
@@ -813,8 +922,8 @@ const CardDB = (() => {
         combat.forEach(r => add({ fi, ...r, t: said, ...(apply ? { ap: apply } : {}) }));
         open.covered = true;
       }
-      // Counters it enters with are added by hand afterwards, so its power is not known when it enters.
-      if (/^~ enters (?:the battlefield )?(?:tapped )?with .*\bcounters?\b/i.test(line)) add({ fi, k: 'ec' });
+      // Counters it enters with that could not be read are added by hand afterwards, so its power is not known when it enters.
+      if (!entry.some(r => r.k === 'ew') && /^~ enters (?:the battlefield )?(?:tapped )?with .*\bcounters?\b/i.test(line)) add({ fi, k: 'ec' });
       if (/^([^."]*,\s*)?indestructible(\s*,[^."]*)?$/i.test(line) || /^~ (has|is) indestructible\.$/i.test(line)) {
         add({ fi, k: 'ind' });
         continue;
@@ -826,6 +935,8 @@ const CardDB = (() => {
       const back = reflectOf(line), dd = damageOf(line);
       if (back) add({ fi, ...back, tx: said });
       if (dd) { add({ fi, ...dd }); continue; }
+      if (entry.length) open.covered = true;
+      if (entry.some(r => ['ea', 'xi', 'tt', 'cx', 'ai'].includes(r.k))) continue;
       // "Create a token that's a copy of equipped creature" (Helm of the Host), of "this creature" granted by an Aura (Splinter Twin),
       // or of a chosen creature (Kiki-Jiki). t: 'host' copies the attached creature; 'pick' lets the player choose.
       const cp = line.match(/\bcreate (?:a|one) (?:\w+ )?token that's a copy of ([^,.;"]+)/i);

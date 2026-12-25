@@ -8,7 +8,7 @@
      c.as   an attacker's damage split by hand: { recipient id: amount }
      c.dmg  damage marked this turn; c.dtd some of it came from deathtouch
    S.fields[i].lost (v42, was S.dealt): [{ s, sf, si, n, k, c, q }] the life that player lost this turn: source name, its controller, its card id,
-   amount; k: none = combat damage, 'life' / 'cd' = life / commander damage taken by hand, 'end' = Wound Reflection and the like; c: a
+   amount; ps: poison it gave (v44; n is 0 when it was dealt as poison); k: none = combat damage, 'life' / 'cd' = life / commander damage taken by hand, 'end' = Wound Reflection and the like; c: a
    commander; q: the turn (S.seq) it belongs to.
    The Damage step shows what each line will deal; Resolve damage (Next in the Damage step) applies it all as one Undo step. */
 const ATTACK_STEP = 4, BLOCK_STEP = 5, DAMAGE_STEP = 6, MAIN2_STEP = 7;
@@ -125,8 +125,22 @@ function damageTimes(src, to) {
   }
   return x;
 }
+/* v44: infect, wither and toxic. inf, wit: the damage is dealt as poison to players (inf) and as -1/-1 counters to creatures (both); tox: that much poison
+   besides the damage, each time it deals combat damage to a player. Toxic adds up, and damage doublers do not touch it. */
+function toxicOf(c) {
+  if (lostKw(c).has('toxic') || fxOf(c).lk.has('toxic')) return 0;
+  let n = 0;
+  for (const [k, from] of fxOf(c).kw) { const m = k.match(/^toxic (\d+)$/i); if (m) n += Number(m[1]) * from.length; }
+  if (!c.fd && !noAbilities().has(c.id)) for (const line of (CardDB.textOf(c.o, c.face) || '').split('\n')) { const m = line.match(/^(?:[a-z ]+, )*toxic (\d+)\b/i); if (m) n += Number(m[1]); }
+  return n;
+}
+/* Phyrexian Unlife: at 0 or less life its controller is dealt all damage as poison. */
+const unlife = p => liveRules('ai').some(([, c]) => sideOf(c) === p);
 function combatPlan() {
-  const hits = [];   // { from, to, n, pass }
+  const hits = [];   // { from, to, n, pass, inf, wit, tox }
+  const weak = new Map(), kinds = new Map();   // weak: power lost to -1/-1 counters in the first pass
+  const kindOf = c => { if (!kinds.has(c.id)) kinds.set(c.id, { ...(hasKw(c, 'infect') ? { inf: 1 } : hasKw(c, 'wither') ? { wit: 1 } : {}), tox: toxicOf(c) }); return kinds.get(c.id); };
+  const powerNow = c => Math.max(0, powerOf(c) - (weak.get(c.id) || 0));
   const marked = new Map(), dt = new Set(), dead = new Set();
   // For assigning by hand, from the pass an attacker first deals damage in: lethal damage of each blocker, the automatic split, the one used.
   const need = new Map(), auto = new Map(), used = new Map();
@@ -140,7 +154,8 @@ function combatPlan() {
   const hit = (src, to, n, pass) => {
     if (n <= 0) return;
     n *= damageTimes(src, to);
-    hits.push({ from: src.id, to, n, pass });
+    const { tox, ...how } = kindOf(src);
+    hits.push({ from: src.id, to, n, pass, ...how, ...(tox && playerOf(to) !== null ? { tox } : {}) });
     if (S.cards[to]) { marked.set(to, (marked.get(to) || 0) + n); if (hasKw(src, 'deathtouch')) dt.add(to); }
   };
   const strikes = (c, pass) => pass === 1 ? hasKw(c, 'first strike') || hasKw(c, 'double strike') : !hasKw(c, 'first strike') || hasKw(c, 'double strike');
@@ -149,7 +164,7 @@ function combatPlan() {
     for (const a of list) {
       if (dead.has(a.id) || !strikes(a, pass)) continue;
       const blocked = blockersOf(a.id), alive = blocked.filter(b => !dead.has(b.id)), target = attackTarget(a);
-      let left = powerOf(a);
+      let left = powerNow(a);
       if (!blocked.length) { hit(a, target, left, pass); continue; }
       const trample = hasKw(a, 'trample');
       if (!alive.length) { if (trample) hit(a, target, left, pass); continue; }
@@ -167,8 +182,9 @@ function combatPlan() {
     }
     for (const a of list) for (const b of blockersOf(a.id)) {
       if (dead.has(b.id) || dead.has(a.id) || !strikes(b, pass)) continue;
-      hit(b, a.id, powerOf(b), pass);
+      hit(b, a.id, powerNow(b), pass);
     }
+    if (pass === 1) for (const h of hits) if ((h.inf || h.wit) && S.cards[h.to] && !loyKind(S.cards[h.to])) weak.set(h.to, (weak.get(h.to) || 0) + h.n);
     // Who dies after this pass.
     for (const [id] of marked) {
       const t = S.cards[id];
@@ -181,6 +197,14 @@ function combatPlan() {
   return { hits, dead, need, auto, used };
 }
 /* What a line shows in the Damage step: the total from one card to one thing. */
+const planLabels = plan => {   // the same, as written on the line: "3", "☠ 3" (poison) or "3 ☠1" (toxic)
+  const m = new Map(), life = S.fields.map((f, i) => uses('life') && f.life <= 0 && unlife(i));
+  for (const h of plan.hits) {
+    const k = `${h.from}>${h.to}`, x = m.get(k) || { n: 0, ps: 0 }, p = playerOf(h.to), inf = p !== null && (h.inf || life[p]);
+    m.set(k, { n: x.n + (inf ? 0 : h.n), ps: x.ps + (inf ? h.n : 0) + (h.tox || 0) });
+  }
+  return new Map([...m].map(([k, x]) => [k, !x.ps ? String(x.n) : x.n ? `${x.n} ☠${x.ps}` : `☠ ${x.ps}`]));
+};
 const planTotals = plan => { const m = new Map(); for (const h of plan.hits) m.set(`${h.from}>${h.to}`, (m.get(`${h.from}>${h.to}`) || 0) + h.n); return m; };
 const combatPending = () => attackers().length > 0;
 
@@ -190,7 +214,7 @@ function combatLines() {
   const list = attackers();
   if (!list.length) return [];
   const showDmg = stepNow() === DAMAGE_STEP;
-  const totals = showDmg ? planTotals(combatPlan()) : null;
+  const totals = showDmg ? planLabels(combatPlan()) : null;
   const val = (a, b) => showDmg ? totals.get(`${a}>${b}`) || 0 : null;
   const out = [];
   for (const a of list) {
@@ -301,27 +325,42 @@ function combatOver() {
   const ids = Object.values(S.cards).filter(c => c.atk).map(c => c.id);
   change(() => { EV.fought = true; ids.forEach(id => endFight(S.cards[id])); restack(ids); }, 'Combat is over');
 }
+/* What the hits do. { from, to, n, pass, s: name, sf: controller, inf, wit, tox }. own(field): whether this device keeps that field (PlayCommander).
+   Damage of one pass is dealt at the same time, so life totals count as they were when it began. Gives the new monarch, or null. */
+function landHits(hits, own = () => true) {
+  let pass = null, life = [], crown = null, poison = false;
+  for (const h of hits) {
+    const src = S.cards[h.from], p = playerOf(h.to), t = S.cards[h.to];
+    if (h.pass !== pass) { pass = h.pass; life = S.fields.map(f => f.life); }
+    if (p !== null) {
+      if (S.monarch === p && h.n > 0) crown = h.sf;
+      if (own(p)) {
+        const f = S.fields[p], inf = h.inf || uses('life') && life[p] <= 0 && unlife(p), ps = (inf ? h.n : 0) + (h.tox || 0);
+        if (!inf && uses('life')) f.life -= h.n;
+        if (src?.commander && uses('cmdr')) {
+          const real = src.orig || src.hid || src, key = `${src.owner}|${real.o}`;
+          f.cd[key] = { n: (f.cd[key]?.n || 0) + h.n, name: real.n, owner: src.owner };
+        }
+        if (ps) { f.pc.poison = (f.pc.poison || 0) + ps; poison = true; }
+        addLost(p, { s: h.s, sf: h.sf, si: h.from, n: inf ? 0 : h.n, ...(ps ? { ps } : {}), ...(src?.commander ? { c: 1 } : {}) });
+      }
+    } else if (t && own(t.field)) {
+      if (loyKind(t)) t.loy = (loyaltyOf(t) ?? 0) - h.n;
+      else { if (h.inf || h.wit) t.counters -= h.n; else t.dmg = (t.dmg || 0) + h.n; if (src && hasKw(src, 'deathtouch')) t.dtd = true; }
+    }
+    if (src && own(src.field) && hasKw(src, 'lifelink') && uses('life')) { S.fields[sideOf(src)].life += h.n; addDid(sideOf(src), { v: 'gain' }, h.n); }
+  }
+  // Poison has to be somewhere to be seen.
+  if (poison && !uses('pcount')) { S.opts.pcount = true; setTimeout(() => toast('Player counters switched on: poison was dealt.', 3500), 0); }
+  return crown;
+}
 function resolveCombat(then = null) {
   const plan = combatPlan();
   if (!plan.hits.length && !combatPending()) return false;
   const lines = plan.hits.filter(h => S.cards[h.from]).map(h => `${face(S.cards[h.from]).n} → ${targetName(h.to)} ${h.n}`);
   change(() => {
-    for (const h of plan.hits) {
-      const src = S.cards[h.from];
-      if (!src) continue;
-      const p = playerOf(h.to), t = S.cards[h.to];
-      if (p !== null) {
-        const f = S.fields[p];
-        if (uses('life')) f.life -= h.n;
-        if (src.commander && uses('cmdr')) {
-          const real = src.orig || src.hid || src, key = `${src.owner}|${real.o}`;
-          f.cd[key] = { n: (f.cd[key]?.n || 0) + h.n, name: real.n, owner: src.owner };
-        }
-        addLost(p, { s: face(src).n, sf: sideOf(src), si: src.id, n: h.n, ...(src.commander ? { c: 1 } : {}) });
-      } else if (t && loyKind(t)) t.loy = (loyaltyOf(t) ?? 0) - h.n;
-      else if (t) { t.dmg = (t.dmg || 0) + h.n; if (hasKw(src, 'deathtouch')) t.dtd = true; }
-      if (hasKw(src, 'lifelink') && uses('life')) { S.fields[sideOf(src)].life += h.n; addDid(sideOf(src), { v: 'gain' }, h.n); }
-    }
+    const crown = landHits(plan.hits.filter(h => S.cards[h.from]).map(h => ({ ...h, s: face(S.cards[h.from]).n, sf: sideOf(S.cards[h.from]) })));
+    if (crown !== null) S.monarch = crown;
     // The fight is over: the lines go, and nothing is attacking or blocking any more (v41).
     EV.fought = true;
     const fought = Object.values(S.cards).filter(c => c.atk || c.blk).map(c => c.id);
@@ -350,20 +389,20 @@ function lostRows(i) {
   const by = new Map();
   for (const d of lostList(i)) {
     const k = `${d.k || ''}|${d.s}|${d.sf}`;
-    if (!by.has(k)) by.set(k, { ...d, n: 0, ids: new Set() });
+    if (!by.has(k)) by.set(k, { ...d, n: 0, ps: 0, ids: new Set() });
     const x = by.get(k);
-    x.n += d.n; if (d.si) x.ids.add(d.si);
+    x.n += d.n; x.ps += d.ps || 0; if (d.si) x.ids.add(d.si);
   }
-  return [...by.values()].sort((a, b) => b.n - a.n);
+  return [...by.values()].sort((a, b) => b.n - a.n || b.ps - a.ps);
 }
 function dealtDialog(first = null) {
-  const order = [...Array(S.players).keys()].filter(i => lostSum(i)).sort((a, b) => (b === first) - (a === first));
+  const order = [...Array(S.players).keys()].filter(i => lostList(i).some(d => d.n || d.ps)).sort((a, b) => (b === first) - (a === first));
   dialog('Damage this turn', ...(order.length ? order.map(i => el('section', { class: 'lostby', data: { player: i } },
     el('h3', {}, dot(i), el('span', {}, S.fields[i].name), el('b', {}, String(lostSum(i)))),
     ...lostRows(i).map(d => el('div', { class: 'lostrow' },
       el('span', {}, d.k === 'life' ? 'Lost by hand' : `${d.s}${!d.k && d.ids.size > 1 ? ` ×${d.ids.size}` : ''}`,
         d.k === 'life' ? null : el('small', {}, [S.fields[d.sf]?.name, d.c || d.k === 'cd' ? 'commander' : null, d.k === 'cd' ? 'by hand' : d.k === 'end' ? 'end step' : null].filter(Boolean).join(' · '))),
-      el('b', {}, String(d.n)))))) : [el('p', { class: 'where' }, 'No player has lost life this turn.')]));
+      el('b', {}, [d.n || !d.ps ? String(d.n) : null, d.ps ? `☠ ${d.ps}` : null].filter(Boolean).join(' · '))))))  : [el('p', { class: 'where' }, 'No player has lost life this turn.')]));
 }
 
 /* ---------- what else happened this turn, per player (v43) ----------

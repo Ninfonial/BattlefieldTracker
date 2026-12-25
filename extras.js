@@ -54,7 +54,7 @@ function normalizeExtras() {
 function keepExtras(next) {
   next.opts = S.opts; next.arrows = S.arrows;
   if (S.phase.seq === (next.seq ?? 0)) next.phase = S.phase;
-  next.fields.forEach((f, i) => { f.mana = S.fields[i].mana; });
+  next.fields.forEach((f, i) => { f.mana = S.fields[i].mana; if (S.fields[i].au) f.au = 1; else delete f.au; });
 }
 function endTurnExtras() { S.fields.forEach(f => { f.mana = {}; }); S.arrows = []; S.phase = { seq: S.seq, i: 0, v: 2 }; endTurnCombat(); }
 function describeExtras(prev, ev) {
@@ -467,28 +467,109 @@ function staysTapped(c) {
 function untapField(i) {
   const tapped = Object.values(S.cards).filter(c => c.tapped && sideOf(c) === i && inPlay(c));
   if (!tapped.length) return toast(`Nothing is tapped on ${S.fields[i].name}'s field.`);
-  const stay = new Set(tapped.filter(staysTapped).map(c => c.id));
+  let got;
+  change(() => { got = untapInner(i, true); });
+  toast(untapText(got), 3200);
+}
+/* v44: what stops a player from untapping everything (Winter Orb, Stasis, Meekstone): its name, or null. Then nothing is untapped by itself. */
+const UNTAP_STOP = /\b(?:can['’]t untap more than|(?:don|doesn)['’]t untap during|skips? (?:their|your) untap steps?)\b/i;
+function untapStop(i) {
+  for (const p of Object.values(S.cards)) {
+    if (p.field >= S.players || !inPlay(p) || p.fd || noAbilities().has(p.id)) continue;
+    for (const line of (CardDB.textOf(p.o, p.face) || '').replace(/\([^)]*\)/g, '').split('\n')) {
+      if (!UNTAP_STOP.test(line) || /^(?:When|Whenever|At|If|Enchanted|Equipped)\b|\btarget\b|\bnext\b|you may choose/i.test(line) || !isEmblem(p) && /[:"“]/.test(line)) continue;
+      if (/^As long as [^,]+ is untapped,/i.test(line) && p.tapped) continue;
+      const said = line.replace(/^As long as [^,]+, /i, ''), mine = sideOf(p) === i;
+      if (/^(?:This|~)\b/.test(said) || said.startsWith(face(p).n)) continue;   // about itself: see staysTapped
+      if (/^(?:You|Skip)\b/i.test(said) ? mine : /^Your opponents|your opponents control/i.test(said) ? !mine : true) return face(p).n;
+    }
+  }
+  return null;
+}
+/* "You may choose not to untap …": by hand it untaps like the rest, by itself it stays. */
+const mayStay = c => !c.fd && !noAbilities().has(c.id) && /^You may choose not to untap/im.test(CardDB.textOf(c.o, c.face) || '');
+/* Untaps a player's cards. Used inside change(). all: asked for by hand, so nothing but the cards' own text holds them. */
+function untapInner(i, all = false) {
+  dropFx();
+  const stop = all ? null : untapStop(i);
+  if (stop) return { n: 0, stay: 0, stun: 0, stop };
+  const tapped = Object.values(S.cards).filter(c => c.tapped && sideOf(c) === i && inPlay(c));
+  const stay = new Set(tapped.filter(c => staysTapped(c) || !all && mayStay(c)).map(c => c.id));
   const stunned = tapped.filter(c => !stay.has(c.id) && countersOn(c, 'stun') > 0).map(c => c.id);
   const go = tapped.filter(c => !stay.has(c.id) && !stunned.includes(c.id)).map(c => c.id);
-  if (go.length || stunned.length) change(() => {
-    go.forEach(id => { S.cards[id].tapped = false; });
-    // A stun counter comes off instead.
-    for (const id of stunned) {
-      const c = S.cards[id], k = Object.keys(c.custom).find(x => x.toLowerCase() === 'stun' && c.custom[x] > 0), next = { ...c.custom, [k]: c.custom[k] - 1 };
-      if (!next[k]) delete next[k];
-      c.custom = next;
-    }
-    restack(go);
-  });
-  toast([`${go.length} untapped`, stay.size ? `${stay.size} stay${stay.size === 1 ? 's' : ''} tapped` : null, stunned.length ? `${stunned.length} lost a stun counter instead` : null].filter(Boolean).join('. '), 3200);
+  go.forEach(id => { S.cards[id].tapped = false; });
+  // A stun counter comes off instead.
+  for (const id of stunned) {
+    const c = S.cards[id], k = Object.keys(c.custom).find(x => x.toLowerCase() === 'stun' && c.custom[x] > 0), next = { ...c.custom, [k]: c.custom[k] - 1 };
+    if (!next[k]) delete next[k];
+    c.custom = next;
+  }
+  restack(go);
+  return { n: go.length, stay: stay.size, stun: stunned.length, stop: null };
 }
+function untapText(r, more = false) {
+  if (r.stop) return `${more ? '. ' : ''}Nothing untapped: ${r.stop}`;
+  if (more && !r.n && !r.stay && !r.stun) return '';
+  return (more ? '. ' : '') + [`${r.n} untapped`, r.stay ? `${r.stay} stay${r.stay === 1 ? 's' : ''} tapped` : null, r.stun ? `${r.stun} lost a stun counter instead` : null].filter(Boolean).join('. ');
+}
+/* v44: Auto, beside Untap: this player's cards untap as their turn starts. A setting (S.fields[i].au): not an Undo step, kept by Reset. */
+function setAutoUntap(i, on) {
+  if (on) S.fields[i].au = 1; else delete S.fields[i].au;
+  persist(); render();
+  toast(on ? `${S.fields[i].name}'s cards untap as their turn starts` : `${S.fields[i].name} untaps by hand`);
+}
+function autoButton(i) {
+  const on = !!S.fields[i].au;
+  return btn('Auto', () => setAutoUntap(i, !on), { class: 'autobtn' + (on ? ' on' : ''), 'aria-pressed': String(on), title: on ? 'Untaps by itself as the turn starts: on' : 'Untap by itself as the turn starts',
+    'aria-label': `Untap by itself as ${S.fields[i].name}'s turn starts` });
+}
+
+/* ---------- Sagas (v44) ----------
+   One lore counter as it enters (app.js asTheyEnter) and one each turn as its player's first main phase begins: with the phase tracker when Main 1
+   is reached or passed, or else as the turn ends; without it as the turn starts. Once a turn (S.done, so not again after Undo). c.lq: the turn it got
+   the last one, for the M1 list. It is not put away after its last chapter: that ability comes first, and many turn over. */
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const roman = n => ROMAN[n] || String(n);
+const chapterMemo = new Map();
+/* { 1: text, 2: text, … } from the rules text; {} for a card that is not a Saga. */
+function chaptersOf(c) {
+  if (c.fd || !subtypesOf(c).includes('saga')) return {};
+  const key = `${c.o}|${c.face}`;
+  if (!chapterMemo.has(key)) {
+    const out = {};
+    for (const line of (CardDB.textOf(c.o, c.face) || '').split('\n')) {
+      const m = line.match(/^([IVX]+(?:, ?[IVX]+)*) [—–-] (.+)$/);
+      if (m) for (const x of m[1].split(/, ?/)) { const n = ROMAN.indexOf(x); if (n > 0) out[n] = m[2]; }
+    }
+    if (CardDB.ready) chapterMemo.set(key, out); else return out;
+  }
+  return chapterMemo.get(key);
+}
+const lastChapter = c => Math.max(0, ...Object.keys(chaptersOf(c)).map(Number));
+/* PlayCommander: only your own field. */
+function ownBoard() { return true; }
+const loreDue = i => S.done[S.seq]?.lore || !ownBoard(i) ? [] : Object.values(S.cards).filter(c => c.field === i && inPlay(c) && c.came !== S.seq && lastChapter(c) && !noAbilities().has(c.id));
+function loreInner(list) {
+  if (!list.length) return;
+  dropFx();
+  for (const c of list) { putCounters(c, 'lore', countersPut(c, 'lore', 1, false)); c.lq = S.seq; }
+  (S.done[S.seq] ??= {}).lore = 1;
+  restack(list.map(c => c.id));
+}
+/* The tracker reached or passed Main 1. */
+function loreStep() {
+  const list = loreDue(S.active);
+  if (list.length) change(() => loreInner(list.map(c => S.cards[c.id])), `Chapter: ${tally(list.map(c => face(c).n)).join(', ')}`);
+}
+const loreLate = from => { if (uses('phases')) loreInner(loreDue(from)); };
+const loreEarly = next => { if (!uses('phases')) loreInner(loreDue(next)); };
 function flipCard(c) { c.face = (c.face + 1) % c.faces.length; if (!c.host && c.section !== 'Commander') c.section = naturalSection(c); }
 
 /* ---------- full phase tracker ----------
    [label, reminder key, combat parts]. Draw and the main phases have reminders since v43. Combat is three steps (v28): Attack shows start of
    combat and attack reminders, Damage the combat damage ones. S.phase.v = 2 marks the v28 numbering; older saves had one Combat step at 4 (it becomes Attack). */
 const STEPS = [['Untap', null], ['Upkeep', 'u'], ['Draw', 'w'], ['Main 1', 'm'], ['Attack', 'c', 'sa'], ['Block', null], ['Damage', 'c', 'd'], ['Main 2', 'p'], ['End', 'e']];
-const COMBAT_STEPS = [4, 5, 6];
+const COMBAT_STEPS = [4, 5, 6], MAIN1_STEP = 3;
 const SHORT_STEPS = { 4: 'Atk', 5: 'Blk', 6: 'Dmg' };
 const stepNow = () => S.phase.seq === S.seq ? S.phase.i : 0;
 /* The reminders a step shows: for a combat step only its part of the combat list. */
@@ -496,13 +577,14 @@ const stepItems = i => { const [, key, parts] = STEPS[i]; return key ? phaseItem
 const STEP_NAMES = { sa: 'Attack', d: 'Combat damage' };
 function setStep(i) {
   S.phase = { seq: S.seq, i, v: 2 };
+  if (i >= MAIN1_STEP && !S.done[S.seq]?.lore) loreStep();
   persist(); drawSteps(); clearNotices(); paintDue(); drawArrows();
   const [, key, parts] = STEPS[i];
   if (i > DAMAGE_STEP) combatOver();   // v41
   // v29: going past Damage another way than Next leaves the fight on the board; offer to resolve it.
   if (i > DAMAGE_STEP && combatPending()) addNotice('Combat damage was not resolved.', { label: 'Resolve', run: () => resolveAsking(drawSteps) });
   if (!key || !mayRemind() || phaseDone(key, parts)) return;
-  const items = stepItems(i), monarch = monarchDraws(key);
+  const items = stepItems(i).filter(x => !x.quiet), monarch = monarchDraws(key);   // quiet: a Saga's chapter, in the list only
   if (items.length || monarch) addNotice(`${parts ? STEP_NAMES[parts] : PHASES[key][1]}: ${itemNames(items) || 'the monarch draws a card'}`, { label: 'Open', run: () => phaseDialog(key, false, parts) });
 }
 function nextStep() {
@@ -605,7 +687,7 @@ function zoneMove(i, zone, at, dest, { field = i, tapped = false, host = null } 
       else if (field === i) joinPile(c);
       made = c.id;
     } else if (dest === 'stack') S.stack.push({ id: newStackId(), o, n: s.n, by: i, owner: i, kind: 'spell', fi: 0 });
-    else if (dest === 'grave' || dest === 'exile') addToPile(dest, i, s);
+    else if (dest === 'grave' || dest === 'exile') bury(dest, i, s);
     else putZone(dest, i, o);
   }, label);
   if (made) plainArt([o]);
@@ -633,7 +715,7 @@ function libMany(i, ats, dest, random = false) {
       }
       normalize();
       made.forEach(id => joinPile(S.cards[id]));
-    } else if (dest === 'grave' || dest === 'exile') l.forEach(o => addToPile(dest, i, stub(o, i)));
+    } else if (dest === 'grave' || dest === 'exile') l.forEach(o => bury(dest, i, stub(o, i)));
     else if (dest === 'hand') S.zones.hand[i].push(...l);
     else if (dest === 'top') S.zones.lib[i].unshift(...l);
     else S.zones.lib[i].push(...l);
@@ -825,7 +907,7 @@ function handView(i) {
       !hand.length && lib.length ? btn(`Opening hand (${rule === 'ten' ? 10 : 7})`, () => newHand(i, false), { class: 'add', id: 'openinghand' }) : null,
       lib.length && !(opening && hand.length) ? btn('Draw', () => { drawCards(i, 1); handView(i); }, { class: 'add' }) : null,
       !opening && hand.length ? btn('Discard at random', () => { zoneMove(i, 'hand', rand(S.zones.hand[i].length), 'grave'); handView(i); }) : null,
-      !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => addToPile('grave', i, stub(o, i))); addDid(i, { v: 'disc' }, S.zones.hand[i].length); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
+      !opening && hand.length ? btn('Discard all', () => { change(() => { EV.quiet = true; S.zones.hand[i].forEach(o => bury('grave', i, stub(o, i))); addDid(i, { v: 'disc' }, S.zones.hand[i].length); S.zones.hand[i] = []; }, `${S.fields[i].name} discards ${hand.length}`); handView(i); }) : null,
       !opening && hand.length ? btn('Shuffle into library', () => { change(() => { EV.quiet = true; S.zones.lib[i] = shuffled([...S.zones.lib[i], ...S.zones.hand[i]]); S.zones.hand[i] = []; }, `${S.fields[i].name} shuffles their hand into the library`); shimmy(i); handView(i); }) : null,
       shut && hand.length ? btn('Show cards', show, { id: 'showhand' }) : null,
       !hand.length && !lib.length ? btn('Import a deck…', () => importDialog(i), { class: 'add' }) : null),
@@ -839,7 +921,7 @@ function libraryView(i) {
   const many = n > 1 ? howMany(n, 1) : null, x = () => many ? many.value() : 1;
   const mill = (dest, word) => () => {
     const k = x();
-    change(() => { EV.quiet = true; S.zones.lib[i].splice(0, k).forEach(o => addToPile(dest, i, stub(o, i))); }, `${S.fields[i].name}: top ${k} to ${word}`);
+    change(() => { EV.quiet = true; S.zones.lib[i].splice(0, k).forEach(o => bury(dest, i, stub(o, i))); }, `${S.fields[i].name}: top ${k} to ${word}`);
     libraryView(i); toast(`Top ${k} to ${word}`);
   };
   openId = null;
@@ -1147,7 +1229,7 @@ function offStack(id, dest) {
       made = c.id;
     } else if (x.kind === 'copy' || !dest) return;
     else if (dest === 'hand') putZone('hand', x.owner, x.o);
-    else addToPile(dest === 'exile' ? 'exile' : 'grave', x.owner, s);
+    else bury(dest === 'exile' ? 'exile' : 'grave', x.owner, s);
   }, `${stackName(x)} ${how}`);
   toast(`${stackName(x)}: ${how}`);
   if (made && chooserRule(S.cards[made])) askType([made]);

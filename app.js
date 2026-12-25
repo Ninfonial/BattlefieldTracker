@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 43;
+const VERSION = 44;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -151,11 +151,12 @@ function change(fn, label, merge = null) {
   const last = history_.at(-1);
   const joined = joins(merge);
   const before = joined ? last.json : JSON.stringify(S);
-  EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map(), fell: new Map() };
+  EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map(), fell: new Map(), first: [], asis: new Set() };
   fn();
   dropFx();
   const prev = JSON.parse(before);
   const entered = arrivals(prev);
+  asTheyEnter(EV.first);
   normalize();
   alertEntered(entered);
   const died = stateBased();
@@ -473,6 +474,7 @@ function reaches(w, p, t) {
   if (w.mod && !(t.counters || t.generic || customList(t).length || kids(t.id).some(k => isEquipment(k) || isAura(k) && sideOf(k) === t.field))) return false;
   if (w.hi && !(legendary(t) || is(t, 'Artifact') || subtypesOf(t).includes('saga'))) return false;
   if (w.sn && !/\bSnow\b/.test(frontTypes(t))) return false;
+  if (w.bs !== undefined && /\bBasic\b/.test(frontTypes(t)) !== !!w.bs) return false;
   if (w.cmd && !t.commander) return false;
   if (w.fd && !t.fd) return false;
   if (w.ctr && countersOn(t, w.ctr[0]) < w.ctr[1]) return false;
@@ -576,6 +578,7 @@ function meets(q, c, me, why, early) {
   switch (q.k) {
     case 'or': return anyOf(q.l.map(l => allOf(l.map(x => meets(x, c, me, why, early)))));
     case 'turn': return (me === S.active) !== !!q.no;
+    case 'foes': return foes.length >= q.n;
     case 'mon': return q.p === 'n' ? S.monarch === null : q.p === 'o' ? S.monarch !== null && S.monarch !== me : S.monarch === (q.p === 'p' ? S.active : me);
     case 'host': return holds({ if: [q] }, c);
     case 'is':
@@ -995,7 +998,7 @@ function copyInner(id, { amount, keepCounters, keepMods = false, p = '', h = '',
     // A plain copy stays what the original is; a token copy is always a token and wears the T badge.
     n.token = asToken || c.token; n.tcopy = asToken || c.tcopy;
     n.section = c.host || c.section === 'Commander' ? naturalSection(n) : c.section;
-    if (keepCounters) { n.counters = c.counters; n.generic = c.generic; n.custom = { ...c.custom }; }
+    if (keepCounters) { n.counters = c.counters; n.generic = c.generic; n.custom = { ...c.custom }; EV?.asis.add(n.id); }
     if (keepMods) { n.dp = c.dp; n.dt = c.dt; }   // not the until-end-of-turn boosts
     // A copy keeps the chosen type; a counter snapshot is taken again unless the counters were copied.
     if (c.ctype) {
@@ -1009,10 +1012,17 @@ function copyInner(id, { amount, keepCounters, keepMods = false, p = '', h = '',
   }
   return madeIds;
 }
-function copyCards(id, opts) {
+async function copyCards(id, opts) {
+  // Copies a card makes (not those added by hand) are tokens an effect creates (v44).
+  const c0 = S.cards[id], plan = opts.made ? await tokenPlan({ o: c0.o, n: face(c0).n, f: [face(c0)] }, c0.field, opts.amount) : null;
+  if (!S.cards[id]) return;
+  if (plan) {
+    const copy = plan.list.find(x => x.t.o === c0.o), rest = plan.list.filter(x => x !== copy);
+    opts = { ...opts, amount: copy?.n || 0, rest, note: `${opts.note || ''}${rest.length ? `, with ${planText(rest)}` : ''}${plan.why.length ? ` (${plan.why.join(', ')})` : ''}${plan.lost.length ? `. ${plan.lost.join('. ')}` : ''}` };
+  }
   const c = S.cards[id], { amount, asToken, note: extra = '' } = opts;
   let madeIds = [];
-  change(() => { madeIds = copyInner(id, opts); });
+  change(() => { madeIds = copyInner(id, opts); if (opts.rest?.length) tokensInner(opts.rest, c.field); });
   toast(`${amount} ${asToken ? 'token ' : ''}cop${amount > 1 ? 'ies' : 'y'} of ${face(c).n} added${extra}`);
   if (!c.ctype && madeIds.length && chooserRule(S.cards[madeIds[0]])) askType(madeIds);
 }
@@ -1121,6 +1131,38 @@ function addToPile(zone, owner, card, amount = 1) {
   else pile.push(found = { o: card.o, n: card.n, faces: structuredClone(card.faces), count: amount, ...(card.pn ? { pn: card.pn } : {}) });
   found.z = S.pz = (S.pz || 0) + 1;   // the newest lies on top
 }
+/* A card that would go to a graveyard: there, or to exile when a card says so ("exile it instead", v44). */
+function bury(zone, owner, card, amount = 1) {
+  const x = zone === 'grave' && !card.fd ? insteadOf(owner, card) : null;
+  addToPile(x ? 'exile' : zone, owner, card, amount);
+  if (x) exiledWith(owner, x, amount);
+}
+/* The counters it is exiled with ("exile it with a void counter on it") go on the pile record just made, which is the newest one. */
+function exiledWith(owner, x, amount = 1) {
+  const pile = S.piles.exile[owner], rec = pile.find(r => r.z === S.pz);
+  if (!x.ct || !rec) return;
+  const next = structuredClone({ ...rec, count: amount, ct: { [cap(x.ct)]: x.cn || 1 } }), have = pile.find(r => recKey(r) === recKey(next));
+  takeFromPile('exile', owner, recKey(rec), amount);
+  if (have) { have.count += amount; have.z = next.z; } else pile.push(next);
+}
+/* Is there a card that exiles this one instead? card: { o, faces }; c: the permanent itself, when it leaves the battlefield. Gives its rule, or null. */
+function insteadOf(owner, card, c = null) {
+  const types = c ? null : pileTypes(card), colors = c ? colorsOf(c) : CardDB.info(card.o)?.c ?? '';
+  const own = (c ? c.fd ? [] : rulesOf(c) : CardDB.rulesFor(card.o, 0)).find(r => r.k === 'xi' && r.own && (r.on === 'gy' || c && isCreature(c)));
+  if (own) return own;
+  for (const [r, p] of liveRules('xi')) {
+    if (r.own) continue;
+    const mine = sideOf(p);
+    if (r.on === 'die') { if (c && isCreature(c) && reaches(r.w, p, r.ow ? { ...c, field: owner, host: null } : c)) return r; continue; }
+    if (r.on === 'perm') { if (c) return r; continue; }
+    if (r.p === 'y' && owner !== mine || r.p === 'o' && owner === mine || c?.token && !r.tk || r.nb && c || r.nc && c && sideOf(c) === mine) continue;
+    if (r.ty && !r.ty.some(t => c ? is(c, t) : types.includes(t)) || r.col && ![...r.col].some(k => colors.includes(k))) continue;
+    return r;
+  }
+  return null;
+}
+/* Rules of one kind on the battlefield now, with their card. */
+const liveRules = k => Object.values(S.cards).filter(p => p.field < S.players && inPlay(p) && !p.fd).flatMap(p => rulesOf(p).filter(r => r.k === k).map(r => [r, p]));
 function takeFromPile(zone, owner, key, amount) {
   const pile = S.piles[zone][owner];
   const rec = pile.find(r => recKey(r) === key);
@@ -1177,15 +1219,18 @@ function removeCards(ids, dest = null, why = null) {
       if (!gone.has(c.id) && c.host && gone.has(c.host) && isAura(c)) { gone.add(c.id); grew = true; }
     }
   }
-  // Before anything moves, so that everything leaving together still sees each other (and its host).
-  alertDied([...gone].filter(id => (picked.has(id) ? dest : 'grave') === 'grave').map(id => S.cards[id]));
+  // Before anything moves, so that everything leaving together still sees each other (and its host). v44: some are exiled instead, and do not die.
+  dropFx();
+  const exiled = new Map([...gone].filter(id => (picked.has(id) ? dest : 'grave') === 'grave' && !isEmblem(S.cards[id]))
+    .map(id => [id, insteadOf(S.cards[id].owner, S.cards[id].hid || S.cards[id], S.cards[id])]).filter(([, r]) => r));
+  alertDied([...gone].filter(id => (picked.has(id) ? dest : 'grave') === 'grave' && !exiled.has(id)).map(id => S.cards[id]));
   for (const c of Object.values(S.cards)) {
     if (!gone.has(c.id) && c.host && gone.has(c.host)) { c.host = null; c.section = naturalSection(c); }
   }
   const held = [], sides = new Map([...gone].map(id => [id, sideOf(S.cards[id])]));   // an Aura's controller is only known while its creature is here
   gone.forEach(id => {
     const c = S.cards[id];
-    const to = picked.has(id) ? dest : 'grave';
+    const instead = exiled.get(id), to = instead ? 'exile' : picked.has(id) ? dest : 'grave';
     const home = c.commander && (dest || !picked.has(id));
     EV?.gone.add(id);
     recordGone(c, to, why === 'Sacrificed' && picked.has(id), home, sides.get(id));
@@ -1196,6 +1241,7 @@ function removeCards(ids, dest = null, why = null) {
     if (home) return sendHome(c);
     unhide(c); uncopy(c);
     if (to && !c.token) HIDDEN_DEST[to] ? stash(to, c.owner, c) : addToPile(to, c.owner, c);
+    if (instead && !c.token) exiledWith(c.owner, instead);
     delete S.cards[id];
   });
   returnHeld(held); // after everything has left, so a board wipe does not take them again
@@ -1495,6 +1541,7 @@ function endTurn() {
   const fresh_ = all.filter(c => c.arr && (c.field === next || hasKw(c, 'haste'))).map(c => c.id);
   const marked = all.filter(c => c.atk || c.notes.some(x => !keeps(x))).map(c => c.id);
   const back = all.filter(c => c.back && c.owner !== c.field).map(c => c.id);
+  let untapped = null;
   clearNotices();
   change(() => {
     EV.ending = true;
@@ -1504,16 +1551,20 @@ function endTurn() {
     // A card that returns to the player whose turn starts now is ready to attack.
     EV.settled = new Set(back.filter(id => S.cards[id].owner === next));
     sendBack(back);
+    loreLate(from);
     pruneMutes(from);
     S.active = next; S.seq++;
+    if (S.done[S.seq]) delete S.done[S.seq].lore;   // this turn began before and was undone
     endTurnExtras();
+    if (S.fields[next].au) untapped = untapInner(next);
+    loreEarly(next);
     S.had = [...new Set([...S.had, from])].filter(i => i < S.players);
     if (S.had.length >= S.players) { S.turn++; S.had = []; }
     for (const k of Object.keys(S.done)) if (Number(k) < S.seq - 5) delete S.done[k];
     restack([...fresh_, ...marked]);
     setGate();
   }, `End turn: ${S.fields[from].name} → ${S.fields[next].name}`);
-  toast(`${S.fields[next].name}'s turn${boosted.length ? `. Boosts cleared from ${boosted.length}` : ''}${back.length ? `. ${back.length} back to ${back.length > 1 ? 'their owners' : 'its owner'}` : ''}`);
+  toast(`${S.fields[next].name}'s turn${untapped ? untapText(untapped, true) : ''}${boosted.length ? `. Boosts cleared from ${boosted.length}` : ''}${back.length ? `. ${back.length} back to ${back.length > 1 ? 'their owners' : 'its owner'}` : ''}`);
   setDue('u');
   // Without the phase tracker the draw step has no moment of its own: its reminders come now too (v43).
   if (mayRemind()) for (const key of uses('phases') ? ['u'] : ['u', 'w']) {
@@ -1624,6 +1675,7 @@ function phaseItems(key, every = false) {
         if (m.ok !== false) add(c, 's', r.tx || '', key === 'c' ? r.ap : null, m.why);
       }
     }
+    if (key === 'm' && c.lq === S.seq && c.field === S.active && !c.fd) { const n = countersOn(c, 'lore'), t = chaptersOf(c)[n]; if (t) { add(c, 's', `Chapter ${roman(n)}: ${t}`); found.get(`${c.field}|${face(c).n}|s|Chapter ${roman(n)}: ${t}`).quiet = 1; } }
     if (key !== 'c') continue;
     for (const r of rules) {
       if (r.k === 'at' && onTurn(r.o, c) && !(r.h && !c.host) && !(r.self && !isCreature(c))) { const m = need(r, c); if (m.ok !== false) add(c, r.g, r.t, r.ap, m.why); }
@@ -2222,7 +2274,9 @@ function badges(c, big = false) {
   if (loy !== null) b.append(el('span', { class: 'chip loy' + (loy <= 0 ? ' zero' : '') }, `${loyKind(c) === 'Defense' ? 'Def' : 'Loy'} ${loy}`));
   if (tax) b.append(el('span', { class: 'chip taxchip' }, `Tax +${c.tax}`));
   if (c.generic) b.append(el('span', { class: 'chip generic' }, `◆ ${c.generic}`));
-  const custom = customList(c).filter(([k]) => k.toLowerCase() !== 'charge');
+  const saga = lastChapter(c), lore = saga ? countersOn(c, 'lore') : 0;
+  if (lore) b.append(el('span', { class: 'chip saga' + (lore >= saga ? ' last' : ''), title: `Chapter ${lore} of ${saga}` }, `${roman(lore)} / ${roman(saga)}`));
+  const custom = customList(c).filter(([k]) => k.toLowerCase() !== 'charge' && !(lore && k.toLowerCase() === 'lore'));
   custom.slice(0, 3).forEach(([k, v]) => b.append(el('span', { class: 'chip custom-chip' }, `${k} ${v}`)));
   if (custom.length > 3) b.append(el('span', { class: 'chip custom-chip' }, `+${custom.length - 3} more`));
   if (c.counters) b.append(el('span', { class: 'chip counter' + (c.counters < 0 ? ' neg' : '') },
@@ -2476,6 +2530,50 @@ function quantity() {
   return { node, value };
 }
 
+/* ---------- v44: token doublers ----------
+   For tokens a card makes by its own button. What is typed under + Token stays as typed. Gives [{ t: token, n }] and the cards that changed it. */
+async function tokenPlan(t, field, n) {
+  dropFx();
+  let list = [{ t, n }];
+  const why = [], lost = [], rules = liveRules('tt').filter(([r, p]) => r.s === 'a' || sideOf(p) === field);
+  const fits = (r, x) => !r.w || (r.w === 'creature' || r.w === 'artifact' ? new RegExp(r.w, 'i').test((x.f[0].t || '').split('—')[0]) : x.n.toLowerCase() === r.w.toLowerCase());
+  const named = async (r, p) => {
+    const hit = (await CardDB.tokensFor(p.o)).list.find(x => x.n.toLowerCase() === r.nm.toLowerCase());
+    if (!hit) lost.push(`${face(p).n}: add ${r.nm} by hand`);
+    return hit;
+  };
+  for (const [r, p] of rules.filter(([r]) => r.as)) if (list.some(x => fits(r, x.t))) { const x = await named(r, p); if (x) { list = list.map(y => fits(r, y.t) ? { ...y, t: x } : y); why.push(face(p).n); } }
+  for (const [r, p] of rules.filter(([r]) => r.nm && !r.as)) {
+    const base = list.filter(x => fits(r, x.t)).reduce((k, x) => k + x.n, 0);
+    if (!base) continue;
+    const x = await named(r, p);
+    if (x) { list.push({ t: x, n: r.many ? base : 1 }); why.push(face(p).n); }
+  }
+  for (const [r, p] of rules.filter(([r]) => r.x)) if (list.some(x => fits(r, x.t))) { list = list.map(x => fits(r, x.t) ? { ...x, n: x.n * r.x } : x); why.push(face(p).n); }
+  const sum = new Map();
+  for (const x of list) sum.has(x.t.o) ? sum.get(x.t.o).n += x.n : sum.set(x.t.o, { ...x });
+  return { list: [...sum.values()], why: tally(why), lost };
+}
+/* Used inside change(). Returns their ids. */
+function tokensInner(list, field) {
+  const ids = [];
+  for (const { t, n } of list) for (let i = 0; i < n; i++) {
+    const c = newCard({ o: t.o, n: t.n, faces: t.f, token: true }, field);
+    c.group = newGroup(); normalize(); joinPile(c);
+    ids.push(c.id);
+  }
+  return ids;
+}
+const planText = list => list.map(x => `${x.n > 1 ? `${x.n} × ` : ''}${x.t.n}`).join(', ');
+async function makeTokens(t, field, n) {
+  const { list, why, lost } = await tokenPlan(t, field, n);
+  change(() => {
+    S.recent = [...list.map(({ t: x }) => structuredClone({ o: x.o, n: x.n, f: x.f, k: 1, c: x.c, x: x.x, s: x.s })), ...S.recent.filter(r => !list.some(x => x.t.o === r.o))].slice(0, MAX_RECENT);
+    tokensInner(list, field);
+  });
+  toast(`${planText(list)} added to ${S.fields[field].name}${why.length ? ` (${why.join(', ')})` : ''}${lost.length ? `. ${lost.join('. ')}` : ''}`, why.length ? 3500 : undefined);
+  for (const x of list) findPlainArt(x.t).then(found => { if (found && !drag) render(); });
+}
 /* The tokens and emblems a card makes, added straight to the field the card is on. */
 function tokenMaker(c) {
   if (!CardDB.ready || c.token && !c.tcopy && !c.orig) return null;
@@ -2490,7 +2588,7 @@ function tokenMaker(c) {
     const entry = (t, amount, cls) => {
       const f = t.f[0];
       const detail = cls === 'makeemblem' ? null : [t.c ? t.c.split('').join('/') : 'Colorless', f.p != null ? `${f.p}/${f.h}` : null].filter(Boolean).join(' · ');
-      return el('button', { type: 'button', class: `maketoken ${cls}`, onclick: () => addFromSearch(t, c.field, amount()) },
+      return el('button', { type: 'button', class: `maketoken ${cls}`, onclick: () => cls === 'maketok' ? makeTokens(t, c.field, amount()) : addFromSearch(t, c.field, amount()) },
         f.img ? el('img', { src: f.img, alt: '' }) : null,
         el('span', {}, el('b', {}, `+ ${t.n}`), detail ? el('small', {}, detail) : null, t.x ? el('small', {}, t.x) : null));
     };
@@ -2860,7 +2958,7 @@ function fxPanel(c) {
 }
 /* Cards that make a token copy of a creature (Helm of the Host, Kiki-Jiki, Splinter Twin): the button copies the right creature. */
 const copyRule = c => c.fd || waiting(c) ? null : rulesOf(c).find(r => r.k === 'cp') || null;
-const copyOpts = (r, qty, nonleg) => ({ amount: qty.value(), keepCounters: false, p: '', h: '', asToken: true, nonleg: nonleg ?? !!r.nl, haste: !!r.hs, note: r.hs ? ' (it gains haste)' : '' });
+const copyOpts = (r, qty, nonleg) => ({ made: true, amount: qty.value(), keepCounters: false, p: '', h: '', asToken: true, nonleg: nonleg ?? !!r.nl, haste: !!r.hs, note: r.hs ? ' (it gains haste)' : '' });
 function copyPanel(c) {
   const r = copyRule(c);
   if (!r) return null;
@@ -3444,6 +3542,57 @@ function watches(r, p, t, event) {
 }
 const alertDied = subjects => alertFor('d', subjects);
 const alertEntered = ids => alertFor('e', ids.map(id => S.cards[id]));
+/* ---------- v44: as a card enters ----------
+   Tapped or untapped, the counters it enters with, a Saga's first lore counter, a planeswalker's loyalty when something doubles it, the monarch.
+   Only the first time a card is on the battlefield (c.came is not set yet), so a card that changes hands gets nothing again. Cards entering together do
+   not change each other. Used inside change(), before the alerts. */
+function asTheyEnter(ids) {
+  const fresh = new Set(ids), list = ids.map(id => S.cards[id]).filter(c => c && c.field < S.players && !c.fd && !isEmblem(c));
+  if (!list.length) return;
+  dropFx();
+  const more = [];
+  for (const c of list) {
+    if (entersTapped(c, fresh)) c.tapped = true;
+    if (EV.asis.has(c.id)) continue;
+    const with_ = rulesOf(c).filter(r => r.k === 'ew').map(r => [r.c, r.n, true]);
+    if (lastChapter(c)) with_.push(['lore', 1, false]);
+    if (loyKind(c) === 'Loyalty' && c.loy === null && startLoy(c)) { const n = countersPut(c, 'loyalty', startLoy(c), true, fresh); if (n !== startLoy(c)) c.loy = n; }
+    for (const [name, n, ef] of with_) putCounters(c, name, countersPut(c, name, n, ef, fresh));
+    if (with_.length) more.push(c);
+    if (rulesOf(c).some(r => r.k === 'em')) S.monarch = sideOf(c);
+  }
+  dropFx();
+  // They no longer match the stack they were put on; alike ones that came together stay together.
+  more.forEach(c => { c.group = newGroup(); });
+  restack(more.map(c => c.id));
+}
+/* "Enters tapped", its own or because of another card. "Unless …" and "If …": only when the app can tell; else it comes in untapped, as before v44. */
+function entersTapped(c, fresh) {
+  let tapped = rulesOf(c).some(r => r.k === 'et' && (!r.nd || testNeed(r, c).ok === !r.un));
+  for (const [r, p] of liveRules('ea')) {
+    if (fresh.has(p.id) || !holds(r, p) || !r.ws.some(w => reaches(w, p, c))) continue;
+    if (r.un) return false;   // its controller may let this one count last
+    tapped = true;
+  }
+  return tapped;
+}
+/* How many counters really go on a card when n are put there: "that many plus one" first, then "twice that many". ef: an effect puts them (Doubling
+   Season asks for that). skip: cards that enter at the same time. Counters put on by hand are not changed. */
+function countersPut(c, name, n, ef = true, skip = null) {
+  let plus = 0, times = 1, half = false;
+  for (const [r, p] of liveRules('cx')) {
+    if (skip?.has(p.id) || r.ef && !ef || r.c && r.c !== name.toLowerCase() || r.by && (r.by === 'y') !== (sideOf(p) === sideOf(c)) || !reaches(r.w, p, c)) continue;
+    if (r.a) plus += r.a; else if (r.half) half = true; else times *= r.x;
+  }
+  n = (n + plus) * times;
+  return half ? Math.floor(n / 2) : n;
+}
+function putCounters(c, name, n) {
+  if (!n) return;
+  if (name === '+1/+1') c.counters += n;
+  else if (name === '-1/-1') c.counters -= n;
+  else { const k = Object.keys(c.custom).find(x => x.toLowerCase() === name.toLowerCase()) || cap(name); c.custom = { ...c.custom, [k]: (c.custom[k] || 0) + n }; }
+}
 /* Cards that came onto the battlefield during the change. A change of controller makes a card sick again, but does not "enter". */
 function arrivals(prev) {
   const out = [];
@@ -3451,7 +3600,7 @@ function arrivals(prev) {
     if (waiting(c)) continue;
     const was = prev.cards[c.id];
     const cameIn = !was || was.commander && was.section === 'Commander' && !was.onField;
-    if (cameIn) out.push(c.id);
+    if (cameIn) { out.push(c.id); if (c.came === undefined) EV.first.push(c.id); }
     if (cameIn || was.field !== c.field) { c.arr = !EV.settled?.has(c.id); c.atk = false; c.blk = null; delete c.atap; }
     if (cameIn) { c.dmg = 0; delete c.dtd; }
     if (cameIn && !isEmblem(c)) { c.came = S.seq; addDid(sideOf(c), { v: 'came', ...cardMark(c) }); }

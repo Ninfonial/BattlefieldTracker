@@ -91,7 +91,7 @@ function stripNode(i) {
     el('div', { class: 'stripleft' },
       el('div', { class: 'striptools' },
         on ? btn(S.mull[i] !== null && hand.length ? `Keep ${hand.length}?` : `Hand ${hand.length}`, () => handView(i), { class: 'zonebtn handbtn' + (S.mull[i] !== null && hand.length ? ' ask' : '') }) : null,
-        btn(el('span', {}, 'Untap', el('span', { class: 'long' }, ' all')), () => untapField(i), { class: 'untapbtn', title: 'Untap all', 'aria-label': `Untap all on ${S.fields[i].name}'s field` })),
+        el('div', { class: 'untaprow' }, btn(el('span', {}, 'Untap', el('span', { class: 'long' }, ' all')), () => untapField(i), { class: 'untapbtn', title: 'Untap all', 'aria-label': `Untap all on ${S.fields[i].name}'s field` }), autoButton(i))),
       on ? handFan(i) : el('div', { class: 'zremove', data: { drop: 'remove' } }, 'Remove')),
     on ? zpile(i, 'lib', 'Library', lib.length, lib.length ? top ? cardImage(stub(top, i)) : cardBack() : null,
       { ...openOn(() => tapLibrary(i)), title: 'Click to draw, hold to open, right-click for more', 'aria-label': `Library: ${lib.length}`, data: lib.length ? { src: 'lib', i, at: 0 } : { i } }) : null,
@@ -281,7 +281,7 @@ function topButtons(i, amount, bottom = false) {
     change(() => { EV.quiet = true; put(S.zones.lib[i].splice(0, k)); }, `${S.fields[i].name}: top ${k} to ${word}`);
     toast(`Top ${k} to ${word}`);
   };
-  return [btn('To graveyard', move('graveyard', l => l.forEach(o => addToPile('grave', i, stub(o, i)))), { class: 'danger' }),
+  return [btn('To graveyard', move('graveyard', l => l.forEach(o => bury('grave', i, stub(o, i)))), { class: 'danger' }),
     btn('To exile', move('exile', l => l.forEach(o => addToPile('exile', i, stub(o, i)))), { class: 'exilebtn' }),
     btn('To hand', move('hand', l => { S.zones.hand[i].push(...l); plainArt(l); }), { class: 'zonebtn' }),
     bottom ? btn('To library bottom', move('library bottom', l => S.zones.lib[i].push(...l)), { class: 'zonebtn' }) : null,
