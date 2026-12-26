@@ -18,7 +18,8 @@ Out of the box it tracks the **battlefield only**. Life, commander damage, playe
 - **A card strip on every field**: graveyard, exile and command zone as piles you drag cards to and from, plus a hand fan and a library when you switch them on.
 - **Large card preview** while you point at a card with a mouse or a stylus.
 - **Commander zone** for up to two commanders, with commander tax.
-- **Cards enter as they say**: tapped, with their counters, doubled when something doubles them.
+- **Cards enter as they say**: tapped, with their counters, doubled when something doubles them, and with the tokens they make.
+- **What a spell costs now**: discounts and taxes are counted in the symbols above your hand and on your commander.
 - **Rules helpers**: zero-toughness deaths, the legend rule (LEG badge), planeswalker loyalty, devotion gods, phasing, monarch.
 - **Face-down cards** for morphs and manifests you can't see yet.
 - **Select, box-select and right-click** for acting on many cards at once.
@@ -70,7 +71,7 @@ Every field's header is one row: the player's dot and name (♛ on the monarch),
 ### Work with a card
 - **Point at a card** with a mouse, or hold a stylus just above it, to see it large on the other side of the screen. Works in windows too. Card backs and face-down cards stay hidden.
 - **Double-tap a card** (or double-click) to tap or untap it.
-- **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Remove.
+- **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Blink, Remove.
 - **Press, hold a moment, then drag** to move a card to another field or section, or onto a pile in the strip.
 - **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind. Dropped on something already attached (say an Aura on a creature's Equipment), it goes on the creature underneath.
 - **Attachments are tucked**: the card keeps its size, and each attachment shows as a tab in its color with its name written sideways (cut short) on the card's right edge (along the bottom, name across, when tapped); up to four tabs, the 📎 badge under the name has the count. Another player's Aura or Equipment has a red edge and its owner's dot. Tap a tab or the 📎 badge to list them (point at a row to see the card, tap it to open it, or Detach); drag a tab to pull that card off.
@@ -82,7 +83,7 @@ Along the bottom of every field, from left to right: the hand, the library, the 
 
 - **Drop a card on a pile** to send it there. From the field, the graveyard means *destroy* (indestructible cards ask first). From the hand it is a *discard*. A card always goes to its owner's pile, and that pile lights up.
 - **Drag a card out** of the hand, off the top of a pile, or out of an open pile window. Drop an Aura from the hand on a permanent to attach it.
-- **Point at** a hand card to lift it and see it large. Its mana cost is shown above it.
+- **Point at** a hand card to lift it and see it large. The symbols above it are **what it costs now**, with discounts (Pearl Medallion, The Wind Crystal, Goblin Warchief) and taxes (Thalia, Grand Arbiter) from every field. A changed number has a green ring when it is cheaper, a red one when it is dearer; the enlarged card says why. Nothing is paid for you.
 - **Hand**, **Untap** and **Alerts** sit left of the library: the hand count opens the hand, Alerts the list of that player's *enters* and *dies* alerts.
 - **Click the library** to draw a card. **Hold** it for half a second to open it.
 - **Click** any other pile or a hand card to open it. **Right-click** a hand card, or the library, for a menu: draw X, look at or move the top X, random card, play with the top card revealed, and more.
@@ -93,10 +94,11 @@ Along the bottom of every field, from left to right: the hand, the library, the 
 - While the library is off, a **Remove** slot appears in the strip during a drag.
 
 ### Commanders
-The last place in the strip is the command zone. Drag a commander out to the field and back, and use **− / +** above it for commander tax.
+The last place in the strip is the command zone. Drag a commander out to the field and back, and use **− / +** above it for commander tax. The symbols on the card are what it costs now, tax and discounts included.
 
 ### When things die
 - **Destroy** sends cards to the owner's graveyard; **Exile** to their exile pile. Both work per card, per field and for the whole table. Emblems are never affected.
+- **Blink** (**C**) exiles cards and returns them at once, for Displacer Kitten, Brago and the like: untapped, without counters, on their owner's field, and their *enters* abilities happen again. Auras on them go to the graveyard, a token does not come back, a commander comes back to the field. **Blink until end step** (enlarged card or right-click menu) keeps them in exile until the next end step; with the phase tracker that is when you reach End, at the latest when the turn ends. **Blink, other side up** is there for cards that transform. By hand: a counter some of these cards add, and keeping a card you had taken.
 - **Remove** deletes a card without a pile (bounced cards, mistakes).
 - Tokens vanish when they leave the battlefield, and commanders return to the command zone.
 - Open a pile to return cards to any field, move cards between graveyard and exile, or add counters. **Sort** in the window's head shows the cards by type (the default), newest or oldest first, name or mana value; it only changes the view (the pile keeps the order cards arrived in) and is remembered on this device.
@@ -130,15 +132,16 @@ Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even 
 | **X** | Make a token copy | **Ctrl+1 / Ctrl+3** | All counters up / down one |
 | **G** | To graveyard | **Ctrl+2** | Double all counters |
 | **E** | To exile | **Alt+1 / Alt+3** | Power up / down |
-| **R** | Remove | **Alt+2 / Alt+4** | Toughness up / down |
+| **C** | Blink: exile, then return | **Alt+2 / Alt+4** | Toughness up / down |
+| **R** | Remove | **O** | Flip a coin |
 | **Z** | Turn face down / up | **Ctrl+Z / Ctrl+Y** | Undo / Redo |
 | **F** | Flip a double-faced card | **W** | Draw lines |
 | **U** | Untap all, active player | **Ctrl+A** | Select all |
-| **N** | Create a token | **O** | Flip a coin |
-| **1 – 8 / 9 / 0** | One player full size / the active player / all | **[ / ]** | Smaller / bigger cards |
+| **N** | Create a token | **[ / ]** | Smaller / bigger cards |
+| **1 – 8 / 9 / 0** | One player full size / the active player / all | **M** | Open / fold the active player's mana tracker ¹ |
 | **Shift+G / Shift+E** | View graveyard / exile | **I** | List of shortcuts |
-| **Y** | Full screen follows the active player | **M** | Open / fold the active player's mana tracker ¹ |
-| **Q** | Next phase ¹ | **K** | Send to the stack ¹ |
+| **Y** | Full screen follows the active player | **K** | Send to the stack ¹ |
+| **Q** | Next phase ¹ | | |
 | **D / S / V / P** | Draw, shuffle, view library, look at the top ¹ | **H / L / B** | To hand, library top, library bottom ¹ |
 
 ¹ Only while that feature is switched on.
@@ -189,7 +192,7 @@ Always there:
   - **Attack:** draw a line (**W**, or *Draw line…*) from your creature to a player's field or a planeswalker. It attacks and taps (not with vigilance). A tapped or just-arrived creature gives a warning.
   - **Block:** draw a line from a defending creature to an attacker. The attacker's line now ends at its blocker(s); flying and menace give a warning.
   - **Damage:** each line shows how much damage it will deal (first strike / double strike, trample, deathtouch count). With several blockers or trample, tap the dashed number to assign the damage by hand; when an attacker without trample has two or more blockers, an **Assign damage** button shows beside Next as well.
-  - **Resolve damage** (Next in the Damage step): when a blocked creature with trample has a choice, the **Assign damage** window comes first, already filled in: lethal damage to each blocker, the rest to the player. Change it with − / +, **All here** (everything on one blocker) or **Extra to …** (the filled-in split again), or just accept it. It warns when a blocker gets less than lethal while damage tramples over. Then: life (with Life totals on), commander damage (with Commander damage on), loyalty, damage marked on creatures (💥), lifelink. One Undo step. Creatures and planeswalkers with lethal damage are listed with **Destroy**; nothing is moved by itself. **Damage doublers** count: Mjölnir, Hammer of Thor, Furnace of Rath, Gratuitous Violence, Fiery Emancipation (×3) and others multiply combat damage, two of them together ×4. Damage is assigned first and multiplied after, so the Assign damage window shows “deals ×2”. Creatures stop counting as attacking or blocking then, so a bonus like The Muckslinger Gang's is back in Main 2.
+  - **Resolve damage** (Next in the Damage step): when a blocked creature with trample has a choice, the **Assign damage** window comes first, already filled in: lethal damage to each blocker, the rest to the player. Change it with − / +, **All here** (everything on one blocker) or **Extra to …** (the filled-in split again), or just accept it. It warns when a blocker gets less than lethal while damage tramples over. Then: life (with Life totals on), commander damage (with Commander damage on), loyalty, damage marked on creatures (💥), lifelink. One Undo step. Creatures and planeswalkers with lethal damage are listed with **Destroy**; nothing is moved by itself. **Damage doublers** count: Mjölnir, Hammer of Thor, Furnace of Rath, Gratuitous Violence, Fiery Emancipation (×3) and others multiply combat damage, two of them together ×4. Damage is assigned first and multiplied after, so the Assign damage window shows “deals ×2”. **Prevented damage** shows as 0 and does nothing else either: Iroas, Dolmen Gate, Fog Bank, Glacial Chasm, a part of it with Urza's Armor or Guardian Seraph, and protection (*protection from red*). Lethal damage still has to be assigned to a protected blocker. Leyline of Punishment, Questing Beast and others that say damage can't be prevented count too. By hand: Fog and other effects of one turn, and cards that do something with the prevented damage (Vigor). Creatures stop counting as attacking or blocking then, so a bonus like The Muckslinger Gang's is back in Main 2.
   - **Infect, wither and toxic**: infect gives players poison instead of taking life, infect and wither put -1/-1 counters on creatures, toxic adds its poison to the damage. The line then reads *☠ 3* or *3 ☠1*. Poison is not life lost. If Player counters is off, the first poison switches it on.
   - A creature that deals combat damage to the **monarch** makes its controller the monarch.
   - Click a combat line to take that attack or block back. Marked damage clears when the turn ends, and so does **💥 damage this turn**: a number beside each player's life total for what that player lost this turn. Tap it for the creatures that did it (life and commander damage taken off by hand count too). Mark damage by hand in the enlarged card.
@@ -221,10 +224,12 @@ Always there:
 | **Effect badge** (bottom left of a card) | Effects from other cards. Tap the card to see each effect, its color and its source. |
 | **Enters tapped** | Cards that say so come in tapped, also because of another card (Authority of the Consuls, Kismet). *"Unless you control …"* is checked on the field. A land that asks you to pay life or reveal a card comes in untapped: tap it yourself if you don't pay. |
 | **Enters with counters** | Fixed numbers are put on by the app, Vanishing, Fading and Modular too. X, *for each* and *if* are yours to add. |
-| **Doublers** | Doubling Season, Parallel Lives, Hardened Scales, Chatterfang and others count for the counters a card enters with, a planeswalker's starting loyalty, and the tokens you add with a card's own **Makes** or **Copies** button. What you type under **+ Token** or tap on a counter stays as you entered it. |
+| **Tokens of their own** | A card that says *When this enters, create …* makes its tokens by itself, from the first time, without an alert: Goblin Instigator, Siege-Gang Commander, landfall like Sapling Nursery. *Dies* abilities do the same (Doomed Traveler). *“If you control another Elf”* and the like is checked first: not met, no tokens; when the app cannot know (kicked), you get an alert instead. Still yours: *you may*, X and *for each*, copies, a choice, several different tokens at once. |
+| **Loops** | When what the app does by itself sets itself off again, it runs once, stops and asks how many more times, with what one round does. **Run** does that many (at most 100, or 500 new cards) as one Undo step and does not ask again; **Stop here** leaves it. Something that happens only once never asks. |
+| **Doublers** | Doubling Season, Parallel Lives, Hardened Scales, Chatterfang and others count for the counters a card enters with, a planeswalker's starting loyalty, and the tokens you add with a card's own **Makes** or **Copies** button. What you type under **+ Token** or tap on a counter stays as you entered it. **Life gain** the same way: The Wind Crystal, Rhox Faithmender, Leyline of Hope and others count for lifelink, *Always do it* and *Apply*; life you enter yourself stays as typed. |
 | **Sagas** | A chapter badge (*II / III*, gold on the last one). A lore counter comes as it enters and in each of your first main phases (without the phase tracker: as your turn starts). The **M1** chip shows the chapter's text. After the last chapter, sacrifice or flip it yourself. |
 | **Alerts** | When something enters or dies and a card cares, a box comes up at the top of the field of the player whose card it is (*Soul Warden saw Grizzly Bears enter*, or *Elvish Visionary: ETB* for its own ability). It closes after 12 seconds, or when you tap it anywhere beside its buttons. The **Alerts** button under Untap lists that player's last 50, newest first, with the number that is new; tap a line to open the card. Reminders for a step use the same box, on the active player's field, but are not in the list. |
-| **Always do it** | A button on an *enters* or *dies* alert whose effect is fixed: life for you, life from each opponent, or a +1/+1 counter on the card itself (Soul Warden, Zulaport Cutthroat, Champion of the Parish). It is done at once, and from then on without an alert, with a line in the log. Remembered on this device; the enlarged card has a tick to stop it. |
+| **Always do it** | A button on an *enters* or *dies* alert whose effect is fixed: life for you, life from each opponent, or a +1/+1 counter on the card itself (Soul Warden, Zulaport Cutthroat, Champion of the Parish). It is done at once, and from then on without an alert, with a line in the log. Remembered on this device; the enlarged card has a tick to stop it. Tokens need no button: see *Tokens of their own*. |
 | **Undying, persist** | The creature comes back by itself with its counter. Commanders go to the command zone as always. |
 | **Exalted** | When exactly one creature attacks, it gets its +1/+1 as you leave the Attack step (without the phase tracker: after Pick attackers). |
 | **Exile it instead** | With Rest in Peace, Leyline of the Void, Dauthi Voidwalker and others, cards go to exile instead of the graveyard: destroyed, discarded, milled or from the stack. A creature exiled this way did not die, so it gives no "dies" alerts. |

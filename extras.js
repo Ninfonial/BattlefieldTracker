@@ -614,53 +614,161 @@ const BY_ITSELF = 'battlefield-byitself-v1';
 let byItself = new Set((() => { try { const l = JSON.parse(localStorage.getItem(BY_ITSELF)); return Array.isArray(l) ? l : []; } catch { return []; } })());
 function setByItself(o, on) { on ? byItself.add(o) : byItself.delete(o); writeStore(BY_ITSELF, [...byItself]); }
 const lifeOf = a => !!(a.g || a.l || a.m || a.a);
-// Life needs somewhere to be kept.
-const mayAct = a => !lifeOf(a) || uses('life');
+// Life needs somewhere to be kept. Tokens come all the same (v47).
+const mayAct = a => !!a.t || !lifeOf(a) || uses('life');
 const foesOf = side => playersIn().filter(j => j !== side);
 /* What it comes to, in words. */
 function actText(a, side) {
   const foes = foesOf(side), out = [];
   if (a.t) out.push(`create ${a.t.n > 1 ? `${a.t.n} × ` : ''}${a.t.nm}`);
   if (a.c) out.push(`${a.c.n > 1 ? `${a.c.n} ` : ''}+1/+1 counter${a.c.n > 1 ? 's' : ''}${!a.c.w ? '' : a.c.w.s === 'h' ? ' on its creature' : ' on each'}`);
-  if (a.g) out.push(`${S.fields[side].name} +${a.g}`);
-  if (a.m) out.push(`${S.fields[side].name} −${a.m}`);
-  if (a.l) out.push(foes.length ? `${foes.map(j => S.fields[j].name).join(', ')} −${a.l}` : 'no opponents');
-  if (a.a) out.push(`each player −${a.a}`);
-  return cap(out.join(', '));
+  if (uses('life')) {
+    if (a.g) { const { n, why } = lifeGain(side, a.g); out.push(`${S.fields[side].name} +${n}${why.length ? ` (${why.join(', ')})` : ''}`); }
+    if (a.m) out.push(`${S.fields[side].name} −${a.m}`);
+    if (a.l) out.push(foes.length ? `${foes.map(j => S.fields[j].name).join(', ')} −${a.l}` : 'no opponents');
+    if (a.a) out.push(`each player −${a.a}`);
+  }
+  return out.length ? cap(out.join(', ')) : '';
 }
 /* Another player's life. PlayCommander sends it, because only their device changes it. */
 function drain(j, n, src) { S.fields[j].life -= n; addLost(j, { s: src.n, sf: src.side, si: src.id, n, k: 'trig' }); }
 /* Used inside change(). src: { id, n: name, side }. Tokens are made by the caller. */
 function doAct(a, src) {
   const f = S.fields[src.side], card = S.cards[src.id];
-  if (a.g) { f.life += a.g; addDid(src.side, { v: 'gain' }, a.g); }
-  if (a.m || a.a) { const n = (a.m || 0) + (a.a || 0); f.life -= n; addLost(src.side, { s: src.n, sf: src.side, si: src.id, n, k: 'trig' }); }
-  if (a.l || a.a) for (const j of foesOf(src.side)) drain(j, a.l || a.a, src);
+  if (uses('life')) {
+    if (a.g) { const { n } = lifeGain(src.side, a.g); f.life += n; addDid(src.side, { v: 'gain' }, n); }
+    if (a.m || a.a) { const n = (a.m || 0) + (a.a || 0); f.life -= n; addLost(src.side, { s: src.n, sf: src.side, si: src.id, n, k: 'trig' }); }
+    if (a.l || a.a) for (const j of foesOf(src.side)) drain(j, a.l || a.a, src);
+  }
   if (a.c && card) {
     dropFx();
     const on = !a.c.w ? [card] : Object.values(S.cards).filter(t => t.field < S.players && inPlay(t) && !isEmblem(t) && reaches(a.c.w, card, t));
     on.map(t => [t, countersPut(t, '+1/+1', a.c.n)]).forEach(([t, n]) => putCounters(t, '+1/+1', n));
   }
 }
+/* ---------- loops (v47) ----------
+   Everything the app does by itself waits in EV.acts, with the chain of effects that led to it: [key, key, …], a key being one ability of one card under one
+   player (by oracle id, because every new token is another card). EV.why: the chain that brought a card in, so what it sets off, or its death, belongs to it.
+   When an ability is about to go off because of its own earlier effect, one cycle is done: it goes to EV.loops instead, and a window asks how many more
+   (askLoop). EV.allow: how often one ability may be in a chain. Five creatures at once are five chains, not a loop.
+   LOOP_MOST cycles and LOOP_CARDS new cards at a time, so the tablet does not freeze. */
+const LOOP_MOST = 100, LOOP_CARDS = 500;
+const causeOf = id => EV?.why.get(id) || EV?.chain || [];
+const actKey = x => `${x.o}|${x.side}|${JSON.stringify(x.act)}`;
+function queueAct(x, chain = []) {
+  const key = actKey(x);
+  if (chain.filter(k => k === key).length >= EV.allow) EV.loops.push({ ...x, key, chain });
+  else EV.acts.push({ ...x, key, chain: [...chain, key] });
+}
+/* Which of a card's tokens an effect means: by name, and by size when several have that name. Without a link on the card: the only saved token of that name and size. */
+function tokenOf(list, t) {
+  const same = list.filter(y => y.n.toLowerCase() === t.nm.toLowerCase()), size = y => t.p === undefined || y.f[0].p === t.p && y.f[0].h === t.h;
+  const hit = same.find(size) || same[0];
+  if (hit) return hit;
+  const all = CardDB.search(t.nm, true, 60).filter(y => y.n.toLowerCase() === t.nm.toLowerCase() && size(y) && !/^Emblem\b/.test(y.f[0].t));
+  return all.length === 1 ? all[0] : null;
+}
+function planAct(x) {
+  const all = tokensAt(x.o);
+  if (!all) return { need: x.o };
+  const hit = tokenOf(all, x.act.t);
+  return hit ? planTokens(hit, x.side, x.act.t.n) : { missing: 1 };
+}
+/* One round of waiting effects. Used inside change(), by settle(). */
 function runActs() {
-  const said = new Map();
-  for (const x of EV.acts.splice(0)) {
-    if (x.act.c && !S.cards[x.id]) continue;
-    doAct(x.act, x);
-    const k = `${x.n}: ${actText(x.act, x.side)}`;
-    said.set(k, (said.get(k) || 0) + 1);
+  const said = new Map(), say = k => said.set(k, (said.get(k) || 0) + 1);
+  const round = EV.acts.splice(0);
+  EV.chain = round.reduce((best, x) => (x.chain?.length || 0) > best.length ? x.chain : best, []);
+  for (const x of round) {
+    if (x.back) { comeBack([{ ...x.back, chain: x.chain.slice(0, -1) }]); continue; }
+    if (x.act.c && !x.act.t && !S.cards[x.id]) continue;
+    let text = null;
+    if (x.act.t) {
+      const plan = planAct(x);
+      if (plan.need) { EV.later.push(x); continue; }   // asked for after this change (tokensLater)
+      if (plan.missing) { (EV.missing ??= new Set()).add(`${x.n}: ${x.act.t.nm} was not found, add it with + Token.`); continue; }
+      if (EV.made + plan.list.reduce((n, y) => n + y.n, 0) > LOOP_CARDS) { EV.full = true; EV.acts.length = EV.loops.length = 0; break; }
+      const rest = actText({ ...x.act, t: null }, x.side);
+      text = `create ${planText(plan.list)}${plan.why.length ? ` (${plan.why.join(', ')})` : ''}${rest ? `, ${rest}` : ''}`;
+      doAct(x.act, x);
+      for (const id of tokensInner(plan.list, x.side)) {
+        if (x.act.t.tp) S.cards[id].tapped = true;
+        EV.why.set(id, x.chain); EV.backIds.add(id); EV.made++;
+      }
+      plan.lost.forEach(l => (EV.missing ??= new Set()).add(`${l}.`));
+    } else { text = actText(x.act, x.side); doAct(x.act, x); }
+    EV.ran.set(x.key, { n: x.n, text });
+    EV.deep = Math.max(EV.deep || 0, x.chain?.filter(k => k === x.key).length || 0);
+    say(`${x.n}: ${text}`);
   }
   said.forEach((n, k) => note(n > 1 ? `${k} (×${n})` : k));
+}
+/* Tokens nobody looked up yet (a tablet asks Scryfall once for each): they follow a moment later, in the same Undo step. step: that step. */
+async function tokensLater(list, step, allow = 0) {
+  for (let k = 0; k < 8; k++) {
+    const need = new Set(list.map(x => planAct(x).need).filter(Boolean));
+    if (!need.size) break;
+    await Promise.all([...need].map(lookTokens));
+  }
+  if (!history_.some(h => h.id === step)) return;   // undone meanwhile
+  const top = history_.at(-1).id === step;
+  change(() => { if (allow) { EV.allow = allow; EV.asked = true; } EV.acts.push(...list); });
+  if (!top || history_.at(-2)?.id !== step) return;
+  history_.pop();
+  const l = S.log.pop();
+  if (S.log.length) S.log.at(-1).m += ` · ${l.m}`; else S.log.push(l);
+  JOIN = {};
+  commit();
+}
+/* The window after one cycle. ev: the change that found it. Drawn once the caller is done, or its own window would close it. */
+function askLoop(ev) {
+  const items = ev.loops, keys = new Set(items.flatMap(x => x.chain.slice(x.chain.lastIndexOf(x.key))));
+  const rows = [...keys].map(k => ev.ran.get(k)).filter(Boolean);
+  setTimeout(() => loopDialog(items, rows), 0);
+}
+function loopDialog(items, rows) {
+  const names = [...new Set(rows.map(r => r.n))].join(', ');
+  const input = el('input', { type: 'number', min: 1, max: LOOP_MOST, value: 1, inputmode: 'numeric', 'aria-label': 'How many more times' });
+  const value = () => Math.min(LOOP_MOST, Math.max(1, Math.floor(Number(input.value)) || 1)), nudge = d => () => { input.value = Math.min(LOOP_MOST, Math.max(1, value() + d)); };
+  const go = () => { const n = value(); closeOverlay(); runLoop(items, n, names); };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); go(); } });
+  const stop = btn('Stop here', closeOverlay, { class: 'cancel', id: 'loopstop' });
+  openId = null;
+  overlay('center', el('div', { class: 'dialog loopdlg', role: 'dialog', 'aria-label': 'This repeats' }, el('h2', {}, 'This repeats'),
+    el('ul', { class: 'looprows' }, ...rows.map(r => el('li', {}, el('b', {}, r.n), ` ${cap(r.text)}`))),
+    el('p', {}, 'It ran once. How many more times?'),
+    el('div', { class: 'amount quantity' }, btn('−', nudge(-1), { 'aria-label': 'Fewer times' }), input, btn('+', nudge(1), { 'aria-label': 'More times' }),
+      ...[10, LOOP_MOST].map(n => btn(`×${n}`, () => { input.value = n; }, { 'aria-label': `${n} times` }))),
+    el('div', { class: 'confirmrow' }, stop, btn('Run', go, { class: 'add', id: 'loopgo' })),
+    el('small', { class: 'hint' }, `At most ${LOOP_MOST} times or ${LOOP_CARDS} new cards at once.`)));
+  stop.focus();
+}
+/* n more cycles, as one Undo step. Then it stops without asking again. */
+function runLoop(items, n, names) {
+  let full = false, deep = 0;
+  change(() => { EV.allow = n; EV.asked = true; EV.acts.push(...items.map(x => ({ ...x, chain: [x.key] }))); const ev = EV; setTimeout(() => { full = ev.full; deep = ev.deep || 0; toast(full ? `Stopped: more than ${LOOP_CARDS} new cards.` : deep && deep < n ? `It ended by itself after ${deep} more.` : `Ran ${n} more time${n === 1 ? '' : 's'}.`, 4000); }, 0); }, `Loop: ${names} ×${n}`);
 }
 /* "Always do it" on an alert: does it now, and from now on without asking. */
 function alwaysDo(a) {
   setByItself(a.o, true);
-  change(() => { for (let k = 0; k < a.times; k++) EV.acts.push({ id: [...a.from][k % a.from.size], o: a.o, n: a.name, side: a.by, act: a.act }); });
+  change(() => { for (let k = 0; k < a.times; k++) queueAct({ id: [...a.from][k % a.from.size], o: a.o, n: a.name, side: a.by, act: a.act }, a.chain || []); });
   toast(`${a.name}: done, and from now on by itself. Its card has a tick to stop that.`, 4000);
+}
+/* v47: life gained through the app itself ("If you would gain life, you gain twice that much"): plus one first, then twice, as with counters. What is typed
+   or tapped stays as it is. */
+function lifeGain(i, n) {
+  let plus = 0, times = 1;
+  const why = [];
+  if (n > 0) for (const [r, p] of liveRules('lg')) {
+    if (sideOf(p) !== i || r.low && !(uses('life') && S.fields[i].life <= r.low)) continue;
+    if (r.a) plus += r.a; else times *= r.x;
+    why.push(face(p).n);
+  }
+  return { n: (n + plus) * times, why: tally(why) };
 }
 /* The tick on the enlarged card. */
 function byItselfRow(c) {
-  if (c.fd || waiting(c) || !ownBoard(sideOf(c)) || !rulesOf(c).some(r => r.k === 'ev' && r.act && !r.q)) return null;
+  if (c.fd || waiting(c) || !ownBoard(sideOf(c)) || !rulesOf(c).some(r => r.k === 'ev' && r.act && !r.act.t && !r.q)) return null;
   const tick = el('input', { type: 'checkbox', id: 'byitself' });
   tick.checked = byItself.has(c.o);
   tick.addEventListener('change', () => setByItself(c.o, tick.checked));
@@ -688,8 +796,7 @@ async function applyAct(x, ids) {
     const side = sideOf(x.c), t = x.act.t, name = face(x.c).n;
     let plan = null;
     if (t) {
-      const list = (await CardDB.tokensFor(x.c.o)).list.filter(y => y.n.toLowerCase() === t.nm.toLowerCase());
-      const hit = list.find(y => t.p === undefined || y.f[0].p === t.p && y.f[0].h === t.h) || list[0];
+      const hit = tokenOf((await CardDB.tokensFor(x.c.o)).list, t);
       if (!hit) return toast(`${t.nm} was not found: add it with + Token.`, 4000);
       plan = await tokenPlan(hit, side, t.n * ids.length);
     }
@@ -704,6 +811,80 @@ async function applyAct(x, ids) {
     }, `${name}: ${plan ? planText(plan.list) : actText(x.act, side)}`);
     toast(`${name}: ${plan ? `${planText(plan.list)} added${plan.why.length ? ` (${plan.why.join(', ')})` : ''}${plan.lost.length ? `. ${plan.lost.join('. ')}` : ''}` : actText(x.act, side)}`, 3000);
   } finally { applying = false; }
+}
+
+/* ---------- what a spell costs now (v47) ----------
+   Read from the board (cards.js costOf): Pearl Medallion, The Wind Crystal, Thalia. Only shown: nothing is paid. For a card in a hand and for a commander in the
+   command zone (with its tax). First what makes it dearer, then the discounts; generic discounts never touch colored mana, colored ones take that color first and
+   then generic mana, unless the card says "only the amount of colored mana" (rules 118.7a, 118.7c). Gives null for a card without a mana cost, else
+   { mc: symbols, was, d: -1 cheaper / 0 / 1 dearer, why: [text], over: discount left for {X} }. */
+function costRules() {
+  if (COSTS) return COSTS;
+  const zone = Object.values(S.cards).filter(c => c.field < S.players && waiting(c) && !isOut(c));   // Eminence works from there too
+  return (COSTS = [...liveRules('co'), ...zone.flatMap(c => printedRules(c).filter(r => r.k === 'co' && r.em).map(r => [r, c]))]);
+}
+function spellFits(r, p, o, e, i) {
+  const f = e.f[0], mc = (e.f.map(x => x.mc).find(Boolean) || '').split('//')[0], main = (f.t || '').split('//')[0], types = pileTypes({ o, faces: e.f });
+  const subs = (main.split('—')[1] || '').trim().toLowerCase().split(/\s+/).filter(Boolean), tribe = w => !!e.cl && !LAND_OR_OBJECT.some(x => forms(w).includes(x)) || subs.some(t => forms(w).includes(t));
+  const seen = (e.kw || []).includes('devoid') ? '' : [...new Set((mc.match(/[WUBRG]/g) || []))].join(''), col = seen || (e.f.length === 1 && !(e.kw || []).includes('devoid') ? e.c || '' : seen);
+  const has = one => (one.t || []).every(t => types.includes(t)) && (one.b || []).every(tribe) && !(one.n || []).some(t => types.includes(t)) && (!one.c || (one.c === 'C' ? !col : col.includes(one.c)))
+    && (!one.mc || col.length > 1) && (!one.l || /\bLegendary\b/.test(main)) && (!one.hi || /\bLegendary\b/.test(main) || types.includes('Artifact') || subs.includes('saga'))
+    && (!one.pm || types.some(t => !['Instant', 'Sorcery', 'Kindred'].includes(t)));
+  if (r.fs && !r.fs.some(has)) return false;
+  const by = (v, [n, how]) => how > 0 ? v >= n : v <= n;
+  if (r.mv && !by(e.m, r.mv) || r.pt && !(num(f.p) && by(Number(f.p), r.pt)) || r.tp && !(num(f.p) && num(f.h) && Number(f.h) > Number(f.p))) return false;
+  if (r.kw && !(e.kw || []).includes(r.kw) || r.adv && !/\bAdventure\b/.test(e.f.map(x => x.t).join(' '))) return false;
+  if (r.sh && !(e.cl || subtypesOf(p).some(t => !LAND_OR_OBJECT.includes(t) && tribe(t)))) return false;
+  if (r.ct && !(p.ctype && (types.includes(p.ctype) || chooserRule(p)?.ty === 'cr' && tribe(p.ctype)))) return false;
+  return true;
+}
+function costTimes(k, p, o, i) {
+  const mine = sideOf(p), who = k.p === 'O' ? playersIn().filter(j => j !== mine) : [mine];
+  if (k.sz) { const c = k.of === 'h' ? p.host && S.cards[p.host] : p; return c ? Math.max(0, sizeOf(c, k.sz) ?? 0) : 0; }
+  if (k.v) return who.reduce((n, j) => n + (amountFor(k.v, j)?.[0] || 0), 0);
+  if (k.pc) return S.fields[mine].pc?.[k.pc] || 0;
+  if (k.cw) return Object.values(S.cards).filter(c => c.field < S.players && inPlay(c) && !isEmblem(c) && sideOf(c) === i && reaches(k.cw, p, c)).length;
+  if (k.nm) return S.piles.grave[mine].filter(r => r.o === o).reduce((n, r) => n + r.count, 0);
+  return amountOf(k, p, p);
+}
+function costNow(o, i, card = null) {
+  const e = CardDB.info(o), was = (e?.f.map(f => f.mc).find(Boolean) || '').split('//')[0].trim();
+  if (!was) return null;
+  let generic = 0, had = false;
+  const xs = [], cols = [], why = [];
+  for (const [, x] of was.matchAll(/\{([^}]+)\}/g)) { if (/^\d+$/.test(x)) { generic += Number(x); had = true; } else (/^[XYZ]$/.test(x) ? xs : cols).push(x); }
+  const first = generic, start = cols.length;
+  let less = 0;
+  const off = [];
+  if (card?.tax) { generic += card.tax; why.push(`tax +${card.tax}`); }
+  for (const [r, p] of costRules()) {
+    const mine = sideOf(p) === i;
+    if (r.by === 'y' && !mine || r.by === 'o' && mine || r.off && i === S.active || r.x && card && p.id === card.id || !holds(r, p) || !spellFits(r, p, o, e, i)) continue;
+    const n = r.per ? costTimes(r.per, p, o, i) : 1;
+    if (!n) continue;
+    if (r.col) {
+      if (r.d > 0) cols.push(...r.col.repeat(n)); else off.push([r.col.repeat(n), r.only]);
+      why.push(`${face(p).n} ${r.d > 0 ? '+' : '−'}${[...r.col.repeat(n)].map(x => `{${x}}`).join('')}`);
+    } else {
+      if (r.d > 0) generic += r.g * n; else less += r.g * n;
+      why.push(`${face(p).n} ${r.d > 0 ? '+' : '−'}${r.g * n}`);
+    }
+  }
+  for (const [list, only] of off) for (const x of list) {
+    let at = cols.indexOf(x);
+    if (at < 0) at = cols.findIndex(y => y.split('/').includes(x));
+    if (at >= 0) cols.splice(at, 1); else if (!only) less++;
+  }
+  const over = xs.length ? Math.max(0, less - generic) : 0;
+  generic = Math.max(0, generic - less);
+  const total = generic + cols.length - first - start, order = 'WUBRG', sorted = cols.length > start ? cols.sort((a, b) => order.indexOf(a) - order.indexOf(b)) : cols;
+  const mc = [...xs, ...(generic || had && !xs.length && !cols.length || !xs.length && !cols.length ? [generic] : []), ...sorted].map(x => `{${x}}`).join('');
+  return { mc, was, d: total < 0 || over ? -1 : total > 0 ? 1 : 0, why, over };
+}
+/* The line on the enlarged card: only when something changes the cost. */
+function costLine(k) {
+  if (!k?.why.length) return null;
+  return el('p', { class: 'where costline' }, 'Costs ', el('span', { class: 'costpips', role: 'img', 'aria-label': k.mc }, ...nowPips(k)), ' now: ', k.why.join(', '), k.over ? `. ${k.over} less for X too` : '', '.');
 }
 
 /* ---------- exalted (v45) ----------
@@ -786,6 +967,7 @@ function setStep(i) {
   const [, key, parts] = STEPS[i];
   if (left <= ATTACK_STEP && i > ATTACK_STEP) exaltedNow();   // v45
   if (i > DAMAGE_STEP) combatOver();   // v41
+  if (i === END_STEP) blinkBack();   // v47
   // v29: going past Damage another way than Next leaves the fight on the board; offer to resolve it.
   if (i > DAMAGE_STEP && combatPending()) addNotice('Combat damage was not resolved.', { label: 'Resolve', run: () => resolveAsking(drawSteps) });
   if (!key || !mayRemind() || phaseDone(key, parts)) return;
@@ -1224,6 +1406,7 @@ function zoneCard(i, zone, at, back) {
     el('div', { class: 'pilebig' }, cardImage(s, true)),
     el('div', { class: 'panel' }, el('h2', {}, s.n),
       el('p', { class: 'where' }, `${S.fields[i].name} · ${zone === 'hand' ? 'hand' : 'library'}`),
+      zone === 'hand' ? costLine(costNow(o, i)) : null,
       btn('To field', go('field'), { class: 'add' }),
       btn('To field, tapped', go('field', { tapped: true })),
       many ? btn('To another field…', () => layerDialog(() => zoneCard(i, zone, at, back), `${s.n}: which field?`, fieldChoices(i, f => go('field', { field: f })()))) : null,
@@ -1744,7 +1927,7 @@ const SHORTCUTS = [
   ['Turn and view', [['Space', 'End turn'], ['Q', 'Next phase', 'phases'], ['U', 'Untap all, active player'], ['1 – 8', 'Show one player full size'], ['9', 'Show the active player full size'], ['Y', 'Full screen follows the active player (on / off)'], ['0', 'Show all players'], ['[  ]', 'Smaller / bigger cards'], ['M', 'Open / fold the active player’s mana tracker', 'mana'],
     ['Shift+G', 'View graveyard *'], ['Shift+E', 'View exile *'], ['N', 'Create a token *'], ['O', 'Flip a coin'], ['I', 'This list'], ['Esc', 'Close, or clear the selection']]],
   ['Cards under the mouse, or selected', [['T', 'Tap / untap'], ['F', 'Flip a double-faced card'], ['Z', 'Turn face down / up'], ['X', 'Make a token copy'], ['W', 'Draw lines, then click a card or a player’s field'], ['K', 'To the stack (also from the hand)', 'stack'],
-    ['G', 'To graveyard'], ['E', 'To exile'], ['R', 'Remove'], ['H', 'To hand', 'library'], ['L', 'To library top', 'library'], ['B', 'To library bottom', 'library'], ['Ctrl+A', 'Select all *']]],
+    ['G', 'To graveyard'], ['E', 'To exile'], ['C', 'Blink: exile, then return'], ['R', 'Remove'], ['H', 'To hand', 'library'], ['L', 'To library top', 'library'], ['B', 'To library bottom', 'library'], ['Ctrl+A', 'Select all *']]],
   ['Counters, power and toughness', [['J', 'Counters window'], ['+  −', '+1/+1 or -1/-1 counter'], ['Ctrl+1 / 3', 'All counters up / down'], ['Ctrl+2', 'Double all counters'], ['Alt+1 / 3', 'Power up / down'], ['Alt+2 / 4', 'Toughness up / down']]],
   ['Library', [['D', 'Draw *', 'library'], ['S', 'Shuffle *', 'library'], ['V', 'View library *', 'library'], ['P', 'Look at the top cards *', 'library']]],
   ['Undo', [['Ctrl+Z', 'Undo'], ['Ctrl+Y', 'Redo']]]

@@ -22,7 +22,8 @@ const CardDB = (() => {
   // 19 reads the "if …" of reminders (`needOf`), draw step and main phase triggers, and whose turn a step is more exactly (`turnOf`, `quotedTurn`).
   // 20 reads what changes how a card enters (tapped, with counters), becoming the monarch, "exile it instead", and token and counter doublers (`arrivalOf`).
   // 21 reads what keeps a player in the game (`stayOf`) and simple effects the app can carry out (`actOf`).
-  const SCHEMA = 21;
+  // 22 reads what changes the cost of spells (`costOf`), life gain doublers, prevented damage (`shieldOf`), and tokens made by "enters" / "dies" abilities.
+  const SCHEMA = 22;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -814,6 +815,184 @@ const CardDB = (() => {
     }
     return [];
   }
+  /* ---------- v47: what spells cost ----------
+     "White spells you cast cost {1} less to cast." (Pearl Medallion, The Wind Crystal), and taxes (Thalia, Sphere of Resistance).
+       co   d: -1 less, 1 more; g: that much generic mana; col: colored symbols ("WB"; only: never more than the cost has of them); by: whose spells, 'y' its
+            controller's, 'o' opponents', 'a' everybody's; fs: which spells, any of these: { t types, b subtypes, c color ('C' colorless), n not that type,
+            mc, l, hi, pm }; pt / tp / mv / kw / adv: power, toughness above power, mana value, keyword, has an Adventure; ct: of the chosen type; sh: shares
+            a creature type with this card; per: times that amount (countOf, or { v, p } life or cards this turn, { pc } player counters, { sz, of } power, { cw }
+            permanents of the one who casts it, { nm } cards with its name in the graveyard); if: conditions; off: not in the caster's own turn; em: also from the command zone
+     Not read: only the first or second spell, spells cast from elsewhere, face-down spells, "that target …", a chosen name, one turn. */
+  const SPELL_ADJ = { legendary: ['l', 1], historic: ['hi', 1], permanent: ['pm', 1], multicolored: ['mc', 1], colorless: ['c', 'C'] };
+  function spellsOf(text) {
+    const out = [];
+    for (const item of text.replace(/\bspells?\b/gi, ' ').split(/\s*,\s*(?:and|or)\s+|\s*,\s*|\s+(?:and\/or|and|or)\s+/i)) {
+      const one = {};
+      for (const word of item.trim().split(/\s+/).filter(Boolean)) {
+        const lw = word.toLowerCase(), non = lw.replace(/^non-?/, '');
+        if (/^(?:an?|each|other|that's)$/.test(lw)) continue;
+        if (CARD_NOUNS[lw]) (one.t ??= []).push(CARD_NOUNS[lw]);
+        else if (COLOR_WORDS[lw]) one.c = COLOR_WORDS[lw];
+        else if (SPELL_ADJ[lw]) one[SPELL_ADJ[lw][0]] = SPELL_ADJ[lw][1];
+        else if (non !== lw && CARD_NOUNS[non]) (one.n ??= []).push(CARD_NOUNS[non]);
+        else if (/^[A-Z][A-Za-z'-]+$/.test(word) && isSubtype(word)) (one.b ??= []).push(word);
+        else return null;
+      }
+      if (Object.keys(one).length) out.push(one);
+    }
+    return out;
+  }
+  function costOf(line) {
+    let s = unword(line).replace(/\.$/, '');
+    const r = { k: 'co' };
+    const cut = (re, fn = () => true) => { const m = s.match(re); if (!m) return null; const ok = fn(m); if (ok) s = (s.slice(0, m.index) + s.slice(m.index + m[0].length)).trim(); return ok ? m : null; };
+    if (/["§]/.test(s) || /^Max speed\b/i.test(line)) return null;
+    if (cut(/\. This effect reduces only the amount of colored mana you pay$/i)) r.only = 1;
+    if (cut(/^As long as ~ is in the command zone or on the battlefield, /i)) r.em = 1;
+    cut(/ and can't be countered$/i);
+    cut(/ and abilities your opponents activate cost .+$/i);
+    const conds = [];
+    if (cut(/^During your turn, /i)) conds.push({ k: 'turn' });
+    if (cut(/^During turns other than yours, /i)) conds.push({ k: 'turn', no: 1 });
+    if (cut(/ during your turn(?= costs? )/i)) conds.push({ k: 'turn' });
+    if (cut(/ except during its controller's turn$/i)) r.off = 1;
+    const cond = s.match(/^As long as ([^,]+), (.+)$/i) || s.match(/^(.+) as long as ([^,]+)$/i);
+    if (cond) {
+      const [text, rest] = /^As long as/i.test(s) ? [cond[1], cond[2]] : [cond[2], cond[1]];
+      const gy = text.match(/^there are (\w+) or more ([A-Z]\w+) cards in your graveyard$/), list = gy && numberOf(gy[1]) ? [{ k: 'num', c: { gy: 'y', tb: gy[2] }, n: numberOf(gy[1]) }] : condsOf(text);
+      if (!list) return null;
+      conds.push(...list); s = rest;
+    }
+    if (conds.length) r.if = conds;
+    const m = s.match(/^(.+?) costs? ((?:\{[^}]+\})+) (less|more) to cast(?: for each (.+)|, where X is (.+)| if it has (\w+))?$/i);
+    if (!m) return null;
+    const syms = [...m[2].matchAll(/\{([^}]+)\}/g)].map(x => x[1]);
+    r.d = /^less$/i.test(m[3]) ? -1 : 1;
+    if (syms.length === 1 && (/^\d+$/.test(syms[0]) || syms[0] === 'X' && m[5])) r.g = syms[0] === 'X' ? 1 : Number(syms[0]);
+    else if (syms.every(x => /^[WUBRG]$/.test(x))) r.col = syms.join('');
+    else return null;
+    if (m[6]) r.kw = m[6].toLowerCase();
+    // How many times over.
+    const per = m[4] || m[5];
+    if (per) {
+      const t = per.trim();
+      let p;
+      if ((p = t.match(/^(~|equipped creature|enchanted creature)'s power$/i))) r.per = { sz: 'p', of: p[1] === '~' ? 's' : 'h' };
+      else if (/^(?:the amount of|1) life you(?:'ve)? gained this turn$/i.test(t)) r.per = { v: 'gain', p: 'y' };
+      else if (/^(?:the amount of|1) life your opponents have lost this turn$/i.test(t)) r.per = { v: 'lost', p: 'O' };
+      else if (/^card your opponents have drawn this turn$/i.test(t)) r.per = { v: 'drew', p: 'O' };
+      else if ((p = t.match(/^(\w+) counter you have$/i))) r.per = { pc: p[1].toLowerCase() };
+      else if ((p = t.match(/^(\w+) its controller controls$/i)) && TYPE_NOUNS[p[1].toLowerCase()]) r.per = { cw: { s: 'a', t: [TYPE_NOUNS[p[1].toLowerCase()]] } };
+      else if (/^card with the same name as that spell in your graveyard$/i.test(t)) r.per = { nm: 1 };
+      else { const c = countOf(t.replace(/^the number of /i, '')); if (!c || c.of === 't' || c.col) return null; r.per = c; }
+    }
+    // Whose spells, and which.
+    let who = m[1].trim();
+    if (/\b(?:first|second|next|target|this|face-down|chosen name|from|don't own|exiled|enchanted player)\b/i.test(who)) return null;
+    const take = (re, fn) => { const x = who.match(re); if (!x) return; if (fn) fn(x); who = (who.slice(0, x.index) + ' ' + who.slice(x.index + x[0].length)).replace(/\s+/g, ' ').trim(); };
+    r.by = 'a';
+    take(/ you cast\b/i, () => { r.by = 'y'; }); take(/ your opponents cast\b/i, () => { r.by = 'o'; }); take(/ a player casts\b/i);
+    if (/^each other\b/i.test(who)) return null;
+    if (/^other /i.test(who)) { r.x = 1; who = who.slice(6); }
+    take(/ of the chosen type\b/i, () => { r.ct = 1; });
+    take(/ that share a creature type with ~/i, () => { r.sh = 1; });
+    take(/ that have an Adventure\b/i, () => { r.adv = 1; });
+    take(/ with mana value (\d+) or (greater|less)\b/i, x => { r.mv = [Number(x[1]), /^g/i.test(x[2]) ? 1 : -1]; });
+    take(/ with power (\d+) or (greater|less)\b/i, x => { r.pt = [Number(x[1]), /^g/i.test(x[2]) ? 1 : -1]; });
+    take(/ with toughness greater than its power\b/i, () => { r.tp = 1; });
+    take(/ with (flying|flash)\b/i, x => { r.kw = x[1].toLowerCase(); });
+    who = who.replace(/^each spell that's /i, '').replace(/^(?:each|all) /i, '');
+    if (/\bspells?\b/i.test(who) === false && !/^each spell/i.test(m[1])) return null;
+    if (/\b(?:with|that|of|for)\b/i.test(who)) return null;
+    const fs = spellsOf(who);
+    if (!fs) return null;
+    if (fs.length) r.fs = fs;
+    return r;
+  }
+  /* v47: "If you would gain life, you gain twice that much life instead." x: times, a: that much more; low: only at that much life or less. */
+  function gainOf(line) {
+    const m = unword(line).match(/^If you would gain life(?: while you have (\w+) or less life)?, you gain (?:(twice) that much life|that much life plus (\w+)) instead\.$/i);
+    if (!m) return null;
+    const low = m[1] ? numberOf(m[1]) : null, a = m[3] ? numberOf(m[3]) : null;
+    return m[1] && !low || m[3] && !a ? null : { k: 'lg', ...(m[2] ? { x: 2 } : { a }), ...(low ? { low } : {}) };
+  }
+  /* ---------- v47: combat damage that is prevented ----------
+       pv   to: what it is dealt to, any of 'y' (this card's controller), 'p' (any player) and groups w; by: only from those creatures (bk: the ones it blocks, bb: the ones
+            that block it); n: only that much of it, 'half' (rounded up), but: all but that much, max: only when it is that much or less; per: n times that amount;
+            if: conditions, pty: with a full party. Without n, but or max: all of it
+       np   damage that can't be prevented: from the creatures w, or all of it
+     Not read: cards that do something with the prevented damage (Vigor, Phantom Nantuko), one turn, noncombat damage only, a chosen color or name. */
+  function dealersOf(text) {
+    const t = text.trim();
+    if (/^creatures blocking it$/i.test(t)) return { bb: 1 };
+    if (/^creatures it's blocking$/i.test(t)) return { bk: 1 };
+    if (/^(?:~|enchanted creature|equipped creature)$/i.test(t)) return { by: whoOf(t) };
+    const w = subjectOf(noArticle(t).replace(/^an? /i, '').replace(/\bartifact sources?\b/i, 'artifact creatures').replace(/^artifact$/i, 'artifact creatures').replace(/\bcreature sources?\b/i, 'creatures').replace(/\bsources?\b/i, 'creatures'));
+    return w ? { by: w } : null;
+  }
+  function takersOf(text) {
+    const out = [];
+    for (let part of text.split(/\s+(?:or|and)\s+(?=(?:an?|another|creatures?|permanents?|other|~)\b)/i)) {
+      part = part.trim();
+      if (/^you$/i.test(part)) out.push('y');
+      else if (/^a player$/i.test(part)) out.push('p');
+      else {
+        const w = /^(?:~|equipped creature|enchanted creature)$/i.test(part) ? whoOf(part) : subjectOf(part.replace(/^another /i, 'other ').replace(/^an? /i, ''));
+        if (!w) return null;
+        out.push(w);
+      }
+    }
+    return out;
+  }
+  function shieldOf(line) {
+    let s = unword(line).replace(/^Immune — /, '').replace(/\.$/, ''), m;
+    if (/["§]/.test(s)) return [];
+    // The last sentence may be about something else ("Players can't gain life. Damage can't be prevented.").
+    for (const part of s.split(/\.\s+/)) {
+      if (/^(?:Combat )?damage can't be prevented$/i.test(part)) return [{ k: 'np' }];
+      if ((m = part.match(/^(?:Combat )?damage that would be dealt by (.+) can't be prevented$/i))) { const w = m[1] === '~' ? { s: 's' } : subjectOf(m[1]); return w ? [{ k: 'np', w }] : []; }
+    }
+    if (/\bnoncombat\b|\bthis turn\b|\bchosen\b|\bspells?\b/i.test(s)) return [];
+    const r = { k: 'pv' }, conds = [];
+    const turn = () => conds.push({ k: 'turn' });
+    if (/^During your turn, /i.test(s)) { s = up(s.slice(18)); turn(); }
+    if (/ during your turn$/i.test(s)) { s = s.slice(0, -17); turn(); }
+    if ((m = s.match(/^As long as ([^,]+), (.+)$/i))) {
+      if (/^you have a full party$/i.test(m[1])) r.pty = 1;
+      else {
+        const each = /^you control a permanent of each color$/i.test(m[1]) ? 'WUBRG'.split('').map(c => ({ k: 'num', c: { w: { s: 'y', c } }, n: 1 })) : null;
+        const at = m[1].match(/^an? (.+ you control) is attacking$/i), w = at && subjectOf(at[1]);
+        const list = each || (w ? [{ k: 'num', c: { w: { ...w, atk: 1 } }, n: 1 }] : at ? null : condsOf(m[1].replace(/^~ is /i, 'it is ')));
+        if (!list) return [];
+        conds.push(...list);
+      }
+      s = up(m[2]);
+    }
+    if (conds.length) r.if = conds;
+    // ----- all of it
+    if ((m = s.match(/^prevent all (?:combat )?damage that ~ would deal to (.+)$/i))) { const to = takersOf(m[1]); return to ? [{ ...r, to, by: { s: 's' } }] : []; }
+    if ((m = s.match(/^prevent all (?:combat )?damage that would be dealt (.+)$/i))) {
+      let x;
+      const t = m[1];
+      if ((x = t.match(/^to and dealt by (.+)$/i))) { const to = takersOf(x[1]), by = dealersOf(x[1]); return to && by ? [{ ...r, to }, { ...r, to: ['p', { s: 'a', any: [{}] }], ...by }] : []; }
+      if ((x = t.match(/^by (.+)$/i))) { const by = dealersOf(x[1]); return by ? [{ ...r, to: ['p', { s: 'a', any: [{}] }], ...by }] : []; }
+      if ((x = t.match(/^to (.+?)(?: by (.+))?$/i))) { const to = takersOf(x[1]), by = x[2] ? dealersOf(x[2]) : {}; return to && by ? [{ ...r, to, ...by }] : []; }
+      return [];
+    }
+    // ----- a part of it
+    m = s.match(/^If (.+?) would deal (?:combat )?damage to (.+?), prevent (?:(\d+|X|half|all but \d+) (?:of )?)?that damage(?:, rounded up)?(?:, where X is (.+))?$/i);
+    const few = !m && s.match(/^If (.+?) would deal (\d+) or less damage to (.+?), prevent that damage$/i);
+    if (!m && !few) return [];
+    const [src, dst] = few ? [few[1], few[3]] : [m[1], m[2]];
+    if (!few && !m[3]) return [];   // "prevent that damage" and nothing else is only read with an amount
+    const by = /^a (?:source|creature)$/i.test(src.trim()) ? {} : dealersOf(src), to = takersOf(dst);
+    if (!by || !to) return [];
+    if (few) return [{ ...r, to, ...by, max: Number(few[2]) }];
+    if (/^all but/i.test(m[3])) return [{ ...r, to, ...by, but: Number(m[3].match(/\d+/)[0]) }];
+    if (/^half$/i.test(m[3])) return [{ ...r, to, ...by, n: 'half' }];
+    if (m[3] === 'X') { const c = m[4] && countOf(m[4].replace(/^the number of /i, '')); return c && c.of !== 't' ? [{ ...r, to, ...by, n: 1, per: c }] : []; }
+    return [{ ...r, to, ...by, n: Number(m[3]) }];
+  }
   /* ---------- v45: losing the game ----------
        cl   its controller can't lose. lf: only not for having 0 or less life; op: its controller's opponents can't; h: the controller of the creature it is on;
             att: only while it is attached to a creature; if: conditions
@@ -860,6 +1039,14 @@ const CardDB = (() => {
       } else return null;
     }
     return Object.keys(out).length ? out : null;
+  }
+  /* v47: an effect that creates tokens and nothing the app cannot do. A token with an ability of its own in quotes (Eldrazi Skyspawner) is read without
+     that: the card list has the real token. */
+  function madeOf(text) {
+    if (!/\bcreates?\b/i.test(text)) return null;
+    const t = text.replace(/ and "[^"]*"\.?$/, '.').replace(/ (?:with|and) "[^"]*"\.?$/, '.').replace(/\. (?:It has|They have) "[^"]*"$/i, '.').replace(/(tokens?) with ([a-z, ]+?),? and "[^"]*"\.?$/i, '$1 with $2.');
+    const a = actOf(t);
+    return a?.t ? a : null;
   }
   /* One sentence of an ongoing ability. True when all of it was understood. */
   function readSentence(sentence, quotes, add) {
@@ -962,8 +1149,13 @@ const CardDB = (() => {
       if (ev) {
         // Becoming the monarch is carried out (v44): no "enters" alert for it.
         // v45: life for fixed amounts, or +1/+1 counters on this card: it can be done by itself.
-        const does = ev.full && actOf(unword(line).replace(/^(?:When|Whenever) [^,]+, /i, '')), act = does && !does.t && !does.c?.w ? { act: does } : {};
-        if (!entry.some(r => r.k === 'em')) ev.rules.forEach(r => add({ fi, ...r, ...act }));
+        // v47: named tokens too, always by itself, and with a requirement ("if you attacked this turn", nd). One that cannot be read is checked by hand (q).
+        const said_ = unword(line).replace(/^(?:When|Whenever) [^,]+, /i, ''), self = ev.rules.length && ev.rules.every(r => r.self && !r.ws);
+        const need = said_.match(/^if (.+?), (?=(?:create|you|each|put)\b)(.+)$/i), makes = need && madeOf(need[2]), nd = makes && needOf(need[1], { it: self ? 's' : null });
+        const does = !need && (ev.full ? actOf(said_) : null) || !need && madeOf(said_), act = makes ? nd ? { act: makes, nd } : { q: 1 } : does && !does.c?.w ? { act: does } : {};
+        // "enters or attacks" (Grave Titan): only the entering half. "enters untapped" stays an alert. ob: "one or more": once for all that come together.
+        const part = !ev.full && /^[^,]+? enters?(?: the battlefield)? (?:or|and) /i.test(unword(line)), ob = act.act && /^(?:When|Whenever) one or more\b/i.test(unword(line)) ? { ob: 1 } : {};
+        if (!entry.some(r => r.k === 'em')) ev.rules.forEach(r => add({ fi, ...r, ...(ev.full || part && r.e === 'e' ? { ...act, ...ob } : {}) }));
         open.covered = ev.full; open.missed = !ev.full;
       }
       const said = line.split('~').join(name), apply = applyOf(line);
@@ -987,6 +1179,11 @@ const CardDB = (() => {
       const back = reflectOf(line), dd = damageOf(line);
       if (back) add({ fi, ...back, tx: said });
       if (dd) { add({ fi, ...dd }); continue; }
+      // v47
+      const cost = later ? null : costOf(line), gain = later ? null : gainOf(line), shield = later ? [] : shieldOf(line);
+      if (cost) { add({ fi, ...cost }); continue; }
+      if (gain) { add({ fi, ...gain }); continue; }
+      if (shield.length) { shield.forEach(r => add({ fi, ...r })); continue; }
       if (entry.length) open.covered = true;
       if (entry.some(r => ['ea', 'xi', 'tt', 'cx', 'ai'].includes(r.k))) continue;
       // "Create a token that's a copy of equipped creature" (Helm of the Host), of "this creature" granted by an Aura (Splinter Twin),
@@ -1032,6 +1229,9 @@ const CardDB = (() => {
         if (cols.length && cols.every(Boolean) && n > 0) add({ fi, k: 'dev', c: cols.join(''), n });
         continue;
       }
+      // "As ~ enters, choose artifact, creature, enchantment, instant, or sorcery." (Cloud Key)
+      const five = line.match(/^As ~ enters, choose ([a-z, ]+)\.$/i);
+      if (five && !pickedType && five[1].split(/,\s*(?:or\s+)?|\s+or\s+/).every(x => CARD_NOUNS[x.trim()])) { pickedType = true; add({ fi, k: 'ct', ty: 'cd' }); continue; }
       // "As ~ enters, choose a creature type." plus what follows: a +N/+N bonus for the chosen type (possibly per counter on the card),
       // and a counter snapshot ("enters with a fellowship counter on it for each creature you control of the chosen type").
       if (/\bchoose an? (creature|card|basic land|land) type\b/i.test(line) || /\bof the chosen type\b/i.test(line)) {
@@ -1636,6 +1836,11 @@ const CardDB = (() => {
 
   /* ---------- tokens made by a card ---------- */
   const makesTokens = oracle => !!byOracle.get(oracle)?.tk?.length;
+  /* The same list at once, when every token was looked up before in this session; else null (v47). */
+  function tokensNow(oracle) {
+    const links = byOracle.get(oracle)?.tk || [];
+    return links.every(([id]) => tokenById.has(id)) ? [...new Map(links.map(([id]) => [tokenById.get(id).o, tokenById.get(id)])).values()] : null;
+  }
   async function tokensFor(oracle) {
     const links = byOracle.get(oracle)?.tk || [];
     // Looked up before on this device. A newer rules reader asks again.
@@ -1681,7 +1886,7 @@ const CardDB = (() => {
   const rulesFor = (oracle, faceIndex = 0) => schema < MIN_RULES ? [] : (ruleBy.get(oracle) || []).filter(r => r.fi === faceIndex);
 
   return { load, download, importFile, search, viaName: card => via.get(card) || null, matchName, forgetName, matchedNames, printedOf,
-    get printedNames() { return aliases.names.length; }, creatureTypes, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics, byName, textOf, rulings, printings,
+    get printedNames() { return aliases.names.length; }, creatureTypes, tokensNow, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics, byName, textOf, rulings, printings,
     traffic: readTraffic, clearTraffic: () => { try { localStorage.removeItem(TRAFFIC); } catch {} },
     get hasText() { return cards.length > 0 && schema >= 14; },
     get hasRules() { return cards.length > 0 && schema >= MIN_RULES; },

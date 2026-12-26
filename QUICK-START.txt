@@ -44,7 +44,7 @@ counter and graveyard. Life, mana, library and more are optional: see
 ------------------------
  - DOUBLE-TAP a card to tap or untap it.
  - TAP a card to enlarge it. Buttons there: Tap/Untap, Counters, Add copy,
-   Attach to..., Phase, Destroy, Exile, Remove.
+   Attach to..., Phase, Destroy, Exile, Blink, Remove.
  - PRESS, HOLD a moment, then DRAG to move a card to another field,
    section or pile.
  - Drop a card on a creature to attach an aura or equipment. It shows as a
@@ -56,6 +56,8 @@ counter and graveyard. Life, mana, library and more are optional: see
 6. WHEN THINGS DIE
 ------------------
  - Destroy = graveyard. Exile = exile pile. Remove = gone, no pile.
+ - Blink = exile it and return it at once (new again), or at the next end
+   step.
  - Or drag a card onto the graveyard or exile pile at the bottom of a
    field. Drag the top card off a pile to bring it back, or click the
    pile to see all of it.
@@ -88,6 +90,11 @@ counter and graveyard. Life, mana, library and more are optional: see
  - Duplicate legendary permanents get a red "LEG" badge. Tick "Not a
    legendary" for copies, or tap "Keep this one".
  - Planeswalkers and battles start at their printed loyalty/defense.
+ - A card that makes tokens when it enters or dies makes them by itself. If
+   something would repeat forever, the app stops after one round and asks
+   how many more.
+ - The symbols above your hand show what a card costs now (green ring =
+   cheaper, red ring = dearer).
  - Phase (card, or the field's ... menu): dims cards and removes their effects.
  - Monarch: ⋯ (in the field's header) → Become the monarch (one at a time).
  - Helm of the Host and similar cards have a "Token copy of..." button.
@@ -110,7 +117,7 @@ counter and graveyard. Life, mana, library and more are optional: see
    large on the other side of the screen.
  - Undo goes back 10 steps.
  - Keyboard: Space = end turn, T = tap, G = graveyard, E = exile,
-   K = to the stack, W = draw lines, Ctrl+Z = undo. Press I for the list.
+   C = blink, K = to the stack, W = draw lines, Ctrl+Z = undo. Press I for the list.
  - Unofficial fan tool. Card data and images from Scryfall.
    Magic: The Gathering is property of Wizards of the Coast.
 

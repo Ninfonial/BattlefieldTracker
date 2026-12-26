@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 46;
+const VERSION = 47;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -151,19 +151,14 @@ function change(fn, label, merge = null) {
   const last = history_.at(-1);
   const joined = joins(merge);
   const before = joined ? last.json : JSON.stringify(S);
-  EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map(), fell: new Map(), first: [], asis: new Set(), acts: [], again: [] };
+  EV = { moves: [], gone: new Set(), back: [], backIds: new Set(), alerts: new Map(), fell: new Map(), first: [], asis: new Set(), acts: [], again: [],
+    in: new Set(), home: new Set(), why: new Map(), chain: [], allow: 1, loops: [], later: [], ran: new Map(), made: 0 };   // v47: see extras.js "loops"
   fn();
-  dropFx();
   const prev = JSON.parse(before);
-  const entered = arrivals(prev);
-  asTheyEnter(EV.first);
-  normalize();
-  alertEntered(entered);
-  const died = stateBased();
-  if (died.length) normalize();
-  if (EV.acts.length) { runActs(); normalize(); }
+  const died = settle(prev);
   recordPiles(prev);
   const ev = EV; EV = null;
+  if (ev.missing) setTimeout(() => toast([...ev.missing].join(' '), 6000), 0);
   if (joined) { history_.pop(); S.log = JSON.parse(before).log; }
   else if (JSON.stringify(S) === before && !label) return;
   S.started ??= Date.now();
@@ -187,6 +182,24 @@ function change(fn, label, merge = null) {
   if (ev.back.length) msg.push(`Returned from exile: ${ev.back.join(', ')}. Check enter triggers.`);
   // After the caller's own message, so it is not lost.
   if (msg.length) setTimeout(() => toast(msg.join(' '), ev.back.length ? 6000 : undefined), 0);
+  if (ev.later.length) tokensLater(ev.later, history_.at(-1).id, ev.asked ? ev.allow : 0);
+  if (ev.loops.length && !ev.asked) askLoop(ev);
+}
+/* What follows from a change, until nothing more happens: cards that came in, what they set off, deaths by 0 toughness, effects the app carries out, and
+   what those bring in or kill in turn (v47; before that only one round). */
+function settle(prev) {
+  const died = [];
+  for (;;) {
+    dropFx();
+    const entered = arrivals(prev);
+    asTheyEnter(EV.first.splice(0));
+    normalize();
+    alertEntered(entered);
+    const gone = stateBased();
+    if (gone.length) { died.push(...gone); normalize(); }
+    if (EV.acts.length) runActs();
+    else if (!Object.keys(S.cards).some(id => !prev.cards[id] && !EV.in.has(id) && !waiting(S.cards[id]))) return died;
+  }
 }
 /* Swap the board for a saved one. Card size, seating, "Got it" marks, reminder chips and muted reminders are not part of history. */
 function restore(json) {
@@ -389,9 +402,9 @@ const NO_FLAGS = {};
 const flagKeys = flags => Object.keys(PHASES).filter(k => flags[k]);
 /* ---------- effects other cards hand out ----------
    Read from rules text each time the board is drawn, never stored on the cards, so they vanish with their source. */
-let FX = null, NA = null, naBusy = false;
+let FX = null, NA = null, naBusy = false, COSTS = null;   // COSTS: extras.js "what a spell costs now"
 /* Worked-out effects are thrown away whenever the board may have changed. */
-const dropFx = () => { FX = null; NA = null; LG = null; };
+const dropFx = () => { FX = null; NA = null; LG = null; COSTS = null; };
 /* kw: keyword → sources; dp, dt, pt: bonuses; sb: base P/T; set: counted P/T; q: quoted abilities; lk: keywords taken away;
    off: effects whose condition is not met now. */
 const blankFx = () => ({ kw: new Map(), dp: 0, dt: 0, lines: [], pt: [], off: [], q: [], lk: new Map() });
@@ -516,6 +529,7 @@ function amountOf(k, p, t) {
     const me = sideOf(p), owners = playersIn().filter(i => k.gy === 'a' || (k.gy === 'y') === (i === me));
     const recs = owners.flatMap(i => S.piles.grave[i]);
     if (k.types) return new Set(recs.flatMap(pileTypes)).size;
+    if (k.tb) return recs.reduce((n, r) => n + (new RegExp(`—.*\\b${k.tb}\\b`).test(r.faces?.[0]?.t || '') ? r.count : 0), 0);
     return recs.reduce((n, r) => n + (!k.ty || pileTypes(r).some(x => k.ty.includes(x)) ? r.count : 0), 0);
   }
   const it = k.of === 's' ? p : t;
@@ -1129,7 +1143,7 @@ function askType(ids, opts = {}) {
 /* ---------- graveyard and exile (one of each per player, identical cards counted together) ---------- */
 /* A pile entry is one kind of card with one set of counters: { o, n, faces, count, ct? }. */
 const ctKey = ct => JSON.stringify(Object.entries(ct || {}).filter(([, v]) => v > 0).sort());
-const recKey = r => `${r.o}|${ctKey(r.ct)}`;
+const recKey = r => `${r.o}|${ctKey(r.ct)}${r.bl ? `|b${r.bl.q}.${r.bl.n || 0}` : ''}`;   // bl: comes back at an end step (blink)
 const findRec = (zone, owner, key) => S.piles[zone][owner].find(r => recKey(r) === key);
 /* Tokens never go to a pile: they simply disappear. Cards always go to their owner, without counters. */
 function addToPile(zone, owner, card, amount = 1) {
@@ -1263,10 +1277,15 @@ function removeCards(ids, dest = null, why = null) {
    the command zone as before. Asked before anything leaves, done once everything has. */
 const v45Returns = ids => ids.map(id => S.cards[id]).filter(c => c && !c.token && !c.commander && !c.fd && !c.orig && isCreature(c)).map(c => {
   const how = hasKw(c, 'undying') && countersOn(c, '+1/+1') === 0 ? '+1/+1' : hasKw(c, 'persist') && countersOn(c, '-1/-1') === 0 ? '-1/-1' : null;
-  return how && { o: c.o, owner: c.owner, how };
+  return how && { o: c.o, owner: c.owner, how, n: face(c).n, chain: causeOf(c.id) };
 }).filter(Boolean);
 function comeBack(list) {
-  for (const { o, owner, how } of list) {
+  for (const { o, owner, how, n, chain } of list) {
+    const key = `${how}|${o}|${owner}`, name = how === '+1/+1' ? 'Undying' : 'Persist';
+    if (chain && EV) {
+      if (chain.filter(k => k === key).length >= EV.allow) { EV.loops.push({ key, chain, n, side: owner, back: { o, owner, how, n } }); continue; }
+      EV.ran.set(key, { n, text: `${name}: it comes back` });
+    }
     const rec = S.piles.grave[owner].filter(r => r.o === o && !Object.keys(r.ct || {}).length).sort((a, b) => (b.z || 0) - (a.z || 0))[0];
     if (!rec) continue;
     const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false, pn: rec.pn }, owner);
@@ -1274,9 +1293,10 @@ function comeBack(list) {
     dropFx();
     putCounters(c, how, countersPut(c, how, 1));
     c.group = newGroup(); joinPile(c);
-    note(`${how === '+1/+1' ? 'Undying' : 'Persist'}: back on the field (${S.fields[owner].name})`, face(c).n);
-    EV?.again.push(face(c).n);
+    note(`${name}: back on the field (${S.fields[owner].name})`, face(c).n);
+    if (!EV?.again.includes(face(c).n)) EV?.again.push(face(c).n);
     EV?.backIds.add(c.id);
+    EV?.why.set(c.id, [...(chain || []), key]);
   }
 }
 /* For the record of the turn (combat.js). A commander that would go to a graveyard died, even though it goes home. */
@@ -1294,7 +1314,7 @@ function recordGone(c, to, sac = false, home = false, side = sideOf(c)) {
 function returnHeld(list) {
   for (const h of list) {
     const recs = S.piles.exile[h.owner].filter(r => r.o === h.o);
-    const rec = recs.find(r => !r.ct) || recs[0];
+    const rec = recs.find(r => !r.ct && !r.bl) || recs.find(r => !r.bl);
     if (!rec) continue; // it was moved out of exile by hand
     const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false, pn: rec.pn }, h.owner);
     takeFromPile('exile', h.owner, recKey(rec), 1);
@@ -1319,6 +1339,97 @@ function exileWith(srcId, id) {
     // If the source left at the same moment, the "returned" notice already says so.
     if (why || S.cards[srcId]) toast(why ? `${name} exiled. ${why}` : `${name} exiled until ${from} leaves.`, 4000);
   });
+}
+/* ---------- blink (v47): exile a card, then return it ----------
+   Displacer Kitten, Flickering Hound, Brago. By hand: the player picks the cards. A blinked card comes back as a new one on its owner's field: untapped, without
+   counters, damage and boosts, out of combat, and it enters. Its Auras go to the graveyard, its Equipment stays. A commander comes back to the field too, a token
+   does not. late: at the next end step (Astral Slide): the mark bl = { q: this turn, n: 1 when it is the end step already } lies on the pile record, or on a commander
+   in its command zone. other: with its other side up (Sagas), for cards that transform. */
+const END_STEP = 8;
+const canBlink = c => !!c && c.field < S.players && !isEmblem(c) && !waiting(c);
+/* The back of a card that transforms has no mana cost; that of a modal card has one, or is a land. */
+const turnsOver = c => { const f = c.faces || [], real = c.orig || c.hid; return !real && !c.fd && !c.token && f.length > 1 && !f[1].mc && (!/\bLand\b/.test(f[1].t || '') || (CardDB.info(c.o)?.kw || []).includes('transform')); };
+const blinkMark = () => ({ q: S.seq, ...(uses('phases') && stepNow() === END_STEP ? { n: 1 } : {}) });
+const blinkDue = (b, ending) => { const end = ending || uses('phases') && stepNow() === END_STEP; return b.n ? S.seq > b.q + 1 || S.seq > b.q && end : S.seq > b.q || end; };
+function blink(ids, how = {}) {
+  ids = ids.filter(id => canBlink(S.cards[id]));
+  if (!ids.length) return;
+  const ask = ids.filter(id => S.cards[id].fd && !S.cards[id].hid), picked = ids.some(id => sel.has(id));
+  const next = () => ask.length ? identifyThen(ask.shift(), next) : run();
+  const run = () => {
+    const list = ids.filter(id => S.cards[id]), names = list.map(id => face(S.cards[id]).n), gone = list.filter(id => S.cards[id].token);
+    let made = [];
+    change(() => { made = blinkInner(list, how); });
+    if (picked) { sel = new Set(); render(); }
+    const what = names.length > 1 ? `${names.length} cards` : names[0];
+    toast(`${what} ${how.late ? 'exiled until the end step' : `blinked${how.other ? ', other side up' : ''}`}.${gone.length ? ` ${gone.length > 1 ? 'Tokens do' : 'A token does'} not come back.` : ''}`, gone.length || how.late ? 3500 : undefined);
+    const pick = made.find(id => S.cards[id] && chooserRule(S.cards[id]));
+    if (pick) askType([pick]);
+  };
+  next();
+}
+/* Used inside change(). Gives the ids of the cards that are back. */
+function blinkInner(ids, { late = false, other = false } = {}) {
+  const list = ids.map(id => S.cards[id]).filter(Boolean).map(c => ({ id: c.id, o: (c.hid || c.orig || c).o, owner: c.owner, cmd: c.commander, lost: c.token || c.fd && !c.hid, name: c.hid ? c.hid.n : face(c).n }));
+  const said = EV.moves.length, names = new Set(list.filter(x => !x.lost).map(x => x.name)), made = [];
+  removeCards(list.map(x => x.id), 'exile');
+  EV.moves = EV.moves.filter(([label, name], k) => k < said || !(names.has(name) && /^(?:Exiled|Back to command zone) /.test(label)));
+  for (const x of list) {
+    if (x.lost) continue;
+    note(late ? `Exiled until the end step (${S.fields[x.owner].name})` : `Blinked (${S.fields[x.owner].name})`, x.name);
+    if (x.cmd) { if (late) S.cards[x.id].bl = blinkMark(); else made.push(cameHome(S.cards[x.id], other)); continue; }
+    const rec = newestExiled(x.owner, x.o);
+    if (!rec) continue;
+    if (late) markExiled(x.owner, rec); else made.push(fromExile(x.owner, rec, other));
+  }
+  return made;
+}
+const newestExiled = (owner, o) => S.piles.exile[owner].filter(r => r.o === o && !r.bl && !Object.keys(r.ct || {}).length).sort((a, b) => (b.z || 0) - (a.z || 0))[0];
+function markExiled(owner, rec, bl = blinkMark()) {
+  const next = { ...structuredClone(rec), count: 1, bl };
+  takeFromPile('exile', owner, recKey(rec), 1);
+  next.z = S.pz = (S.pz || 0) + 1;
+  const have = findRec('exile', owner, recKey(next));
+  if (have) { have.count++; have.z = next.z; } else S.piles.exile[owner].push(next);
+}
+/* One card of an exile pile record, back on its owner's field. */
+function fromExile(owner, rec, other = false) {
+  const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false, pn: rec.pn }, owner);
+  takeFromPile('exile', owner, recKey(rec), 1);
+  if (other && c.faces.length > 1) { c.face = 1; c.section = naturalSection(c); }
+  c.group = newGroup(); joinPile(c);
+  EV?.backIds.add(c.id);
+  return c.id;
+}
+function cameHome(c, other = false) {
+  c.onField = true; delete c.bl;
+  if (other && c.faces.length > 1) c.face = 1;
+  c.section = naturalSection(c); c.order = S.nextId++; c.ts = S.nextId++;
+  EV.home.add(c.id);
+  return c.id;
+}
+/* Cards whose end step has come. ending: the turn is about to pass. */
+function blinkBack(ending = false) {
+  const recs = [], cmds = Object.values(S.cards).filter(c => c.bl && waiting(c) && ownBoard(c.owner) && blinkDue(c.bl, ending));
+  for (let i = 0; i < S.players; i++) if (ownBoard(i)) recs.push(...S.piles.exile[i].filter(r => r.bl && blinkDue(r.bl, ending)).map(r => [i, r]));
+  if (!recs.length && !cmds.length) return false;
+  const names = [...recs.flatMap(([, r]) => Array(r.count).fill(r.n)), ...cmds.map(c => face(c).n)], made = [];
+  change(() => {
+    for (const c of cmds) made.push(cameHome(S.cards[c.id]));
+    for (const [i, r] of recs) for (let k = r.count; k > 0; k--) made.push(fromExile(i, r));
+  }, `Back at the end step: ${tally(names).join(', ')}`);
+  toast(`${tally(names).join(', ')} ${names.length > 1 ? 'are' : 'is'} back.`, 3000);
+  const pick = made.find(id => S.cards[id] && chooserRule(S.cards[id]));
+  if (pick) setTimeout(() => askType([pick]), 0);
+  return true;
+}
+/* The buttons on the enlarged card and in the menu. */
+function blinkButtons(cards, go, all = true) {
+  if (!cards.length || !cards.every(canBlink)) return [];
+  const ids = cards.map(c => c.id);
+  return [btn('Blink', go(() => blink(ids)), { class: 'exilebtn blinkbtn', title: 'Exile it, then return it' }),
+    all ? btn('Blink until end step', go(() => blink(ids, { late: true })), { class: 'exilebtn blinklate', title: 'Exile it, back at the next end step' }) : null,
+    all && cards.every(turnsOver) ? btn('Blink, other side up', go(() => blink(ids, { other: true })), { class: 'exilebtn blinkother', title: 'Exile it, then return it transformed' }) : null].filter(Boolean);
 }
 /* Back to the command zone by hand. Used inside change(). */
 function commandInner(id) {
@@ -1576,6 +1687,9 @@ function whoNext() {
 /* Ends the active player's turn. Boosts are cleared. "new" (haste) marks go now; "sick" marks go when their controller's turn starts.
    Boosts and notes "until X's next turn" end as X's turn starts. Cards marked to go back return to their owners. */
 function endTurn() {
+  clearNotices();
+  // Cards that are back at the end step, when the turn passes without the tracker reaching it. Their alerts stay over the change of turn.
+  if (blinkBack(true)) for (const box of alertBoxes.values()) for (const n of box.rows.children) n.stay = true;
   dropFx();
   const turn = whoNext(), from = S.active;
   let got;
@@ -2109,7 +2223,7 @@ function selActions(done, after) {
     b.push(btn('Note…', go(() => noteDialog(perm.map(c => c.id))), { class: 'notebtn' }));
     b.push(btn('Destroy', go(() => selRemove('grave')), { class: 'danger' }));
     b.push(btn('Sacrifice', go(() => selRemove('sac')), { class: 'sacbtn' }));
-    b.push(btn('Exile', go(() => selRemove('exile')), { class: 'exilebtn' }));
+    b.push(btn('Exile', go(() => selRemove('exile')), { class: 'exilebtn' }), ...blinkButtons(perm, go, !!after));
     if (uses('library')) for (const [dest, label] of [['hand', 'To hand'], ['top', 'Library top'], ['bottom', 'Library bottom']]) b.push(btn(label, go(() => binDrop(perm.map(c => c.id), dest)), { class: 'zonebtn' }));
   }
   if (l.length) {
@@ -2593,34 +2707,53 @@ function quantity() {
 
 /* ---------- v44: token doublers ----------
    For tokens a card makes by its own button. What is typed under + Token stays as typed. Gives [{ t: token, n }] and the cards that changed it. */
-async function tokenPlan(t, field, n) {
+/* The tokens a card makes, when they were looked up before; null means: ask first (CardDB.tokensFor). LOOKED: answers of this session, a rough one (offline) for a minute. */
+const LOOKED = new Map();
+const tokensAt = o => { const x = LOOKED.get(o); return x && x.till > Date.now() ? x.list : CardDB.tokensNow(o); };
+async function lookTokens(o) { const { list, approximate } = await CardDB.tokensFor(o); LOOKED.set(o, { list, till: approximate ? Date.now() + 60000 : Infinity }); }
+/* At once (v47), or { need: the card whose tokens have to be looked up first }. */
+function planTokens(t, field, n) {
   dropFx();
   let list = [{ t, n }];
   const why = [], lost = [], rules = liveRules('tt').filter(([r, p]) => r.s === 'a' || sideOf(p) === field);
   const fits = (r, x) => !r.w || (r.w === 'creature' || r.w === 'artifact' ? new RegExp(r.w, 'i').test((x.f[0].t || '').split('—')[0]) : x.n.toLowerCase() === r.w.toLowerCase());
-  const named = async (r, p) => {
-    const hit = (await CardDB.tokensFor(p.o)).list.find(x => x.n.toLowerCase() === r.nm.toLowerCase());
+  let need = null;
+  const named = (r, p) => {
+    const all = tokensAt(p.o);
+    if (!all) { need = p.o; return null; }
+    const hit = all.find(x => x.n.toLowerCase() === r.nm.toLowerCase());
     if (!hit) lost.push(`${face(p).n}: add ${r.nm} by hand`);
     return hit;
   };
-  for (const [r, p] of rules.filter(([r]) => r.as)) if (list.some(x => fits(r, x.t))) { const x = await named(r, p); if (x) { list = list.map(y => fits(r, y.t) ? { ...y, t: x } : y); why.push(face(p).n); } }
+  for (const [r, p] of rules.filter(([r]) => r.as)) if (list.some(x => fits(r, x.t))) { const x = named(r, p); if (x) { list = list.map(y => fits(r, y.t) ? { ...y, t: x } : y); why.push(face(p).n); } }
   for (const [r, p] of rules.filter(([r]) => r.nm && !r.as)) {
     const base = list.filter(x => fits(r, x.t)).reduce((k, x) => k + x.n, 0);
     if (!base) continue;
-    const x = await named(r, p);
+    const x = named(r, p);
     if (x) { list.push({ t: x, n: r.many ? base : 1 }); why.push(face(p).n); }
   }
+  if (need) return { need };
   for (const [r, p] of rules.filter(([r]) => r.x)) if (list.some(x => fits(r, x.t))) { list = list.map(x => fits(r, x.t) ? { ...x, n: x.n * r.x } : x); why.push(face(p).n); }
   const sum = new Map();
   for (const x of list) sum.has(x.t.o) ? sum.get(x.t.o).n += x.n : sum.set(x.t.o, { ...x });
   return { list: [...sum.values()], why: tally(why), lost };
 }
+async function tokenPlan(t, field, n) {
+  for (let k = 0; ; k++) {
+    const plan = planTokens(t, field, n);
+    if (!plan.need) return plan;
+    await lookTokens(plan.need);
+  }
+}
 /* Used inside change(). Returns their ids. */
 function tokensInner(list, field) {
   const ids = [];
+  normalize();
   for (const { t, n } of list) for (let i = 0; i < n; i++) {
-    const c = newCard({ o: t.o, n: t.n, faces: t.f, token: true }, field);
-    c.group = newGroup(); normalize(); joinPile(c);
+    const c = newCard({ o: t.o, n: t.n, faces: t.f, token: true }, field), last = S.cards[ids.at(-1)];
+    c.group = newGroup();
+    // The next one of the same kind goes on the stack of the last one while there is room (v47: a loop makes many).
+    if (i && last && members(last.group).length < MAX_PILE) c.group = last.group; else joinPile(c);
     ids.push(c.id);
   }
   return ids;
@@ -2709,7 +2842,7 @@ function destroyDialog(fieldList, where, dest = 'grave') {
 }
 
 /* ---------- viewing a pile ---------- */
-const counterChips = r => Object.entries(r.ct || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k} ×${v}`);
+const counterChips = r => [...(r.bl ? ['Until end step'] : []), ...Object.entries(r.ct || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k} ×${v}`)];
 function pileView(zone, owner) {
   const pile = S.piles[zone][owner];
   const total = pileTotal(zone, owner);
@@ -3226,6 +3359,8 @@ function showCard(id) {
     ...c.eot.map((b, k) => b.till === 'x' ? el('div', { class: 'noterow keptboost' }, el('span', {}, el('b', {}, boostText(b)), el('small', {}, ' until removed')),
       btn('✕', redo(() => change(() => { S.cards[id].eot.splice(k, 1); }, `${face(c).n}: boost removed (${boostText(b)})`)), { 'aria-label': `Remove boost ${boostText(b)}` })) : null),
     c.commander ? el('p', { class: 'where' }, `Commander · ${idle ? 'in command zone' : 'on field'} · tax +${c.tax}`) : null,
+    idle ? costLine(costNow(c.o, c.owner, c)) : null,
+    c.bl ? el('p', { class: 'where' }, 'Comes back to the field at the end step.') : null,
     c.commander ? btn(idle ? 'To field' : 'To command zone', redo(() => toggleCommander(id)), idle ? { class: 'add' } : {}) : null,
     c.commander && idle && uses('stack') ? btn('To the stack', () => { closeOverlay(); castCommander(id); }, { class: 'stackbtn' }) : null,
     c.commander && commandersOf(c.owner).length < MAX_COMMANDERS ? btn('Add partner', () => openSearch(c.owner, false, true), { class: 'add' }) : null,
@@ -3248,6 +3383,7 @@ function showCard(id) {
       solid ? btn('Sacrifice', () => { closeOverlay(); identifyThen(id, () => sendOff([id], 'sac')); }, { class: 'sacbtn' }) : null,
       solid ? btn('Exile', () => { closeOverlay(); identifyThen(id, () => change(() => removeCards([id], 'exile'))); }, { class: 'exilebtn' }) : null,
       btn('Remove', () => { closeOverlay(); change(() => removeCards([id])); })),
+    solid ? el('div', { class: 'actions row3 blinks' }, ...blinkButtons([c], fn => () => { closeOverlay(); fn(); })) : null,
     solid && uses('library') ? el('div', { class: 'actions row3' }, ...[['hand', 'To hand'], ['top', 'Library top'], ['bottom', 'Library bottom']].map(([dest, label]) =>
       btn(label, () => { closeOverlay(); binDrop([id], dest); }, { class: 'zonebtn' }))) : null,
     c.fd ? null : textPanel(c.o, c.face),
@@ -3455,7 +3591,9 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 18 ? 'Update from Scryfall so reminders come only on the turns they trigger and only when what they ask for is met (“if you gained life this turn”), and so draw step and main phase triggers have reminders too (new in version 43).'
+      ? CardDB.schemaNow >= 21 ? 'Update from Scryfall so cards make their tokens by themselves as they enter or die, the hand shows what spells cost now, and prevented damage and protection count in combat (new in version 47).'
+      : CardDB.schemaNow >= 19 ? 'Update from Scryfall so cards enter tapped and with their counters, doublers and “exile it instead” count, and cards make their tokens by themselves (new in versions 44 to 47).'
+      : CardDB.schemaNow >= 18 ? 'Update from Scryfall so reminders come only on the turns they trigger and only when what they ask for is met (“if you gained life this turn”), and so draw step and main phase triggers have reminders too (new in version 43).'
       : CardDB.schemaNow >= 17 ? 'Update from Scryfall so combat damage is doubled by cards like Mjölnir, Furnace of Rath and Gratuitous Violence, and Wound Reflection and Archfiend of Despair can be applied in the End step (new in version 42).'
       : CardDB.schemaNow >= 16 ? 'Update from Scryfall so bonuses that last “as long as it’s not attacking or blocking” (The Muckslinger Gang) and Auras like Tahngarth’s Rage and Spectral Cloak check each creature (new in version 30).'
       : CardDB.schemaNow >= 15 ? 'Update from Scryfall so cards imported by a printed name, such as “Shadowbringers”, show as that printing on the field (new in version 26).'
@@ -3577,7 +3715,7 @@ function whyDialog(id) {
 function alertFor(event, subjects) {
   if (!subjects.length || !EV) return;
   dropFx();
-  const live = Object.values(S.cards).filter(p => p.field < S.players && inPlay(p) && !p.fd);
+  const live = Object.values(S.cards).filter(p => p.field < S.players && inPlay(p) && !p.fd), once = new Set();
   for (const t of subjects) {
     if (!t || isEmblem(t) || t.field >= S.players || t.phased || isOut(t)) continue;
     for (const p of live) {
@@ -3586,15 +3724,20 @@ function alertFor(event, subjects) {
         const own = !!r.self && p.id === t.id;
         const seen = own ? 'yes' : watches(r, p, t, event);
         if (!seen) continue;
-        const act = r.act && seen === 'yes' && !r.q && mayAct(r.act) ? r.act : null;
-        if (act && byItself.has(p.o) && ownBoard(sideOf(p))) { EV.acts.push({ id: p.id, o: p.o, n: face(p).n, side: sideOf(p), act }); continue; }
+        let act = r.act && seen === 'yes' && !r.q && mayAct(r.act) ? r.act : null, open = false;
+        // v47: "if you attacked this turn, create …": surely not met: nothing at all. The app cannot tell: an alert to check.
+        if (r.nd && seen === 'yes') { const met = event === 'd' ? null : testNeed(r, p).ok; if (met === false) continue; if (met === null) { act = null; open = true; } }
+        const one = r.ob && `${p.id}|${JSON.stringify(r)}`, more = one && once.has(one);   // "one or more": once for all of them
+        if (one) once.add(one);
+        // Tokens always come by themselves (v47), other effects after "Always do it".
+        if (act && (act.t || byItself.has(p.o)) && ownBoard(sideOf(p))) { if (!more) queueAct({ id: p.id, o: p.o, n: face(p).n, side: sideOf(p), act }, causeOf(t.id)); continue; }
         const key = `${event}|${own ? 'own' : 'sees'}|${p.field}|${sideOf(p)}|${face(p).n}`;
         let a = EV.alerts.get(key);
         if (!a) EV.alerts.set(key, a = { event, own, field: p.field, at: sideOf(p), name: face(p).n, from: new Set(), subjects: new Map(), check: false });
         a.from.add(p.id);
         a.subjects.set(t.id, face(t).n);
-        if (act) { a.act = act; a.o = p.o; a.times = (a.times || 0) + 1; a.by = sideOf(p); }
-        if (r.q || seen === 'maybe') a.check = true;
+        if (act) { a.act = act; a.o = p.o; a.times = (a.times || 0) + (more ? 0 : 1); a.by = sideOf(p); if (causeOf(t.id).length) a.chain = causeOf(t.id); }
+        if (r.q || seen === 'maybe' || open) a.check = true;
       }
     }
   }
@@ -3667,9 +3810,9 @@ function arrivals(prev) {
   for (const c of Object.values(S.cards)) {
     if (waiting(c)) continue;
     const was = prev.cards[c.id];
-    const cameIn = !was || was.commander && was.section === 'Commander' && !was.onField;
-    if (cameIn) { out.push(c.id); if (c.came === undefined) EV.first.push(c.id); }
-    if (cameIn || was.field !== c.field) { c.arr = !EV.settled?.has(c.id); c.atk = false; c.blk = null; delete c.atap; }
+    const cameIn = !EV.in.has(c.id) && (!was || was.commander && was.section === 'Commander' && !was.onField || EV.home.has(c.id));   // home: a commander that was blinked
+    if (cameIn) { EV.in.add(c.id); out.push(c.id); delete c.bl; if (c.came === undefined) EV.first.push(c.id); }
+    if (cameIn || was && was.field !== c.field) { c.arr = !EV.settled?.has(c.id); c.atk = false; c.blk = null; delete c.atap; }
     if (cameIn) { c.dmg = 0; delete c.dtd; }
     if (cameIn && !isEmblem(c)) { c.came = S.seq; addDid(sideOf(c), { v: 'came', ...cardMark(c) }); }
     if (c.field === c.owner) c.back = false;
@@ -3701,7 +3844,8 @@ function closeAlerts(i) {
 function keepNotice(node) { return false; }
 function clearNotices() {
   for (const [i, box] of [...alertBoxes]) {
-    const keep = [...box.rows.children].filter(n => keepNotice(n));
+    const keep = [...box.rows.children].filter(n => n.stay || keepNotice(n));
+    keep.forEach(n => { n.stay = false; });
     if (keep.length) box.rows.replaceChildren(...keep); else closeAlerts(i);
   }
 }
@@ -4230,6 +4374,7 @@ const KEYS = {
   b: l => binDrop(l.map(c => c.id), 'bottom'),
   g: l => binDrop(l.map(c => c.id), 'grave', true),
   e: l => binDrop(l.map(c => c.id), 'exile'),
+  c: l => blink(l.map(c => c.id)),
   r: l => binDrop(l.map(c => c.id), null),
   j: l => counterDialog({ ids: l.map(c => c.id) }),
   x: l => {

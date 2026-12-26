@@ -35,7 +35,8 @@ function shimmy(i) {
   document.querySelector(`#board .field[data-field="${i}"] .z-lib .zslot`)?.classList.add('shimmy');
   setTimeout(() => { if (shimmyAge(i) >= SHIMMY) document.querySelector(`#board .field[data-field="${i}"] .z-lib .zslot`)?.classList.remove('shimmy'); }, SHIMMY + 20);
 }
-/* What a card costs, as the round symbols above it in the hand. Lands have none. */
+/* What a card costs now (v47: extras.js costNow), as the round symbols above it in the hand and above a commander in the command zone. Lands have none.
+   A changed number has a ring: green when it is cheaper, red when it is dearer. */
 const MANA_ART = { W: '#eda834', U: '#1d7fd0', B: '#4b4152', R: '#e8482e', G: '#2f9a4c', C: '#8f8a86', S: '#7fb2c9' };
 /* The mana symbols of a cost, as coloured circles. */
 const pipList = cost => [...cost.matchAll(/\{([^}]+)\}/g)].map(([, x]) => {
@@ -45,9 +46,13 @@ const pipList = cost => [...cost.matchAll(/\{([^}]+)\}/g)].map(([, x]) => {
   if (x.length > 1) n.title = x;
   return n;
 });
-function costPips(o) {
-  const cost = CardDB.info(o)?.f.map(f => f.mc).find(Boolean) || '';
-  const list = pipList(cost.split('//')[0]);
+const nowPips = now => {
+  const list = now ? pipList(now.mc) : [];
+  if (now?.d) (list.find(n => /^\d+$/.test(n.textContent)) || list[0]).classList.add(now.d < 0 ? 'less' : 'more');
+  return list;
+};
+function costPips(o, i, card = null) {
+  const list = nowPips(costNow(o, i, card));
   if (!list.length) return null;
   const box = el('div', { class: 'pips', 'aria-hidden': 'true' }, ...list);
   box.style.setProperty('--n', list.length);
@@ -58,7 +63,7 @@ function handFan(i) {
   const hand = S.zones.hand[i], n = hand.length, open = seesHand(i), turn = Math.min(4, 36 / Math.max(n, 1));
   return el('div', { class: 'fan' + (open ? ' open' : ''), data: { drop: 'hand', n } }, ...(n ? hand.map((o, at) => {
     const off = at - (n - 1) / 2;
-    const node = el('div', { class: 'hcard', data: { src: 'hand', i, at } }, el('div', { class: 'hface' }, open ? cardImage(stub(o, i)) : cardBack(), open ? costPips(o) : null));
+    const node = el('div', { class: 'hcard', data: { src: 'hand', i, at } }, el('div', { class: 'hface' }, open ? cardImage(stub(o, i)) : cardBack(), open ? costPips(o, i) : null));
     if (open) node.setAttribute('aria-label', shownName(stub(o, i).faces[0]));
     node.style.setProperty('--r', `${(off * turn).toFixed(2)}deg`);
     node.style.setProperty('--y', `${(Math.abs(off * turn) * .22).toFixed(2)}px`);
@@ -72,7 +77,7 @@ function commandZone(i) {
     el('div', { class: 'ztax' }, btn('−', () => bumpTax(c.id, -2), { 'aria-label': `Lower tax for ${face(c).n}` }),
       el('output', { title: 'Commander tax' }, `+${c.tax}`),
       btn('+', () => bumpTax(c.id, 2), { 'aria-label': `Raise tax for ${face(c).n}` })),
-    el('div', { class: 'zslot' }, stackNode(c))));
+    el('div', { class: 'zslot' }, costPips(c.o, c.owner, c), stackNode(c))));
   if (!home.length) slots.push(el('div', { class: 'zpile cmdslot' }, el('small', { class: 'zlabel' }, 'Cmdr'),
     el('div', { class: 'zslot bare' }, mine.length ? el('span', { class: 'cmdout', title: 'On the field. Drag it here to send it back.' }, '★') : btn('+', () => openSearch(i, false, true), { class: 'cmdadd', 'aria-label': 'Add a commander' }))));
   return el('div', { class: 'zcmd', data: { section: 'Commander' } }, ...slots,

@@ -130,6 +130,65 @@ function damageTimes(src, to) {
   }
   return x;
 }
+/* ---------- v47: damage that is prevented ----------
+   Iroas, Dolmen Gate, Fog Bank, Urza's Armor (cards.js shieldOf) and protection. Worked out for each hit after it is assigned: lethal damage in the Assign damage
+   window does not look at it (rule 702.19b), so a trampler still assigns lethal to a protected blocker. The player who is hit chooses the order: a fixed part comes
+   off before doubling, "all but 1" after. */
+const protections = c => {
+  const out = [];
+  if (lostKw(c).has('protection')) return out;
+  const add = t => t.toLowerCase().split(/\s*,\s*(?:and\s+)?from\s+|\s+and\s+from\s+/).forEach(x => out.push(x.trim()));
+  for (const k of fxOf(c).kw.keys()) { const m = k.match(/^protection from (.+)$/i); if (m) add(m[1]); }
+  if (!c.fd && !noAbilities().has(c.id)) for (const line of (CardDB.textOf(c.o, c.face) || '').replace(/\([^)]*\)/g, '').split('\n')) {
+    const m = line.trim().match(/^(?:[a-z ]+[,;] ?)*protection from ([^.;"]+?)(?:[;].*)?$/i);
+    if (m) add(m[1]);
+  }
+  return out;
+};
+const PLAIN_TYPES = { creatures: 'Creature', artifacts: 'Artifact', enchantments: 'Enchantment', lands: 'Land', planeswalkers: 'Planeswalker' };
+/* Is this creature one of those? Only what the app can tell; anything else counts as no. */
+function isAmong(src, what) {
+  const col = colorsOf(src), mv = CardDB.info(src.o)?.m ?? 0;
+  let m;
+  if (what === 'everything') return true;
+  if (/^(?:each|any|all) colors?$/.test(what)) return col !== '';
+  const color = COLOR_KEYS[cap(what)];
+  if (color) return col.includes(color);
+  if (what === 'multicolored') return col.length > 1;
+  if (what === 'monocolored') return col.length === 1;
+  if (what === 'colorless') return col === '';
+  if (PLAIN_TYPES[what]) return is(src, PLAIN_TYPES[what]);
+  if (what === 'legendary creatures') return legendary(src);
+  if (what === 'snow') return /\bSnow\b/.test(frontTypes(src));
+  if ((m = what.match(/^mana value (\d+) or (less|greater)$/))) return m[2] === 'less' ? mv <= Number(m[1]) : mv >= Number(m[1]);
+  if ((m = what.match(/^(even|odd) mana values$/))) return (mv % 2 === 0) === (m[1] === 'even');
+  if ((m = what.match(/^non-([a-z]+) creatures$/))) return !hasTribe(src, m[1]);
+  m = what.match(/^([a-z'-]+)(?: creatures)?$/);
+  return !!m && !/^(?:instants|sorceries|players|spells)$/.test(m[1]) && hasTribe(src, m[1]);
+}
+/* What becomes of n assigned damage from src to `to`: what is dealt, doublers included. */
+function damageDealt(src, to, n) {
+  const times = damageTimes(src, to);
+  if (n <= 0) return 0;
+  if (liveRules('np').some(([r, c]) => !r.w || reaches(r.w, c, src))) return n * times;
+  const p = playerOf(to), t = p === null ? S.cards[to] : null, side = p ?? (t ? sideOf(t) : null);
+  if (t && protections(t).some(x => isAmong(src, x))) return 0;
+  let less = 0, half = false, but = null;
+  for (const [r, c] of liveRules('pv')) {
+    if (!holds(r, c) || r.pty && !fullParty(Object.values(S.cards).filter(x => inPlay(x) && isCreature(x) && sideOf(x) === sideOf(c)))) continue;
+    if (!r.to.some(w => w === 'p' ? p !== null : w === 'y' ? p !== null && p === sideOf(c) : !!t && reaches(w, c, t))) continue;
+    if (r.by && !reaches(r.by, c, src) || r.bb && !(src.blk && src.blk === to) || r.bk && !(t && t.blk === src.id)) continue;
+    if (r.max !== undefined) { if (n * times <= r.max) return 0; continue; }
+    if (r.but !== undefined) { but = Math.min(but ?? Infinity, r.but); continue; }
+    if (r.n === 'half') { half = true; continue; }
+    if (r.n === undefined) return 0;
+    less += r.n * (r.per ? amountOf(r.per, c, c) : 1);
+  }
+  n = Math.max(0, n - less);
+  if (half) n = Math.floor(n / 2);
+  n *= times;
+  return but === null ? n : Math.min(n, but);
+}
 /* v44: infect, wither and toxic. inf, wit: the damage is dealt as poison to players (inf) and as -1/-1 counters to creatures (both); tox: that much poison
    besides the damage, each time it deals combat damage to a player. Toxic adds up, and damage doublers do not touch it. */
 function toxicOf(c) {
@@ -147,18 +206,23 @@ function combatPlan() {
   const kindOf = c => { if (!kinds.has(c.id)) kinds.set(c.id, { ...(hasKw(c, 'infect') ? { inf: 1 } : hasKw(c, 'wither') ? { wit: 1 } : {}), tox: toxicOf(c) }); return kinds.get(c.id); };
   const powerNow = c => Math.max(0, powerOf(c) - (weak.get(c.id) || 0));
   const marked = new Map(), dt = new Set(), dead = new Set();
+  // What was assigned, for the next attacker's lethal damage: earlier passes count what was dealt (before), this one what was assigned (given), prevented or not.
+  let before = new Map(), given = new Map(), touched = new Set();
   // For assigning by hand, from the pass an attacker first deals damage in: lethal damage of each blocker, the automatic split, the one used.
   const need = new Map(), auto = new Map(), used = new Map();
   const dmgOf = id => (S.cards[id]?.dmg || 0) + (marked.get(id) || 0);
   const lethalLeft = (t, src) => {
-    if (dt.has(t.id) || t.dtd) return 0;
-    if (hasKw(src, 'deathtouch')) return dmgOf(t.id) > 0 ? 0 : 1;
+    if (dt.has(t.id) || touched.has(t.id) || t.dtd) return 0;
+    const has = (t.dmg || 0) + (before.get(t.id) || 0) + (given.get(t.id) || 0);
+    if (hasKw(src, 'deathtouch')) return has > 0 ? 0 : 1;
     const h = toughOf(t);
-    return h === null ? Infinity : Math.max(0, h - dmgOf(t.id));
+    return h === null ? Infinity : Math.max(0, h - has);
   };
   const hit = (src, to, n, pass) => {
     if (n <= 0) return;
-    n *= damageTimes(src, to);
+    if (S.cards[to]) { given.set(to, (given.get(to) || 0) + n); if (hasKw(src, 'deathtouch')) touched.add(to); }
+    n = damageDealt(src, to, n);
+    if (n <= 0) return;   // all of it prevented: nothing else happens either
     const { tox, ...how } = kindOf(src);
     hits.push({ from: src.id, to, n, pass, ...how, ...(tox && playerOf(to) !== null ? { tox } : {}) });
     if (S.cards[to]) { marked.set(to, (marked.get(to) || 0) + n); if (hasKw(src, 'deathtouch')) dt.add(to); }
@@ -166,6 +230,7 @@ function combatPlan() {
   const strikes = (c, pass) => pass === 1 ? hasKw(c, 'first strike') || hasKw(c, 'double strike') : !hasKw(c, 'first strike') || hasKw(c, 'double strike');
   const list = attackers();
   for (const pass of [1, 2]) {
+    before = new Map(marked); given = new Map(); touched = new Set();
     for (const a of list) {
       if (dead.has(a.id) || !strikes(a, pass)) continue;
       const blocked = blockersOf(a.id), alive = blocked.filter(b => !dead.has(b.id)), target = attackTarget(a);
@@ -283,7 +348,7 @@ function assignDialog(ids, resolve = null) {
       const name = targetName(k), add = d => { vals[k] = Math.max(0, vals[k] + d); paint(); };
       return el('div', { class: 'splitrow', data: { to: k } },
         el('span', {}, name, el('small', {}, k === target ? playerOf(k) !== null ? 'the player attacked' : 'the planeswalker attacked' : need[k] === Infinity ? 'lethal: unknown' : need[k] ? `lethal: ${need[k]}` : 'has lethal damage'),
-          damageTimes(a, k) > 1 ? el('small', { class: 'times2' }, `deals ×${damageTimes(a, k)}`) : null),
+          !damageDealt(a, k, power) ? el('small', { class: 'times2 none' }, 'damage prevented') : damageTimes(a, k) > 1 ? el('small', { class: 'times2' }, `deals ×${damageTimes(a, k)}`) : null),
         btn('−', () => add(-1), { 'aria-label': `Less to ${name}` }), nums[k], btn('+', () => add(1), { 'aria-label': `More to ${name}` }),
         k === target ? null : btn('All here', () => put({ [k]: power }), { class: 'allhere', 'aria-label': `All ${power} to ${name}` }));
     });
@@ -334,6 +399,7 @@ function combatOver() {
    Damage of one pass is dealt at the same time, so life totals count as they were when it began. Gives the new monarch, or null. */
 function landHits(hits, own = () => true) {
   let pass = null, life = [], crown = null, poison = false;
+  const drained = new Map();   // lifelink: one creature's damage in one pass is one gain, however many it hit (v47)
   for (const h of hits) {
     const src = S.cards[h.from], p = playerOf(h.to), t = S.cards[h.to];
     if (h.pass !== pass) { pass = h.pass; life = S.fields.map(f => f.life); }
@@ -354,7 +420,12 @@ function landHits(hits, own = () => true) {
       if (loyKind(t)) t.loy = (loyaltyOf(t) ?? 0) - h.n;
       else { if (h.inf || h.wit) t.counters -= h.n; else t.dmg = (t.dmg || 0) + h.n; if (src && hasKw(src, 'deathtouch')) t.dtd = true; }
     }
-    if (src && own(src.field) && hasKw(src, 'lifelink') && uses('life')) { S.fields[sideOf(src)].life += h.n; addDid(sideOf(src), { v: 'gain' }, h.n); }
+    if (src && own(src.field) && hasKw(src, 'lifelink') && uses('life')) {
+      const side = sideOf(src), k = `${h.pass}|${h.from}`, was = drained.get(k) || { all: 0, n: 0 }, all = was.all + h.n, { n, why } = lifeGain(side, all);
+      S.fields[side].life += n - was.n; addDid(side, { v: 'gain' }, n - was.n);
+      drained.set(k, { all, n });
+      if (why.length && !was.all) note(`${why.join(', ')}: more life`, face(src).n);
+    }
   }
   // Poison has to be somewhere to be seen.
   if (poison && !uses('pcount')) { S.opts.pcount = true; setTimeout(() => toast('Player counters switched on: poison was dealt.', 3500), 0); }
@@ -460,7 +531,7 @@ function applyLoss(id, to = null) {
   const side = sideOf(c), s = face(c).n;
   change(() => {
     for (const [j, n] of hits) { if (uses('life')) S.fields[j].life -= n; addLost(j, { s, sf: side, si: id, n, k: 'end' }); }
-    if (r.g && uses('life')) { const n = hits.reduce((k, h) => k + h[1], 0); S.fields[side].life += n; addDid(side, { v: 'gain' }, n); }
+    if (r.g && uses('life')) { const { n } = lifeGain(side, hits.reduce((k, h) => k + h[1], 0)); S.fields[side].life += n; addDid(side, { v: 'gain' }, n); }
   }, `${s}: ${lossText(hits)}`);
   return true;
 }

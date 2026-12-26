@@ -856,3 +856,12 @@ body.onefield #board { padding-top:max(6px, env(safe-area-inset-top)); }
 /* v45: a player who is out of the game or away, dimmed like phased cards */
 .field.out .body, .field.out .strip, .field.out .pbar { opacity:.42; filter:grayscale(.85); }
 .outtag { flex:none; padding:1px 7px; border-radius:6px; background:#4a4f5c; color:#fff; font-size:12px; font-weight:700; letter-spacing:.04em; }
+/* v47: what a spell costs now. A ring on the number that changed; over a commander in its command zone the symbols cover its printed cost. */
+.pips i.less, .pips i.more { z-index:1; }
+.cmdslot .pips { --ps:min(14px, calc((var(--sw) - 4px) / var(--n))); left:auto; right:2px; bottom:auto; top:2px; z-index:3; }
+.costpips { display:inline-flex; gap:4px; vertical-align:middle; margin:0 4px; } .costpips i { width:17px; height:17px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-style:normal; font-weight:800; font-size:12px; color:#fff; text-shadow:0 0 2px #0009; box-shadow:0 0 0 1px #0009; }
+.pips i.less, .costpips i.less { box-shadow:0 0 0 1px #0009, 0 0 0 2.5px #35e07f; } .pips i.more, .costpips i.more { box-shadow:0 0 0 1px #0009, 0 0 0 2.5px #ff5a4d; }
+.splitrow .times2.none { color:#9fd9bf; }
+/* v47: a loop after one cycle; the blink buttons */
+.looprows { margin:0; padding-left:18px; display:grid; gap:4px; } .loopdlg .quantity button { min-width:44px; } .loopdlg #loopstop { flex:1 1 0; } .loopdlg #loopgo { flex:1 1 0; }
+.panel .blinks button { white-space:normal; line-height:1.15; }
