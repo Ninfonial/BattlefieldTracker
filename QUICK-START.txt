@@ -98,6 +98,9 @@ counter and graveyard. Life, mana, library and more are optional: see
  - Phase (card, or the field's ... menu): dims cards and removes their effects.
  - Monarch: ⋯ (in the field's header) → Become the monarch (one at a time).
  - Helm of the Host and similar cards have a "Token copy of..." button.
+ - Taskmaster, Artisan of Forms, Cryptoplasm and similar cards have a
+   "Copy a creature..." button when you open them. The blue badge is the
+   card's real name; the copy keeps the ability its text says it keeps.
 
 
 9. GOOD TO KNOW

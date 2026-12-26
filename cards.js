@@ -23,7 +23,8 @@ const CardDB = (() => {
   // 20 reads what changes how a card enters (tapped, with counters), becoming the monarch, "exile it instead", and token and counter doublers (`arrivalOf`).
   // 21 reads what keeps a player in the game (`stayOf`) and simple effects the app can carry out (`actOf`).
   // 22 reads what changes the cost of spells (`costOf`), life gain doublers, prevented damage (`shieldOf`), and tokens made by "enters" / "dies" abilities.
-  const SCHEMA = 22;
+  // 23 reads "~ becomes a copy of …, except it has this ability" and "until your next turn" (`becomesOf`: Artisan of Forms, Taskmaster).
+  const SCHEMA = 23;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -1104,6 +1105,51 @@ const CardDB = (() => {
     add({ k: 'g', w, ...parts, ...extra });
     return !missed;
   }
+  /* v48: a card that becomes a copy of something and keeps part of itself (Artisan of Forms, Cryptoplasm, Taskmaster). k 'bc':
+     what can be picked: b on the battlefield (s: 'a' anybody's, 'y' yours, 'o' opponents'), gy in a graveyard ('a', 'y', 'o'), x in exile;
+     ty: card types, any of them (none: every permanent), na: no Auras, tb: a creature type, ct: only with a counter on it.
+     un: how long ('n' until your next turn, 'e' until end of turn; none: until the next copy).
+     What it keeps: ab this ability (the rules of the same line get ka, see parseStatics), nm its name, lg legendary, su creature types,
+     cr "a … creature" (ad: in addition to its other types, else instead of them), p / h its size, kw keywords.
+     Only for these two kinds of cards; other copies are made by hand (app.js becomeDialog). */
+  function becomesOf(line) {
+    const s = line.replace(SELF_WORDS, '~');
+    const m = s.match(/(?:\b(until your next turn|until end of turn), )?(?:~|\bit) becomes? a copy of ((?:(?! until (?:your next turn|end of turn)\b|, except |\.).)+)(?: (until your next turn|until end of turn))?(?:, except (.+))?/i);
+    if (!m) return null;
+    const till = m[1] || m[3], but = (m[4] || '').split(/\.(?:\s|"|$)/)[0], said = but.replace(/"[^"]*"?/g, '');
+    const r = { k: 'bc' };
+    if (till) r.un = /next turn/i.test(till) ? 'n' : 'e';
+    if (/\bthis ability\b/i.test(said)) r.ab = 1;
+    if (/\bname is ~/.test(said)) r.nm = 1;
+    if (!r.ab && !(r.un === 'n' && r.nm)) return null;
+    // What it can be a copy of.
+    const what = m[2].replace(/^up to one /i, ''), low = what.toLowerCase(), all = s.toLowerCase();
+    if (low.includes('graveyard')) { r.gy = low.includes('your graveyard') ? 'y' : 'a'; if (low.includes('on the battlefield')) r.b = 1; }
+    else if (/\bcards?\b/.test(low)) {
+      if (/\bexiled with\b/.test(all)) r.x = 1;
+      else if (all.includes("opponent's graveyard")) r.gy = 'o';
+      else { r.gy = 'a'; r.x = 1; }
+    } else if (low.includes('sacrificed') || /^that creature\b/.test(low) && /\bdies\b/.test(all)) r.gy = 'a';
+    else r.b = 1;
+    const from = /^(?:it|that creature)$/.test(low) ? all.slice(0, m.index) : low;
+    if (r.b) r.s = /\byou control\b/.test(low) ? 'y' : /\ban opponent controls\b/.test(from) ? 'o' : 'a';
+    const types = ['Creature', 'Artifact', 'Enchantment', 'Land', 'Planeswalker'].filter(x => new RegExp(`\\b${x}\\b`, 'i').test(from));
+    const tribe = what.match(/\btarget ([A-Z][a-z]+)\b/);
+    if (tribe) { r.ty = ['Creature']; r.tb = tribe[1]; }
+    else if (types.length) r.ty = types;
+    else if (!/\bpermanent\b/.test(from)) r.ty = ['Creature'];
+    if (/\bnon-aura\b/.test(from)) r.na = 1;
+    if (/\bwith a counter on it\b/.test(low)) r.ct = 1;
+    // What it keeps.
+    const pt = said.match(/(?:'s|\bis) (?:an? )?(?:legendary )?(\d+)\/(\d+)\b/i), kw = KEYWORDS.filter(x => new RegExp(`\\b(?:has|and|,) ${x}\\b`, 'i').test(said));
+    if (pt) { r.p = pt[1]; r.h = pt[2]; }
+    if (kw.length) r.kw = kw;
+    if (/\blegendary\b/i.test(said)) r.lg = 1;
+    const cr = said.match(/(?:'s|\bis) an? (?:legendary )?(?:\d+\/\d+ )?((?:[A-Z][a-z]+ )+)creature\b/);
+    if (cr) { r.cr = 1; r.su = cr[1].trim().split(' '); }
+    if (/\bin addition to\b/i.test(said)) r.ad = 1;
+    return r;
+  }
   function parseStatics(text, name, fi) {
     if (!text) return [];
     const rules = [];
@@ -1127,6 +1173,7 @@ const CardDB = (() => {
     const settle = () => {
       // A line with a reminder is already covered by Triggers.
       const got = open ? rules.slice(open.had) : [];
+      if (got.some(r => r.k === 'bc' && r.ab)) got.forEach(r => { r.ka = 1; });   // "except it has this ability": this line stays with the copy
       if (open && !open.covered && (!got.length || open.missed && !got.some(r => r.k === 'tr')) && byHand(open.line)) add({ fi, k: 'x', t: open.line.split('~').join(name) });
       open = null;
     };
@@ -1142,6 +1189,8 @@ const CardDB = (() => {
         else if (/^\d+\/\d+$/.test(line)) continue;
       }
       open = { line, had: rules.length, missed: false, covered: false };
+      const becomes = becomesOf(line);
+      if (becomes) { add({ fi, ...becomes }); open.covered = true; }
       if (/^\{.*: Level \d+$/.test(line)) later = true;
       const entry = later || /^Solved — /.test(line) ? [] : arrivalOf(line);
       entry.forEach(r => add({ fi, ...r }));

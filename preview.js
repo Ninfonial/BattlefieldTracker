@@ -7,6 +7,7 @@
 const PEEK_WAIT = 150, PEEK_WARM = 400;   // ms before the first picture; how long after one the next comes at once
 let peekAt = null;       // where the pointer hovers
 let peekFace = null;     // what is shown
+const KEPT_OF = new WeakMap();   // face of a copy → what it keeps of its own (app.js keptOf), for the box beside the preview (v48)
 let peekTimer = 0, peekFrame = 0, peekGone = 0;
 
 function peekTarget(x, y) {
@@ -25,15 +26,31 @@ function hidePeek() {
   clearTimeout(peekTimer); peekTimer = 0;
   if (!peekFace) return;
   peekFace = null; peekGone = Date.now();
-  $('#peek')?.remove();
+  $('#peek')?.remove(); $('#also')?.remove();
 }
 function showPeek(f, side) {
   clearTimeout(peekTimer); peekTimer = 0;
   const old = $('#peek');
-  if (old && peekFace?.img === f.img && peekFace.n === f.n) { old.className = side; return; }
+  if (old && peekFace?.img === f.img && peekFace.n === f.n) { old.className = side; peekFace = f; showAlso(f, side); return; }
   peekFace = f;
   const node = el('div', { id: 'peek', class: side, 'aria-hidden': 'true' }, fillArt(el('div', { class: 'art' }), f, picList(f), '', true));
   if (old) old.replaceWith(node); else document.body.append(node);
+  showAlso(f, side);
+}
+/* v48: what a copy keeps of its own, in a narrow box beside the preview, on the side of the middle of the screen. Without room on the preview's half
+   (a tablet held upright) it goes under the preview. So it never covers the card pointed at. */
+function showAlso(f, side) {
+  const k = KEPT_OF.get(f);
+  $('#also')?.remove();
+  if (!k) return;
+  const node = el('div', { id: 'also', 'aria-hidden': 'true' }, k.n ? el('span', { class: 'was' }, k.n) : null,
+    k.also.length ? el('h4', {}, 'Also has') : null, ...k.also.map(t => el('p', {}, t)), k.is ? el('p', {}, k.is) : null);
+  document.body.append(node);
+  const p = $('#peek').getBoundingClientRect(), gap = 10, w = node.offsetWidth, x = side === 'right' ? p.left - gap - w : p.right + gap;
+  const fits = side === 'right' ? x >= innerWidth / 2 : x + w <= innerWidth / 2;
+  if (!fits) node.style.width = `${p.width}px`;
+  node.style.left = `${fits ? x : p.left}px`;
+  node.style.top = `${fits ? p.top : Math.min(p.bottom + gap, innerHeight - node.offsetHeight - 4)}px`;
 }
 function peek() {
   const f = peekOff() ? null : peekTarget(peekAt.x, peekAt.y);

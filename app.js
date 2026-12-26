@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 47;
+const VERSION = 48;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -260,7 +260,7 @@ function describe(prev, ev) {
     }
     if (ev.gone.has(c.id)) continue;
     if (was.field !== c.field) add(`Moved ${who(was.field)} → ${who(c.field)}`, nm(c));
-    if (was.o !== c.o && c.orig) add(`Became a copy of ${nm(c)} ${at}`, c.orig.n);
+    if (was.o !== c.o && c.orig) add(`Became a copy of ${copiedName(c)} ${at}`, c.orig.n);
     if (was.orig && !c.orig) add(`Stopped copying ${at}`, nm(c));
     if (JSON.stringify(was.setpt ?? null) !== JSON.stringify(c.setpt ?? null)) add(c.setpt ? `Base P/T set to ${c.setpt.p}/${c.setpt.h} ${at}` : `Base P/T cleared ${at}`, nm(c));
     if (was.fd && !c.fd) add(`Turned face up ${at}`, nm(c));
@@ -320,7 +320,29 @@ const ART_STORE = 'battlefield-art-v1';
 let ART = {};   // oracle id → faces of the normal printing. Once found it is not asked for again.
 try { ART = JSON.parse(localStorage.getItem(ART_STORE)) || {}; } catch {}
 // v26: a copy imported or added by a printed name (c.pn, e.g. "Shadowbringers") keeps that printing's picture.
-const face = c => { const list = (!c.fd && !c.pn && artOf(c.o)) || c.faces; return list[c.face] || list[0]; };
+const plainFace = c => { const list = (!c.fd && !c.pn && artOf(c.o)) || c.faces; return list[c.face] || list[0]; };
+/* v48: what a copy keeps of its own ("except it has this ability", "except his name is …") is in c.ex, see becomeCopy. It changes the face:
+   n name, p / h size, ty type changes one after the other. The rest of c.ex: kw keywords, keep the kept abilities [{ o, fi }]. */
+const EX_FACE = new WeakMap();   // c.ex → { f: the copied face, out: the changed one }
+function face(c) {
+  const f = plainFace(c), x = c.ex;
+  if (!x) return f;
+  const was = EX_FACE.get(x);
+  if (was?.f === f) return was.out;
+  const out = { ...f, ...(x.n ? { n: x.n } : {}), ...(x.ty ? { t: x.ty.reduce(newType, f.t || '') } : {}), ...(x.p != null ? { p: x.p, h: x.h } : {}) };
+  if (x.n) delete out.pn;
+  EX_FACE.set(x, { f, out });
+  return out;
+}
+/* "He's a legendary Human Mercenary Villain creature" replaces the copied types, "… in addition to his other types" (ad) adds to them. */
+function newType(t, k) {
+  if (k.cr && !k.ad) return `${k.lg ? 'Legendary ' : ''}Creature — ${k.su.join(' ')}`;
+  const [left, right = ''] = t.split('//')[0].split('—').map(x => x.trim()), a = left.split(/\s+/).filter(Boolean), b = right.split(/\s+/).filter(Boolean);
+  if (k.lg && !a.includes('Legendary')) a.unshift('Legendary');
+  if (k.cr && !a.includes('Creature')) a.push('Creature');
+  for (const x of k.su || []) if (!b.includes(x)) b.push(x);
+  return a.join(' ') + (b.length ? ` — ${b.join(' ')}` : '');
+}
 const shownName = f => f.pn || f.n;   // the name printed on the card
 // A face-down permanent is a 2/2 creature with no name, colour, subtypes or abilities.
 const FACE_DOWN = { n: 'Face-down card', t: 'Creature', img: '', big: '', p: '2', h: '2', mc: '' };
@@ -335,7 +357,9 @@ const isAura = c => /\bAura\b/.test((face(c).t || '').split('//')[0]);
 const isEquipment = c => /\bEquipment\b/.test((face(c).t || '').split('//')[0]);
 /* ---------- devotion gods: "As long as your devotion to green is less than five, ~ isn't a creature." ---------- */
 // A card's parsed rules. Abilities listed under a Station level ("STATION 8+") only count once the card has that many charge counters.
-const printedRules = c => CardDB.rulesFor(c.o, c.face).filter(r => !r.th || chargeOf(c) >= r.th);
+// A copy also has the rules of the abilities it kept (c.ex.keep, v48).
+const keptRules = c => (c.ex?.keep || []).filter(k => k.o !== c.o || k.fi !== c.face).flatMap(k => CardDB.rulesFor(k.o, k.fi).filter(r => r.ka));
+const printedRules = c => [...CardDB.rulesFor(c.o, c.face).filter(r => !r.th || chargeOf(c) >= r.th), ...keptRules(c)];
 const rulesOf = c => noAbilities().has(c.id) ? [] : printedRules(c);
 const godRule = c => rulesOf(c).find(r => r.k === 'dev');
 // Mana symbols of the given colours among the mana costs of a field's permanents. Hybrid symbols count once.
@@ -439,7 +463,7 @@ const lostKw = c => {
   for (const b of c.eot || []) { for (const k of b.lose || []) out.add(k); for (const k of b.kw || []) out.delete(k); }
   return out;
 };
-const printedKw = c => c.fd || noAbilities().has(c.id) ? [] : CardDB.info(c.o)?.kw || [];
+const printedKw = c => c.fd || noAbilities().has(c.id) ? [] : c.ex?.kw ? [...new Set([...CardDB.info(c.o)?.kw || [], ...c.ex.kw])] : CardDB.info(c.o)?.kw || [];
 const hasKw = (c, k) => !lostKw(c).has(k) && !fxOf(c).lk.has(k) && (!!c.haste && k === 'haste' || fxOf(c).kw.has(k) || printedKw(c).includes(k));
 const cap = k => k[0].toUpperCase() + k.slice(1);
 /* One fixed colour per kind of effect, so players learn them. 'pt' is any +N/+N bonus. Others fall back to a colour picked by name. */
@@ -521,7 +545,7 @@ const sizeOf = (c, k) => {
   return num(base) ? Number(base) + c.counters + (k === 'p' ? c.dp + e.dp : c.dt + e.dt) : null;
 };
 // No abilities: nothing printed (or all of it lost) and nothing given.
-const plain = c => (c.fd || noAbilities().has(c.id) || !!CardDB.info(c.o)?.na) && !fxOf(c).kw.size && !fxOf(c).q.length && !c.haste;
+const plain = c => (c.fd || noAbilities().has(c.id) || !!CardDB.info(c.o)?.na && !c.ex?.kw && !c.ex?.keep) && !fxOf(c).kw.size && !fxOf(c).q.length && !c.haste;
 const BASICS = ['plains', 'island', 'swamp', 'mountain', 'forest'];
 /* What "for each …" and "the number of …" come to. p: the card with the ability, t: the card that gets the bonus. */
 function amountOf(k, p, t) {
@@ -877,7 +901,7 @@ const twins = c => Object.values(S.cards).filter(x => x.id !== c.id && x.field =
    Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE.
    v32: tapped and untapped copies share a stack (tapped is not part of `identity`). */
 const identity = c => JSON.stringify([c.o, c.face, c.token, c.tcopy, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.phased, c.nonleg, c.fd, c.loy, c.eot, c.holds, c.flag, c.ctype,
-  c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], c.atk, !!c.back, c.hid?.o ?? null, c.blk || null, c.dmg || 0, !!c.dtd]);
+  c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], c.atk, !!c.back, c.hid?.o ?? null, c.blk || null, c.dmg || 0, !!c.dtd, c.ex ?? null, c.cu ?? null]);
 const signature = c => JSON.stringify([c.field, c.section, identity(c)]);
 const alike = (a, b) => identity(a) === identity(b);
 const newGroup = () => 'g' + S.nextId++;
@@ -1018,6 +1042,7 @@ function copyInner(id, { amount, keepCounters, keepMods = false, p = '', h = '',
     const n = newCard(c, c.field);
     n.face = c.face; n.fd = !!c.fd; n.nonleg = !!nonleg; n.haste = !!haste;
     if (c.hid) n.hid = structuredClone(c.hid);
+    if (c.ex) n.ex = structuredClone(c.ex);   // a copy of the copy has it too; how long the first one lasts (c.cu) stays behind
     // A plain copy stays what the original is; a token copy is always a token and wears the T badge.
     n.token = asToken || c.token; n.tcopy = asToken || c.tcopy;
     n.section = c.host || c.section === 'Commander' ? naturalSection(n) : c.section;
@@ -1597,7 +1622,8 @@ function unhide(c) {
 }
 function faceDown(c) {
   if (c.fd || isEmblem(c) || waiting(c)) return;
-  c.hid = { o: c.o, n: c.n, faces: c.faces, face: c.face, loy: c.loy, ctype: c.ctype, base: c.base };
+  c.hid = { o: c.o, n: c.n, faces: c.faces, face: c.face, loy: c.loy, ctype: c.ctype, base: c.base, ...(c.ex ? { ex: c.ex } : {}) };
+  delete c.ex;
   Object.assign(c, { fd: true, o: 'facedown', n: FACE_DOWN.n, faces: [FACE_DOWN], face: 0, loy: null, ctype: null, base: null });
   if (!c.host && c.section !== 'Commander') c.section = naturalSection(c);
 }
@@ -1708,6 +1734,8 @@ function passTurn(turn) {
   const fresh_ = all.filter(c => c.arr && (c.field === next || hasKw(c, 'haste'))).map(c => c.id);
   const marked = all.filter(c => c.atk || c.notes.some(x => !keeps(x))).map(c => c.id);
   const back = all.filter(c => c.back && c.owner !== c.field).map(c => c.id);
+  // Copies that end now: "until end of turn", or "until your next turn" of the player whose turn starts (v48).
+  const copies = all.filter(c => c.orig && c.cu != null && (c.cu === 'e' || turn.due.has(c.cu) || c.cu >= S.players)).map(c => c.id);
   let untapped = null;
   EV.ending = true;
   boosted.forEach(c => { S.cards[c.id].eot = S.cards[c.id].eot.filter(stays); });
@@ -1723,6 +1751,7 @@ function passTurn(turn) {
   S.active = next; S.seq++;
   if (S.done[S.seq]) delete S.done[S.seq].lore;   // this turn began before and was undone
   endTurnExtras();
+  copies.forEach(id => { if (S.cards[id]) stopCopy(S.cards[id]); });
   if (S.fields[next].au) untapped = untapInner(next);
   loreEarly(next);
   // An extra turn is not part of the round, and neither are players who are out.
@@ -1730,7 +1759,7 @@ function passTurn(turn) {
   const inside = playersIn();
   if (!wasExtra && inside.length && inside.every(i => S.had.includes(i))) { S.turn++; S.had = []; }
   for (const k of Object.keys(S.done)) if (Number(k) < S.seq - 5) delete S.done[k];
-  restack([...fresh_, ...marked]);
+  restack([...fresh_, ...marked, ...copies]);
   setGate();
   return { next, extra: turn.extra, boosted, back, untapped };
 }
@@ -1894,11 +1923,12 @@ function phaseDialog(key, ending = false, only = null) {
   }
   setDue(key);
   const who = S.fields[S.active].name;
+  const back = () => phaseItems(key).some(x => !only || only.includes(x.part)) || ending ? phaseDialog(key, ending, only) : closeOverlay();
   const row = x => {
     const go = x.ap ? btn('Apply', () => { if (applyCombat(x)) { go.textContent = 'Applied ✓'; go.disabled = true; } }, { class: 'boostbtn', 'aria-label': `Apply ${face(x.c).n}` }) : null;
     return el('div', { class: 'phaserow' },
       el('div', { class: 'phasehead' }, dot(x.c.field), btn(`${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, () => showCard(x.c.id), { class: 'link' }), go),
-      x.text ? el('p', { class: 'where' }, x.text) : null, whyLine(x.why), actRow(x));
+      x.text ? el('p', { class: 'where' }, x.text) : null, whyLine(x.why), actRow(x), copyRow(x, back));
   };
   /* v40, end step: a box on every trigger, in the same rectangle as the name. A ticked row dims at once and moves down next time. */
   const muteRow = (keys, name, head, open, text, act = null, why = '') => {
@@ -1912,7 +1942,7 @@ function phaseDialog(key, ending = false, only = null) {
     return { row: row_, muted, fresh: isNew(keys) };
   };
   const parts = key === 'c' ? [['s', 'Start of combat'], ['a', 'When attacking'], ['d', 'On combat damage']].filter(([p]) => !only || only.includes(p)) : [['s', null]];
-  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text, lossRow(x) || actRow(x), x.why)),
+  const endRows = () => [...items.map(x => muteRow(rowKeys(x), `${face(x.c).n}${x.ids.length > 1 ? ` ×${x.ids.length}` : ''}`, dot(x.c.field), () => showCard(x.c.id), x.text, lossRow(x) || actRow(x) || copyRow(x, back), x.why)),
     ...(monarchDraws(key) ? [muteRow(['monarch'], '♛ The monarch draws a card', null, null, null)] : [])]
     .sort((a, b) => a.muted - b.muted || b.fresh - a.fresh).map(x => x.row);
   lossPaint.length = 0;
@@ -2419,6 +2449,7 @@ function cardImage(c, big) {
   if (c.fd) return el('div', { class: 'art fdart', role: 'img', 'aria-label': 'Face-down card' }, el('b', {}, '?'), el('small', {}, 'face down'));
   const f = knowFace(face(c), c.o, c.face), box = el('div', { class: 'art' });
   box.peek = f;   // what the large preview shows (preview.js)
+  if (c.ex) KEPT_OF.set(f, keptOf(c));
   return fillArt(box, f, picList(f, big), shownName(f), big);
 }
 function badges(c, big = false) {
@@ -2439,7 +2470,10 @@ function badges(c, big = false) {
   (c.notes || []).slice(0, 2).forEach(x => b.append(el('span', { class: 'chip note', title: x.t }, `✎ ${x.t}`)));
   if (c.notes?.length > 2) b.append(el('span', { class: 'chip note' }, `+${c.notes.length - 2} notes`));
   if (holds) b.append(el('span', { class: 'chip holds' }, `Holds ${holds}`));
-  if (c.orig) b.append(el('span', { class: 'chip copying', title: `Copy; really ${c.orig.n}` }, '⧉ copy'));
+  if (c.orig) {
+    const name = realName(c).split(',')[0];   // v48: what it really is, in up to two lines; smaller letters for a long word (style.css)
+    b.append(el('span', { class: 'chip copying', title: `Copy; really ${realName(c)}`, style: `--k:${Math.max(...name.split(/[\s-]+/).map(w => w.length))}` }, name));
+  }
   lost.slice(0, 2).forEach(k => b.append(el('span', { class: 'chip lost' }, `−${cap(k)}`)));
   if (lost.length > 2) b.append(el('span', { class: 'chip lost' }, `−${lost.length - 2} more`));
   if (c.ctype) b.append(el('span', { class: 'chip ctype', title: `Chosen: ${c.ctype}` }, `⚑ ${c.ctype}`));
@@ -3320,7 +3354,7 @@ function showCard(id) {
   const moreKids = [trackPanel(c, solid),
     solid ? btn(c.notes.length ? `Notes (${c.notes.length})…` : 'Add note…', () => noteDialog([id], () => showCard(id)), { class: 'notebtn' }) : null,
     solid && !c.fd ? btn('Turn face down', redo(() => change(() => faceDown(S.cards[id])))) : null,
-    solid && !c.fd ? btn('Becomes a copy of…', () => becomeDialog(id)) : null,
+    solid && !c.fd && !copyRules(c).length ? btn('Becomes a copy of…', () => becomeDialog(id)) : null,
     c.fd ? null : btn('Choose printing…', () => printingDialog(c.o, () => showCard(id))),
     idle ? null : btn('Draw line…', () => { closeOverlay(); startArrow([id]); }),
     uses('stack') && !idle && !c.fd ? btn('Ability to stack', () => { closeOverlay(); abilityToStack([id]); }) : null,
@@ -3338,8 +3372,10 @@ function showCard(id) {
       c.counters ? el('small', {}, ` includes ${Math.abs(c.counters)} ${c.counters > 0 ? '+1/+1' : '-1/-1'} counter(s)`) : null,
       fxOf(c).pt.length ? el('small', {}, ` includes ${signed(fxOf(c).pt.reduce((n, x) => n + x.p, 0))}/${signed(fxOf(c).pt.reduce((n, x) => n + x.h, 0))} from other cards`) : null) : null,
     ...(fxOf(c).own || []).map(t => el('p', { class: 'where' }, `Counted ${t}`)),
-    c.orig ? el('p', { class: 'where' }, `Copying. Really ${c.orig.n}; it changes back when it leaves the field.`) : null,
-    c.orig ? btn('Stop copying', redo(() => change(() => { const x = S.cards[id]; uncopy(x); if (!x.host && x.section !== 'Commander') x.section = naturalSection(x); }))) : null,
+    c.orig ? el('p', { class: 'where' }, `Copying ${copiedName(c)}. Really ${realName(c)}; it changes back ${c.cu === 'e' ? 'at end of turn' : c.cu != null && S.fields[c.cu] ? `when ${S.fields[c.cu].name}'s next turn starts` : 'when it leaves the field'}.`) : null,
+    ...(solid && !c.fd ? keptPanel(c) : []),
+    ...(solid && !c.fd ? copyRules(c).map(how => btn(copyLabel(how.r), () => becomeDialog(id, how), { class: 'add becomebtn' })) : []),
+    c.orig ? btn('Stop copying', redo(() => change(() => stopCopy(S.cards[id])))) : null,
     godPanel(c),
     c.fd ? el('p', { class: 'where' }, 'Face down: a 2/2 with no name, colour, types or abilities. Turn it face up when it is revealed.') : null,
     isOut(c) ? el('p', { class: 'where' }, `${S.fields[isIn(c.field) ? c.owner : c.field].name} is ${S.out[isIn(c.field) ? c.owner : c.field] === 'dead' ? 'out of the game' : 'away'}: treated as if it is not there.`) : null,
@@ -3591,7 +3627,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 21 ? 'Update from Scryfall so cards make their tokens by themselves as they enter or die, the hand shows what spells cost now, and prevented damage and protection count in combat (new in version 47).'
+      ? CardDB.schemaNow >= 22 ? 'Update from Scryfall so Taskmaster, Artisan of Forms, Cryptoplasm and other cards that become a copy keep what their text says (new in version 48).'
+      : CardDB.schemaNow >= 21 ? 'Update from Scryfall so cards make their tokens by themselves as they enter or die, the hand shows what spells cost now, and prevented damage and protection count in combat (new in version 47).'
       : CardDB.schemaNow >= 19 ? 'Update from Scryfall so cards enter tapped and with their counters, doublers and “exile it instead” count, and cards make their tokens by themselves (new in versions 44 to 47).'
       : CardDB.schemaNow >= 18 ? 'Update from Scryfall so reminders come only on the turns they trigger and only when what they ask for is met (“if you gained life this turn”), and so draw step and main phase triggers have reminders too (new in version 43).'
       : CardDB.schemaNow >= 17 ? 'Update from Scryfall so combat damage is doubled by cards like Mjölnir, Furnace of Rath and Gratuitous Violence, and Wound Reflection and Archfiend of Despair can be applied in the End step (new in version 42).'
@@ -3629,44 +3666,130 @@ function keepPanel() {
   return line;
 }
 
-/* ---------- becomes a copy of another creature ----------
-   The card stays the same card (owner, counters, attachments); c.orig holds what it really is until it leaves the field. */
+/* ---------- becomes a copy of another card ----------
+   The card stays the same card (owner, counters, attachments); c.orig holds what it really is until it leaves the field.
+   v48: some cards keep part of themselves (cards.js becomesOf, rule bc): c.ex is what the copy has besides what it copies (see face()), and c.cu how
+   long it lasts: 'e' until end of turn, a player's number until that player's next turn, nothing until it copies again (passTurn ends the others). */
 function uncopy(c) {
   if (!c.orig) return;
-  Object.assign(c, c.orig);
-  delete c.orig;
+  const at = c.fd && c.hid ? c.hid : c;   // face down meanwhile: what lies under it changes back
+  delete at.ex;
+  Object.assign(at, c.orig);
+  delete c.cu; delete c.orig;
 }
-function becomeCopy(id, srcId) {
+function stopCopy(c) { uncopy(c); if (!c.host && c.section !== 'Commander') c.section = naturalSection(c); }
+const faceName = x => x.faces?.[x.face]?.n || x.n;
+const realName = c => faceName(c.orig);
+// The name of what it copies, also when it kept its own name.
+const copiedName = c => c.ex?.n && c.ex.n === realName(c) ? faceName(c) : face(c).n;
+const ownName = how => CardDB.info(how.o)?.f?.[how.fi]?.n || CardDB.info(how.o)?.n || '';
+/* The copy abilities a card has now: [{ r: rule, o, fi: the card it is from }]. Its own, the kept ones, and while it is a copy that kept none (Taskmaster) those of
+   the real card, so that a wrong pick can be put right. */
+function copyRules(c) {
+  if (c.fd || noAbilities().has(c.id)) return [];
+  const of = (o, fi, kept) => CardDB.rulesFor(o, fi).filter(r => r.k === 'bc' && (!kept || r.ka)).map(r => ({ r, o, fi }));
+  const list = [...of(c.o, c.face), ...(c.ex?.keep || []).filter(k => k.o !== c.o || k.fi !== c.face).flatMap(k => of(k.o, k.fi, true))];
+  return list.length || !c.orig ? list : of(c.orig.o, c.orig.face);
+}
+/* What a copy of s has besides the copied card: what s itself has that way, then what this card's own ability says. Null for nothing. */
+function exOf(s, how) {
+  const b = s.ex || {}, r = how?.r || {}, ex = {};
+  const n = r.nm ? ownName(how) : b.n, ty = [...(b.ty || []), ...(r.lg || r.cr ? [{ ...(r.lg ? { lg: 1 } : {}), ...(r.cr ? { cr: 1, su: r.su } : {}), ...(r.ad ? { ad: 1 } : {}) }] : [])];
+  const pt = r.p != null ? r : b, kw = [...new Set([...(b.kw || []), ...(r.kw || [])])];
+  const keep = [...(b.keep || []), ...(r.ab ? [{ o: how.o, fi: how.fi }] : [])].filter((k, i, all) => all.findIndex(x => x.o === k.o && x.fi === k.fi) === i);
+  if (n) ex.n = n;
+  if (ty.length) ex.ty = ty;
+  if (pt.p != null) { ex.p = pt.p; ex.h = pt.h; }
+  if (kw.length) ex.kw = kw;
+  if (keep.length) ex.keep = keep;
+  return Object.keys(ex).length ? structuredClone(ex) : null;
+}
+/* src: a card's id, or the record of a card in a graveyard or in exile. how: one of copyRules(), or nothing for a plain copy made by hand. */
+function becomeCopy(id, src, how = null) {
   change(() => {
-    const c = S.cards[id], s = S.cards[srcId];
+    const c = S.cards[id], s = typeof src === 'string' ? S.cards[src] : src;
     if (!c || !s) return;
-    c.orig ??= structuredClone({ o: c.o, n: c.n, faces: c.faces, face: c.face, base: c.base, ctype: c.ctype });
-    Object.assign(c, { o: s.o, n: s.n, faces: structuredClone(s.faces), face: s.face, base: structuredClone(s.base), ctype: null, loy: null });
+    c.orig ??= structuredClone({ o: c.o, n: c.n, faces: c.faces, face: c.face, base: c.base, ctype: c.ctype, ...(c.ex ? { ex: c.ex } : {}) });
+    const ex = exOf(s, how);
+    delete c.ex; delete c.cu;
+    Object.assign(c, { o: s.o, n: s.n, faces: structuredClone(s.faces), face: s.face || 0, base: how?.r.p != null ? null : structuredClone(s.base ?? null), ctype: null, loy: null, ...(ex ? { ex } : {}) });
+    if (how?.r.un) c.cu = how.r.un === 'e' ? 'e' : sideOf(c);
     if (!c.host && c.section !== 'Commander') c.section = naturalSection(c);
   });
 }
-function becomeDialog(id) {
+/* The line a copy kept, as printed ("Heroic — Whenever …, except it has this ability."). Vesuvan Doppelganger gives it in quotes. */
+function keptText(k) {
+  const line = (CardDB.textOf(k.o, k.fi) || '').replace(/ ?\([^)]*\)/g, '').split('\n').find(l => /\bthis ability\b/i.test(l)) || '';
+  return (line.match(/"([^"]*\bthis ability\b[^"]*)"/i)?.[1] || line).trim();
+}
+/* For the box beside the large preview and for the enlarged card: { n: the real name, also: kept abilities, is: what else it keeps }, or null. */
+function keptOf(c) {
+  if (!c.ex || c.fd) return null;
+  const { keep = [], n, ty, p, h, kw } = c.ex, also = keep.map(keptText).filter(Boolean);
+  const is = also.length ? '' : [ty ? face(c).t : null, p != null ? `${p}/${h}` : null, kw?.join(', ')].filter(Boolean).join(' · ');
+  return { n: c.orig ? realName(c) : n || (keep[0] ? ownName(keep[0]) : ''), also, is };
+}
+const keptPanel = c => { const k = keptOf(c); return !k ? [] : [...k.also.map(t => el('p', { class: 'where alsohas' }, el('b', {}, 'Also has: '), t)), k.is ? el('p', { class: 'where alsohas' }, el('b', {}, 'Keeps: '), k.is) : null]; };
+/* What an ability can copy, in words: "a creature", "an artifact, enchantment or land". */
+function copyWhat(r) {
+  const list = r.tb ? [r.tb] : (r.ty || ['permanent']).map(x => x.toLowerCase());
+  const words = list.length > 1 ? `${list.slice(0, -1).join(', ')} or ${list.at(-1)}` : list[0];
+  return `${/^[aeiou]/i.test(words) ? 'an' : 'a'} ${words}${r.b ? '' : ' card'}`;
+}
+const copyLabel = r => `Copy ${copyWhat(r)}…`;
+/* The button in a reminder list, for a reminder about becoming a copy (Taskmaster in Main 1, Cryptoplasm in the upkeep). */
+function copyRow(x, back) {
+  const c = S.cards[x.ids[0]];
+  if (!c || !/\bbecomes? a copy of\b/i.test(x.text) || !ownBoard(c.field)) return null;
+  const how = copyRules(c)[0];
+  return how ? el('div', { class: 'lossrow copypick' }, el('span', {}, ''), btn(copyLabel(how.r), () => becomeDialog(c.id, how, back), { class: 'boostbtn' })) : null;
+}
+/* The cards an ability can copy, by place: [{ k, label, list: [{ n, side, src }] }]. Without `how`: creatures on every field. */
+function copyPlaces(me, how) {
+  const r = how?.r || { b: 1, s: 'a', ty: ['Creature'] }, out = [];
+  const line = f => r.ty?.length === 1 && r.ty[0] === 'Creature' ? '' : ` · ${(f.t || '').split('//')[0].split('—')[0].trim()}`;
+  if (r.b) for (let i = 0; i < S.players; i++) {
+    const seen = new Map();
+    for (const x of Object.values(S.cards)) {
+      if (x.id === me.id || x.fd || x.field !== i || !inPlay(x) || isEmblem(x)) continue;
+      if (r.ty && !r.ty.some(t => is(x, t)) || r.na && isAura(x) || r.tb && !hasTribe(x, r.tb.toLowerCase())) continue;
+      if (r.s === 'y' && sideOf(x) !== sideOf(me) || r.s === 'o' && sideOf(x) === sideOf(me)) continue;
+      if (r.ct && !x.counters && !x.generic && !customList(x).length && !loyaltyOf(x)) continue;
+      if (!seen.has(identity(x))) seen.set(identity(x), x);
+    }
+    out.push({ k: String(i), label: S.fields[i].name, list: [...seen.values()].map(x => ({ n: `${face(x).n}${hasPT(x) || isCreature(x) ? ` · ${currentPT(x)}` : line(face(x))}`, src: x.id })) });
+  }
+  const fits = f => (!r.ty || r.ty.some(t => new RegExp(`\\b${t}\\b`).test((f.t || '').split('//')[0].split('—')[0]))) && !(r.na && /\bAura\b/.test(f.t || ''));
+  for (const [zone, on, word] of [['grave', r.gy, 'graveyard'], ['exile', r.x, 'exile']]) if (on) for (let i = 0; i < S.players; i++) {
+    if (on === 'y' && i !== sideOf(me) || on === 'o' && i === sideOf(me) || !isIn(i)) continue;
+    const list = S.piles[zone][i].filter(x => x.o !== UNKNOWN.o && x.faces?.[0] && fits(x.faces[0]));
+    if (list.length) out.push({ k: `${zone}${i}`, label: `${S.fields[i].name}'s ${word}`, list: list.map(x => ({ n: `${x.faces[0].n}${x.faces[0].p != null ? ` · ${x.faces[0].p}/${x.faces[0].h}` : line(x.faces[0])}`, src: { o: x.o, n: x.n, faces: x.faces, face: 0 } })) });
+  }
+  return out;
+}
+function becomeDialog(id, how = null, back = () => showCard(id)) {
   const me = S.cards[id];
   if (!me) return;
-  const pick = el('select', { 'aria-label': 'Copy a creature from which field' },
-    ...Array.from({ length: S.players }, (_, i) => el('option', { value: i }, S.fields[i].name)));
-  pick.value = String(me.field);
+  const places = copyPlaces(me, how), mine = String(me.field);
+  // The own field first; when nothing there fits, the first place that has something.
+  const first = how && !places.find(x => x.k === mine)?.list.length ? places.find(x => x.list.length) : null;
+  const pick = el('select', { 'aria-label': 'Copy a creature from which field' }, ...places.map(x => el('option', { value: x.k }, how ? `${x.label} (${x.list.length})` : x.label)));
+  if (places.length) pick.value = first?.k ?? (places.some(x => x.k === mine) ? mine : places[0].k);
   const list = el('div', { class: 'copylist' });
   const fill = () => {
-    const seen = new Map();
-    for (const x of Object.values(S.cards).filter(x => x.id !== id && !x.fd && x.field === Number(pick.value) && inPlay(x) && !isEmblem(x) && isCreature(x))
-      .sort((a, b) => face(a).n.localeCompare(face(b).n))) if (!seen.has(identity(x))) seen.set(identity(x), x);
-    list.replaceChildren(...(seen.size ? [...seen.values()].map(x => btn(`${face(x).n} · ${currentPT(x)}`, () => {
-      const was = face(S.cards[id]).n, now = face(x).n;
-      becomeCopy(id, x.id);
-      toast(`${was} is now a copy of ${now}`);
-      showCard(id);
-    }, { class: 'copyrow' })) : [el('p', { class: 'where' }, 'No other creatures on that field.')]));
+    const now_ = places.find(x => x.k === pick.value);
+    list.replaceChildren(...(now_?.list.length ? now_.list.sort((a, b) => a.n.localeCompare(b.n)).map(x => btn(x.n, () => {
+      const was = face(S.cards[id]).n;
+      becomeCopy(id, x.src, how);
+      toast(`${was} is now a copy of ${copiedName(S.cards[id])}`);
+      back();
+    }, { class: 'copyrow' })) : [el('p', { class: 'where' }, how ? 'Nothing here that it can copy.' : 'No other creatures on that field.')]));
   };
   pick.addEventListener('change', fill);
   fill();
-  layerDialog(() => showCard(id), `${face(me).n} becomes a copy of…`, pick, list,
-    el('small', { class: 'hint' }, 'It keeps its counters and attachments, and changes back when it leaves the field.'));
+  const until_ = how?.r.un === 'n' ? `, and changes back when ${S.fields[sideOf(me)].name}'s next turn starts` : how?.r.un === 'e' ? ', and changes back at end of turn' : ', and changes back when it leaves the field';
+  layerDialog(back, `${face(me).n} becomes a copy of…`, places.length ? pick : null, list,
+    el('small', { class: 'hint' }, `It keeps its counters and attachments${until_}.${how ? ' Costs and targets are yours to check.' : ''}`));
 }
 
 /* ---------- "becomes N/N" by hand ---------- */

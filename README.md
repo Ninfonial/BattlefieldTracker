@@ -241,6 +241,8 @@ Always there:
 | **Monarch** | Set it in a field's **⋯** menu; a ♛ shows beside the name. Only one at a time. It moves by itself when a creature deals combat damage to the monarch and when a card that makes you the monarch enters. |
 | **Face-down cards** | A 2/2 with no name. **Turn face up** when revealed; if it dies unseen, you are asked what it was (or Skip). |
 | **Token copies** | Helm of the Host and Splinter Twin copy the creature they are attached to; Kiki-Jiki style cards let you pick which creature to copy. |
+| **Becoming a copy** | Open a card, **More → Becomes a copy of…**, and pick a creature. The blue badge on the card is its real name. It keeps its counters and attachments, and **Stop copying** or leaving the field gives back the real card. |
+| **Copies that keep something** | Cards that say *“except it has this ability”* (Artisan of Forms, Cryptoplasm, Thespian's Stage, Lazav, Volrath and others), Taskmaster, Mercenary Mimic and Absorbing Man have a **Copy a …** button of their own, on the enlarged card and in the reminder list. It offers what the text allows: a creature, land, artifact, any permanent, a card in a graveyard. The copy keeps what the card says: the ability with its reminder, its name, legendary, size and keywords. *“Until your next turn”* ends by itself as that turn starts, *“until end of turn”* at End turn. Pointing at such a copy shows, beside the large preview, a small box with its real name and what it also has. Costs, targets, and exiling the copied card stay yours. |
 
 ---
 
