@@ -871,3 +871,9 @@ body.onefield #board { padding-top:max(6px, env(safe-area-inset-top)); }
 /* v47: a loop after one cycle; the blink buttons */
 .looprows { margin:0; padding-left:18px; display:grid; gap:4px; } .loopdlg .quantity button { min-width:44px; } .loopdlg #loopstop { flex:1 1 0; } .loopdlg #loopgo { flex:1 1 0; }
 .panel .blinks button { white-space:normal; line-height:1.15; }
+
+/* ---------- v49: Becomes… (a copy, or a token) ---------- */
+.dialog.becomes { width:min(460px, 100%); }
+.becomepart { display:flex; flex-direction:column; gap:8px; }
+.becometokens input { font-size:18px; min-height:46px; }
+.becometokens .results { max-height:46dvh; }

@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 48;
+const VERSION = 49;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -260,8 +260,8 @@ function describe(prev, ev) {
     }
     if (ev.gone.has(c.id)) continue;
     if (was.field !== c.field) add(`Moved ${who(was.field)} → ${who(c.field)}`, nm(c));
-    if (was.o !== c.o && c.orig) add(`Became a copy of ${copiedName(c)} ${at}`, c.orig.n);
-    if (was.orig && !c.orig) add(`Stopped copying ${at}`, nm(c));
+    if (was.o !== c.o && c.orig) add(`Became ${c.orig.tk ? '' : 'a copy of '}${copiedName(c)} ${at}`, c.orig.n);
+    if (was.orig && !c.orig) add(`${was.orig.tk ? 'Changed back' : 'Stopped copying'} ${at}`, nm(c));
     if (JSON.stringify(was.setpt ?? null) !== JSON.stringify(c.setpt ?? null)) add(c.setpt ? `Base P/T set to ${c.setpt.p}/${c.setpt.h} ${at}` : `Base P/T cleared ${at}`, nm(c));
     if (was.fd && !c.fd) add(`Turned face up ${at}`, nm(c));
     else if (!was.fd && c.fd) add(`Turned face down ${at}`, was.faces[was.face]?.n || was.n);
@@ -1011,6 +1011,10 @@ async function findPlainArt(entry) {
   try { localStorage.setItem(ART_STORE, JSON.stringify(ART)); } catch {}
   return true;
 }
+// The tokens used last in this game, offered before anything is typed. Used inside change().
+function keepRecent(t) {
+  S.recent = [structuredClone({ o: t.o, n: t.n, f: t.f, k: 1, c: t.c, x: t.x, s: t.s }), ...S.recent.filter(x => x.o !== t.o)].slice(0, MAX_RECENT);
+}
 async function addFromSearch(entry, field, amount = 1, asCommander = false) {
   let made;
   const madeIds = [];
@@ -1018,8 +1022,7 @@ async function addFromSearch(entry, field, amount = 1, asCommander = false) {
   const printed = !entry.k && CardDB.viaName(entry) ? CardDB.printedOf(CardDB.viaName(entry)) : null;
   change(() => {
     if (entry.k && !/^Emblem\b/.test(entry.f[0].t)) {
-      const keep = { o: entry.o, n: entry.n, f: entry.f, k: 1, c: entry.c, x: entry.x, s: entry.s };
-      S.recent = [structuredClone(keep), ...S.recent.filter(t => t.o !== entry.o)].slice(0, MAX_RECENT);
+      keepRecent(entry);
     }
     for (let i = 0; i < amount; i++) {
       const c = newCard({ o: entry.o, n: entry.n, faces: printed?.f || entry.f, token: entry.k, pn: printed?.pn }, field);
@@ -2472,7 +2475,7 @@ function badges(c, big = false) {
   if (holds) b.append(el('span', { class: 'chip holds' }, `Holds ${holds}`));
   if (c.orig) {
     const name = realName(c).split(',')[0];   // v48: what it really is, in up to two lines; smaller letters for a long word (style.css)
-    b.append(el('span', { class: 'chip copying', title: `Copy; really ${realName(c)}`, style: `--k:${Math.max(...name.split(/[\s-]+/).map(w => w.length))}` }, name));
+    b.append(el('span', { class: 'chip copying', title: `${c.orig.tk ? '' : 'Copy; '}Really ${realName(c)}`, style: `--k:${Math.max(...name.split(/[\s-]+/).map(w => w.length))}` }, name));
   }
   lost.slice(0, 2).forEach(k => b.append(el('span', { class: 'chip lost' }, `−${cap(k)}`)));
   if (lost.length > 2) b.append(el('span', { class: 'chip lost' }, `−${lost.length - 2} more`));
@@ -3354,7 +3357,7 @@ function showCard(id) {
   const moreKids = [trackPanel(c, solid),
     solid ? btn(c.notes.length ? `Notes (${c.notes.length})…` : 'Add note…', () => noteDialog([id], () => showCard(id)), { class: 'notebtn' }) : null,
     solid && !c.fd ? btn('Turn face down', redo(() => change(() => faceDown(S.cards[id])))) : null,
-    solid && !c.fd && !copyRules(c).length ? btn('Becomes a copy of…', () => becomeDialog(id)) : null,
+    solid && !c.fd ? btn('Becomes…', () => becomeDialog(id), { class: 'becomesbtn' }) : null,
     c.fd ? null : btn('Choose printing…', () => printingDialog(c.o, () => showCard(id))),
     idle ? null : btn('Draw line…', () => { closeOverlay(); startArrow([id]); }),
     uses('stack') && !idle && !c.fd ? btn('Ability to stack', () => { closeOverlay(); abilityToStack([id]); }) : null,
@@ -3372,10 +3375,10 @@ function showCard(id) {
       c.counters ? el('small', {}, ` includes ${Math.abs(c.counters)} ${c.counters > 0 ? '+1/+1' : '-1/-1'} counter(s)`) : null,
       fxOf(c).pt.length ? el('small', {}, ` includes ${signed(fxOf(c).pt.reduce((n, x) => n + x.p, 0))}/${signed(fxOf(c).pt.reduce((n, x) => n + x.h, 0))} from other cards`) : null) : null,
     ...(fxOf(c).own || []).map(t => el('p', { class: 'where' }, `Counted ${t}`)),
-    c.orig ? el('p', { class: 'where' }, `Copying ${copiedName(c)}. Really ${realName(c)}; it changes back ${c.cu === 'e' ? 'at end of turn' : c.cu != null && S.fields[c.cu] ? `when ${S.fields[c.cu].name}'s next turn starts` : 'when it leaves the field'}.`) : null,
+    c.orig ? el('p', { class: 'where' }, `${c.orig.tk ? 'Now' : 'Copying'} ${copiedName(c)}. Really ${realName(c)}; it changes back ${c.cu === 'e' ? 'at end of turn' : c.cu != null && S.fields[c.cu] ? `when ${S.fields[c.cu].name}'s next turn starts` : 'when it leaves the field'}.`) : null,
     ...(solid && !c.fd ? keptPanel(c) : []),
     ...(solid && !c.fd ? copyRules(c).map(how => btn(copyLabel(how.r), () => becomeDialog(id, how), { class: 'add becomebtn' })) : []),
-    c.orig ? btn('Stop copying', redo(() => change(() => stopCopy(S.cards[id])))) : null,
+    c.orig ? btn(c.orig.tk ? 'Change back' : 'Stop copying', redo(() => change(() => stopCopy(S.cards[id])))) : null,
     godPanel(c),
     c.fd ? el('p', { class: 'where' }, 'Face down: a 2/2 with no name, colour, types or abilities. Turn it face up when it is revealed.') : null,
     isOut(c) ? el('p', { class: 'where' }, `${S.fields[isIn(c.field) ? c.owner : c.field].name} is ${S.out[isIn(c.field) ? c.owner : c.field] === 'dead' ? 'out of the game' : 'away'}: treated as if it is not there.`) : null,
@@ -3499,6 +3502,20 @@ function counterDialog(target) {
     btn('Done', () => whole ? closeOverlay() : showCard(target.id), { class: 'add' })));
 }
 
+/* One card in a list of search results. */
+function searchRow(h, tokenMode, pick) {
+  const f = h.f[0];
+  const colors = [...'WUBRG'].filter(k => h.c?.includes(k)).join('/') || 'Colorless';
+  const detail = [tokenMode === 'emblem' ? null : colors,
+    !tokenMode && h.m !== undefined ? `MV ${h.m}` : null,
+    f.p != null ? `${f.p}/${f.h}` : null, f.t].filter(Boolean).join(' · ');
+  const node = el('button', { type: 'button', role: 'option', onclick: () => pick(h) },
+    tokenMode && f.img ? el('img', { src: f.img, alt: '', loading: 'lazy' }) : null,
+    el('span', {}, el('b', {}, h.n), CardDB.viaName(h) ? el('small', { class: 'via' }, `Printed as ${CardDB.viaName(h)}`) : null,
+      el('small', {}, detail), h.x ? el('small', { class: 'rules' }, h.x) : null));
+  node.peek = knowFace(artOf(h.o)?.[0] || f, h.o);
+  return el('li', {}, node);
+}
 function openSearch(field, tokenMode, commander = false, opts = {}) {
   if (!CardDB.ready) return dataDialog();
   const list = el('ul', { class: 'results', role: 'listbox' });
@@ -3516,19 +3533,7 @@ function openSearch(field, tokenMode, commander = false, opts = {}) {
   const LIMIT = tokenMode ? 60 : 40;
   const run = () => {
     hits = CardDB.search(input.value, tokenMode, LIMIT, filters);
-    const row = h => {
-      const f = h.f[0];
-      const colors = [...'WUBRG'].filter(k => h.c?.includes(k)).join('/') || 'Colorless';
-      const detail = [emblemMode ? null : colors,
-        !tokenMode && h.m !== undefined ? `MV ${h.m}` : null,
-        f.p != null ? `${f.p}/${f.h}` : null, f.t].filter(Boolean).join(' · ');
-      const node = el('button', { type: 'button', role: 'option', onclick: () => pick(h) },
-        tokenMode && f.img ? el('img', { src: f.img, alt: '', loading: 'lazy' }) : null,
-        el('span', {}, el('b', {}, h.n), CardDB.viaName(h) ? el('small', { class: 'via' }, `Printed as ${CardDB.viaName(h)}`) : null,
-          el('small', {}, detail), h.x ? el('small', { class: 'rules' }, h.x) : null));
-      node.peek = knowFace(artOf(h.o)?.[0] || f, h.o);
-      return el('li', {}, node);
-    };
+    const row = h => searchRow(h, tokenMode, pick);
     list.replaceChildren(...hits.map(row));
     // Before anything is typed, the token search offers this game's recent tokens.
     if (tokenMode === true && !opts.onPick && !input.value.trim() && !CardDB.filtering(filters) && S.recent.length) {
@@ -3669,12 +3674,14 @@ function keepPanel() {
 /* ---------- becomes a copy of another card ----------
    The card stays the same card (owner, counters, attachments); c.orig holds what it really is until it leaves the field.
    v48: some cards keep part of themselves (cards.js becomesOf, rule bc): c.ex is what the copy has besides what it copies (see face()), and c.cu how
-   long it lasts: 'e' until end of turn, a player's number until that player's next turn, nothing until it copies again (passTurn ends the others). */
+   long it lasts: 'e' until end of turn, a player's number until that player's next turn, nothing until it copies again (passTurn ends the others).
+   v49: a card can also become a token (Treasure, Food, Elk) by hand. That works the same way; c.orig.tk only says so, for the words on screen. */
 function uncopy(c) {
   if (!c.orig) return;
   const at = c.fd && c.hid ? c.hid : c;   // face down meanwhile: what lies under it changes back
   delete at.ex;
-  Object.assign(at, c.orig);
+  const { tk, ...real } = c.orig;
+  Object.assign(at, real);
   delete c.cu; delete c.orig;
 }
 function stopCopy(c) { uncopy(c); if (!c.host && c.section !== 'Commander') c.section = naturalSection(c); }
@@ -3689,7 +3696,7 @@ function copyRules(c) {
   if (c.fd || noAbilities().has(c.id)) return [];
   const of = (o, fi, kept) => CardDB.rulesFor(o, fi).filter(r => r.k === 'bc' && (!kept || r.ka)).map(r => ({ r, o, fi }));
   const list = [...of(c.o, c.face), ...(c.ex?.keep || []).filter(k => k.o !== c.o || k.fi !== c.face).flatMap(k => of(k.o, k.fi, true))];
-  return list.length || !c.orig ? list : of(c.orig.o, c.orig.face);
+  return list.length || !c.orig || c.orig.tk ? list : of(c.orig.o, c.orig.face);
 }
 /* What a copy of s has besides the copied card: what s itself has that way, then what this card's own ability says. Null for nothing. */
 function exOf(s, how) {
@@ -3704,12 +3711,15 @@ function exOf(s, how) {
   if (keep.length) ex.keep = keep;
   return Object.keys(ex).length ? structuredClone(ex) : null;
 }
-/* src: a card's id, or the record of a card in a graveyard or in exile. how: one of copyRules(), or nothing for a plain copy made by hand. */
-function becomeCopy(id, src, how = null) {
+/* src: a card's id, or the record of a card in a graveyard or in exile. how: one of copyRules(), or nothing for a plain copy made by hand.
+   token: the entry of the token list that src is, when it becomes a token. */
+function becomeCopy(id, src, how = null, token = null) {
   change(() => {
     const c = S.cards[id], s = typeof src === 'string' ? S.cards[src] : src;
     if (!c || !s) return;
     c.orig ??= structuredClone({ o: c.o, n: c.n, faces: c.faces, face: c.face, base: c.base, ctype: c.ctype, ...(c.ex ? { ex: c.ex } : {}) });
+    delete c.orig.tk;
+    if (token) { c.orig.tk = 1; keepRecent(token); }
     const ex = exOf(s, how);
     delete c.ex; delete c.cu;
     Object.assign(c, { o: s.o, n: s.n, faces: structuredClone(s.faces), face: s.face || 0, base: how?.r.p != null ? null : structuredClone(s.base ?? null), ctype: null, loy: null, ...(ex ? { ex } : {}) });
@@ -3788,8 +3798,43 @@ function becomeDialog(id, how = null, back = () => showCard(id)) {
   pick.addEventListener('change', fill);
   fill();
   const until_ = how?.r.un === 'n' ? `, and changes back when ${S.fields[sideOf(me)].name}'s next turn starts` : how?.r.un === 'e' ? ', and changes back at end of turn' : ', and changes back when it leaves the field';
-  layerDialog(back, `${face(me).n} becomes a copy of…`, places.length ? pick : null, list,
-    el('small', { class: 'hint' }, `It keeps its counters and attachments${until_}.${how ? ' Costs and targets are yours to check.' : ''}`));
+  const hint = el('small', { class: 'hint' }, `It keeps its counters and attachments${until_}.${how ? ' Costs and targets are yours to check.' : ''}`);
+  if (how) return layerDialog(back, `${face(me).n} becomes a copy of…`, places.length ? pick : null, list, hint);
+  // By hand (v49): a copy of a creature, or a token.
+  const copy = el('div', { class: 'becomepart' }, places.length ? pick : null, list), token = tokenPart(id, back);
+  const show = part => {
+    copy.hidden = part !== copy; token.hidden = part !== token;
+    for (const [b, x] of [[ofBtn, copy], [tokBtn, token]]) { b.classList.toggle('on', x === part); b.setAttribute('aria-pressed', String(x === part)); }
+    if (part === token) token.querySelector('input').focus();
+  };
+  const ofBtn = btn('Copy of', () => show(copy), { id: 'becomecopy' }), tokBtn = btn('Token', () => show(token), { id: 'becometoken' });
+  layerDialog(back, `${face(me).n} becomes…`, el('div', { class: 'diepick becomepick' }, ofBtn, tokBtn), copy, token, hint);
+  $('#overlay .dialog').classList.add('becomes');
+  show(copy);
+}
+/* The token half of that window: a search, and before anything is typed the tokens used in this game. */
+function tokenPart(id, back) {
+  const LIMIT = 60, list = el('ul', { class: 'results', role: 'listbox' });
+  const input = el('input', { type: 'search', placeholder: 'Token name, e.g. treasure', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', 'aria-label': 'Search for a token' });
+  let hits = [], timer;
+  const pick = h => {
+    const was = face(S.cards[id]).n;
+    becomeCopy(id, { o: h.o, n: h.n, faces: h.f, face: 0 }, null, h);
+    toast(`${was} is now ${copiedName(S.cards[id])}`);
+    findPlainArt(h).then(found => { if (found && !drag) render(); });
+    back();
+  };
+  const none = text => el('li', { class: 'none' }, text);
+  const run = () => {
+    const typed = input.value.trim();
+    hits = typed ? CardDB.search(typed, true, LIMIT) : S.recent;
+    list.replaceChildren(...(!typed && hits.length ? [none('Recent this game')] : []), ...hits.map(h => searchRow(h, true, pick)),
+      ...(!hits.length ? [none(typed ? 'No match. Try fewer letters.' : 'Type the name of a token.')] : hits.length === LIMIT ? [none(`Showing the first ${LIMIT}. Type more to narrow.`)] : []));
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 120); });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); run(); if (input.value.trim() && hits[0]) pick(hits[0]); } });
+  run();
+  return el('div', { class: 'becomepart becometokens' }, input, list);
 }
 
 /* ---------- "becomes N/N" by hand ---------- */
