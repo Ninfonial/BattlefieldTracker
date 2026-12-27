@@ -71,7 +71,7 @@ Every field's header is one row: the player's dot and name (♛ on the monarch),
 ### Work with a card
 - **Point at a card** with a mouse, or hold a stylus just above it, to see it large on the other side of the screen. Works in windows too. Card backs and face-down cards stay hidden.
 - **Double-tap a card** (or double-click) to tap or untap it.
-- **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Blink, Remove.
+- **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Blink, Remove; on a land also Earthbend.
 - **Press, hold a moment, then drag** to move a card to another field or section, or onto a pile in the strip.
 - **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind. Dropped on something already attached (say an Aura on a creature's Equipment), it goes on the creature underneath.
 - **Attachments are tucked**: the card keeps its size, and each attachment shows as a tab in its color with its name written sideways (cut short) on the card's right edge (along the bottom, name across, when tapped); up to four tabs, the 📎 badge under the name has the count. Another player's Aura or Equipment has a red edge and its owner's dot. Tap a tab or the 📎 badge to list them (point at a row to see the card, tap it to open it, or Detach); drag a tab to pull that card off.
@@ -98,6 +98,7 @@ The last place in the strip is the command zone. Drag a commander out to the fie
 
 ### When things die
 - **Destroy** sends cards to the owner's graveyard; **Exile** to their exile pile. Both work per card, per field and for the whole table. Emblems are never affected.
+- **Earthbend…** (enlarged card or right-click menu of a land you control) asks for the number: type it, or use − / +. The land becomes a 0/0 creature with haste that is still a land, with that many +1/+1 counters; counter doublers count. It stays that way, and earthbending it again adds counters. When it dies or is exiled, it comes back tapped as a plain land by itself; to hand or library, or as a token copy, it does not. The cards that earthbend do not do it by themselves, because you choose the land. By hand: what some of them add, such as untapping that land.
 - **Blink** (**C**) exiles cards and returns them at once, for Displacer Kitten, Brago and the like: untapped, without counters, on their owner's field, and their *enters* abilities happen again. Auras on them go to the graveyard, a token does not come back, a commander comes back to the field. **Blink until end step** (enlarged card or right-click menu) keeps them in exile until the next end step; with the phase tracker that is when you reach End, at the latest when the turn ends. **Blink, other side up** is there for cards that transform. By hand: a counter some of these cards add, and keeping a card you had taken.
 - **Remove** deletes a card without a pile (bounced cards, mistakes).
 - Tokens vanish when they leave the battlefield, and commanders return to the command zone.

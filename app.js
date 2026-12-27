@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 50;
+const VERSION = 51;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -324,7 +324,7 @@ const plainFace = c => { const list = (!c.fd && !c.pn && artOf(c.o)) || c.faces;
 /* v48: what a copy keeps of its own ("except it has this ability", "except his name is …") is in c.ex, see becomeCopy. It changes the face:
    n name, p / h size, ty type changes one after the other. The rest of c.ex: kw keywords, keep the kept abilities [{ o, fi }]. */
 const EX_FACE = new WeakMap();   // c.ex → { f: the copied face, out: the changed one }
-function face(c) {
+function ownFace(c) {   // without earthbend, which a copy does not take over
   const f = plainFace(c), x = c.ex;
   if (!x) return f;
   const was = EX_FACE.get(x);
@@ -332,6 +332,15 @@ function face(c) {
   const out = { ...f, ...(x.n ? { n: x.n } : {}), ...(x.ty ? { t: x.ty.reduce(newType, f.t || '') } : {}), ...(x.p != null ? { p: x.p, h: x.h } : {}) };
   if (x.n) delete out.pn;
   EX_FACE.set(x, { f, out });
+  return out;
+}
+/* v51: an earthbent land (c.eb = { t: when }) is a 0/0 creature with haste that is still a land. See "earthbend" further down. */
+const EB_FACE = new WeakMap();   // the land's face → the same as a creature
+function face(c) {
+  const f = ownFace(c);
+  if (!c.eb || c.fd) return f;
+  let out = EB_FACE.get(f);
+  if (!out) EB_FACE.set(f, out = { ...f, t: newType(f.t || '', { cr: 1, ad: 1 }), p: '0', h: '0' });
   return out;
 }
 /* "He's a legendary Human Mercenary Villain creature" replaces the copied types, "… in addition to his other types" (ad) adds to them. */
@@ -464,7 +473,9 @@ const lostKw = c => {
   return out;
 };
 const printedKw = c => c.fd || noAbilities().has(c.id) ? [] : c.ex?.kw ? [...new Set([...CardDB.info(c.o)?.kw || [], ...c.ex.kw])] : CardDB.info(c.o)?.kw || [];
-const hasKw = (c, k) => !lostKw(c).has(k) && !fxOf(c).lk.has(k) && (!!c.haste && k === 'haste' || fxOf(c).kw.has(k) || printedKw(c).includes(k));
+// Haste of a copy ("except it has haste") or from earthbend; the latter goes when the land loses its abilities afterwards.
+const ownHaste = c => !!c.haste || !!c.eb && !c.fd && !((noAbilities().get(c.id)?.t ?? -1) > c.eb.t);
+const hasKw = (c, k) => !lostKw(c).has(k) && !fxOf(c).lk.has(k) && (k === 'haste' && ownHaste(c) || fxOf(c).kw.has(k) || printedKw(c).includes(k));
 const cap = k => k[0].toUpperCase() + k.slice(1);
 /* One fixed colour per kind of effect, so players learn them. 'pt' is any +N/+N bonus. Others fall back to a colour picked by name. */
 const FX_ORDER = ['pt', 'trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
@@ -545,7 +556,7 @@ const sizeOf = (c, k) => {
   return num(base) ? Number(base) + c.counters + (k === 'p' ? c.dp + e.dp : c.dt + e.dt) : null;
 };
 // No abilities: nothing printed (or all of it lost) and nothing given.
-const plain = c => (c.fd || noAbilities().has(c.id) || !!CardDB.info(c.o)?.na && !c.ex?.kw && !c.ex?.keep) && !fxOf(c).kw.size && !fxOf(c).q.length && !c.haste;
+const plain = c => (c.fd || noAbilities().has(c.id) || !!CardDB.info(c.o)?.na && !c.ex?.kw && !c.ex?.keep) && !fxOf(c).kw.size && !fxOf(c).q.length && !ownHaste(c);
 const BASICS = ['plains', 'island', 'swamp', 'mountain', 'forest'];
 /* What "for each …" and "the number of …" come to. p: the card with the ability, t: the card that gets the bonus. */
 function amountOf(k, p, t) {
@@ -821,7 +832,7 @@ const countLabel = (k, n) => k.ex ? `${n} card${n === 1 ? '' : 's'} ${k.gy === '
   : k.dom ? `${n} basic land type${n === 1 ? '' : 's'}` : `${n} counted on the battlefield`;
 const fxOf = c => effects().get(c.id) || NO_FX;
 /* "Becomes N/N": set by hand (c.setpt) or by another card; the newer one wins. Counters and bonuses go on top. */
-const setterOf = c => { const e = fxOf(c); return c.setpt && (!e.sb || c.setpt.t > e.sb.t) ? c.setpt : e.sb || null; };
+const setterOf = c => [c.setpt, fxOf(c).sb, c.eb && !c.fd ? { p: '0', h: '0', t: c.eb.t, from: 'earthbend' } : null].reduce((a, b) => b && (!a || b.t >= a.t) ? b : a, null) || null;
 const liveP = c => setterOf(c)?.p ?? c.base?.p ?? (fxOf(c).set?.p != null ? String(fxOf(c).set.p) : face(c).p);
 const liveH = c => setterOf(c)?.h ?? c.base?.h ?? (fxOf(c).set?.h != null ? String(fxOf(c).set.h) : face(c).h);
 const currentPT = c => { const e = fxOf(c); return `${stat(liveP(c), c.counters + c.dp + e.dp)}/${stat(liveH(c), c.counters + c.dt + e.dt)}`; };
@@ -838,13 +849,13 @@ const ptShown = c => ptChanged(c) || !!(fxOf(c).dp || fxOf(c).dt) || fxOf(c).set
 
 /* ---------- zero toughness ----------
    A creature with toughness 0 or less dies. Creatures whose printed toughness is not above 0 (0/0, or * ) are left alone:
-   they enter with counters, which are handled by hand. */
+   they enter with counters, which are handled by hand. An earthbent land gets its counters from the app, so it does die. */
 const toughness = c => num(liveH(c)) ? Number(liveH(c)) + c.counters + c.dt + fxOf(c).dt : null;
 function stateBased() {
   const names = [];
   for (let pass = 0; pass < 12; pass++) {
     dropFx();
-    const dead = Object.values(S.cards).filter(c => inPlay(c) && !isEmblem(c) && isCreature(c) && num(liveH(c)) && Number(liveH(c)) > 0 && toughness(c) <= 0);
+    const dead = Object.values(S.cards).filter(c => inPlay(c) && !isEmblem(c) && isCreature(c) && num(liveH(c)) && (Number(liveH(c)) > 0 || c.eb) && toughness(c) <= 0);
     if (!dead.length) break;
     names.push(...dead.map(c => face(c).n));
     removeCards(dead.map(c => c.id), 'grave', 'Died, 0 toughness');
@@ -902,7 +913,7 @@ const twins = c => Object.values(S.cards).filter(x => x.id !== c.id && x.field =
    Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE.
    v32: tapped and untapped copies share a stack (tapped is not part of `identity`). */
 const identity = c => JSON.stringify([c.o, c.face, c.token, c.tcopy, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.phased, c.nonleg, c.fd, c.loy, c.eot, c.holds, c.flag, c.ctype,
-  c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], c.atk, !!c.back, c.hid?.o ?? null, c.blk || null, c.dmg || 0, !!c.dtd, c.ex ?? null, c.cu ?? null]);
+  c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.eb, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], c.atk, !!c.back, c.hid?.o ?? null, c.blk || null, c.dmg || 0, !!c.dtd, c.ex ?? null, c.cu ?? null]);
 const signature = c => JSON.stringify([c.field, c.section, identity(c)]);
 const alike = (a, b) => identity(a) === identity(b);
 const newGroup = () => 'g' + S.nextId++;
@@ -1049,7 +1060,7 @@ function copyInner(id, { amount, keepCounters, keepMods = false, p = '', h = '',
     if (c.ex) n.ex = structuredClone(c.ex);   // a copy of the copy has it too; how long the first one lasts (c.cu) stays behind
     // A plain copy stays what the original is; a token copy is always a token and wears the T badge.
     n.token = asToken || c.token; n.tcopy = asToken || c.tcopy;
-    n.section = c.host || c.section === 'Commander' ? naturalSection(n) : c.section;
+    n.section = c.host || c.section === 'Commander' || c.eb ? naturalSection(n) : c.section;
     if (keepCounters) { n.counters = c.counters; n.generic = c.generic; n.custom = { ...c.custom }; EV?.asis.add(n.id); }
     if (keepMods) { n.dp = c.dp; n.dt = c.dt; }   // not the until-end-of-turn boosts
     // A copy keeps the chosen type; a counter snapshot is taken again unless the counters were copied.
@@ -1066,7 +1077,7 @@ function copyInner(id, { amount, keepCounters, keepMods = false, p = '', h = '',
 }
 async function copyCards(id, opts) {
   // Copies a card makes (not those added by hand) are tokens an effect creates (v44).
-  const c0 = S.cards[id], plan = opts.made ? await tokenPlan({ o: c0.o, n: face(c0).n, f: [face(c0)] }, c0.field, opts.amount) : null;
+  const c0 = S.cards[id], plan = opts.made ? await tokenPlan({ o: c0.o, n: face(c0).n, f: [ownFace(c0)] }, c0.field, opts.amount) : null;
   if (!S.cards[id]) return;
   if (plan) {
     const copy = plan.list.find(x => x.t.o === c0.o), rest = plan.list.filter(x => x !== copy);
@@ -1238,7 +1249,7 @@ function sendHome(c) {
   Object.assign(c, { field: c.owner, section: 'Commander', onField: false, host: null, face: 0, tapped: false,
     counters: 0, generic: 0, dp: 0, dt: 0, base: null, custom: {}, phased: false, nonleg: false, loy: null, ctype: null, snapped: false,
     eot: [], holds: [], flag: null, arr: false, haste: false, setpt: null, notes: [], atk: false, back: false, group: newGroup(), order: S.nextId++ });
-  delete c.came; delete c.went; delete c.ctl;
+  delete c.came; delete c.went; delete c.ctl; delete c.eb;
 }
 /* Cards leave the field for `dest`: 'grave', 'exile', or null (hand, library or a mistake).
    Auras attached to a leaving card go to the graveyard; other attachments stay on the field.
@@ -1280,7 +1291,7 @@ function removeCards(ids, dest = null, why = null) {
     if (!gone.has(c.id) && c.host && gone.has(c.host)) { c.host = null; c.section = naturalSection(c); }
   }
   const again = v45Returns([...gone].filter(id => (picked.has(id) ? dest : 'grave') === 'grave' && !exiled.has(id)));
-  const held = [], sides = new Map([...gone].map(id => [id, sideOf(S.cards[id])]));   // an Aura's controller is only known while its creature is here
+  const bent = [], held = [], sides = new Map([...gone].map(id => [id, sideOf(S.cards[id])]));   // an Aura's controller is only known while its creature is here
   gone.forEach(id => {
     const c = S.cards[id];
     const instead = exiled.get(id), to = instead ? 'exile' : picked.has(id) ? dest : 'grave';
@@ -1293,18 +1304,79 @@ function removeCards(ids, dest = null, why = null) {
     c.holds = [];
     if (home) return sendHome(c);
     unhide(c); uncopy(c);
+    if (c.eb && !c.token && !EV?.blinking && (to === 'grave' || to === 'exile')) bent.push({ o: c.o, owner: c.owner, side: sides.get(id), to, chain: causeOf(c.id) });
     if (to && !c.token) HIDDEN_DEST[to] ? stash(to, c.owner, c) : addToPile(to, c.owner, c);
     if (instead && !c.token) exiledWith(c.owner, instead);
     delete S.cards[id];
   });
   comeBack(again);
+  bent.forEach(unbend);
   returnHeld(held); // after everything has left, so a board wipe does not take them again
   return gone.size;
+}
+/* ---------- earthbend (v51) ----------
+   "Target land you control becomes a 0/0 creature with haste that's still a land. Put N +1/+1 counters on it. When it dies or is exiled, return it to the
+   battlefield tapped." By hand, with a button on the player's own lands; the app does the rest. No time is named, so c.eb stays until the land leaves. */
+const canBend = c => !!c && c.field < S.players && ownBoard(c.field) && inPlay(c) && !c.fd && !c.host && is(c, 'Land');
+function earthbend(id, n) {
+  if (!canBend(S.cards[id])) return;
+  const c0 = S.cards[id], name = face(c0).n;
+  let put = n;
+  change(() => {
+    const c = S.cards[id], was = c.section;
+    c.eb = { t: S.nextId++ };
+    dropFx();
+    if (c.section !== 'Commander') c.section = naturalSection(c);
+    if (c.section !== was) c.order = S.nextId++;
+    if (n) { put = countersPut(c, '+1/+1', n); putCounters(c, '+1/+1', put); }
+    c.group = newGroup(); joinPile(c);
+  }, `Earthbend ${n} (${S.fields[c0.field].name}): ${name}`);
+  const c = S.cards[id];
+  if (c) toast(`${name}: earthbend ${n}${put !== n ? `, ${put} counters` : ''}. Now ${currentPT(c)}.`);
+}
+/* The land is back as a plain card, tapped, under whoever controlled it. Used inside change(), once everything has left. */
+function unbend({ o, owner, side, to, chain }) {
+  const rec = S.piles[to][owner].filter(r => r.o === o && !r.bl)
+    .sort((a, b) => (b.z || 0) - (a.z || 0) || Object.keys(b.ct || {}).length - Object.keys(a.ct || {}).length)[0];   // one exiled with a counter lies beside its record
+  // The back of a card whose front is an instant or sorcery cannot come back: it stays where it went.
+  if (!rec || !pileTypes(rec).some(t => PERMANENT.includes(t))) return;
+  const c = newCard({ o: rec.o, n: rec.n, faces: rec.faces, token: false, pn: rec.pn }, owner);
+  c.field = side; c.tapped = true;
+  takeFromPile(to, owner, recKey(rec), 1);
+  c.group = newGroup(); joinPile(c);
+  note(`Earthbend: back on the field, tapped (${S.fields[side].name})`, face(c).n);
+  if (!EV?.again.includes(face(c).n)) EV?.again.push(face(c).n);
+  EV?.backIds.add(c.id);
+  if (chain?.length) EV?.why.set(c.id, chain);
+}
+const BEND_KEY = 'battlefield-earthbend-v1';   // the number used last on this device
+function bendDialog(id, back = null) {
+  const c = S.cards[id];
+  if (!canBend(c)) return;
+  const input = el('input', { type: 'number', min: 0, max: 999, value: readStore(BEND_KEY, {}).n ?? 1, inputmode: 'numeric', id: 'bendn', 'aria-label': 'Earthbend how much' });
+  const value = () => /^\d{1,3}$/.test(input.value.trim()) ? Number(input.value) : null;
+  const nudge = d => () => { input.value = Math.min(999, Math.max(0, (value() ?? 0) + d)); warn.hidden = true; };
+  const warn = el('p', { class: 'warn', id: 'bendnote', hidden: '' }, 'Type a whole number, 0 to 999.');
+  const go = () => {
+    const n = value();
+    if (n === null) { warn.hidden = false; return input.focus(); }
+    writeStore(BEND_KEY, { n });
+    closeOverlay();
+    earthbend(id, n);
+  };
+  input.addEventListener('input', () => { warn.hidden = true; });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  layerDialog(back, `Earthbend: ${face(c).n}`,
+    el('div', { class: 'amount quantity bend' }, el('span', {}, 'Earthbend'), btn('−', nudge(-1), { 'aria-label': 'One less' }), input, btn('+', nudge(1), { 'aria-label': 'One more' })),
+    warn,
+    el('small', { class: 'hint' }, 'It becomes a 0/0 creature with haste that is still a land. When it dies or is exiled, it comes back tapped, as a plain land.'),
+    btn('Earthbend', go, { class: 'add', id: 'bendgo' }));
+  input.focus(); input.select();
 }
 /* ---------- undying and persist (v45) ----------
    A creature that dies without a +1/+1 (undying) or -1/-1 (persist) counter comes back to its owner's field with one. Not tokens; a commander goes to
    the command zone as before. Asked before anything leaves, done once everything has. */
-const v45Returns = ids => ids.map(id => S.cards[id]).filter(c => c && !c.token && !c.commander && !c.fd && !c.orig && isCreature(c)).map(c => {
+const v45Returns = ids => ids.map(id => S.cards[id]).filter(c => c && !c.token && !c.commander && !c.fd && !c.orig && !c.eb && isCreature(c)).map(c => {
   const how = hasKw(c, 'undying') && countersOn(c, '+1/+1') === 0 ? '+1/+1' : hasKw(c, 'persist') && countersOn(c, '-1/-1') === 0 ? '-1/-1' : null;
   return how && { o: c.o, owner: c.owner, how, n: face(c).n, chain: causeOf(c.id) };
 }).filter(Boolean);
@@ -1360,7 +1432,7 @@ function exileWith(srcId, id) {
     if (!t || !src) return;
     const name = face(t).n, from = face(src).n;
     const why = t.token ? 'Tokens do not come back.' : t.commander ? 'It went to the command zone, so it will not come back.'
-      : t.fd ? 'Unidentified, so it will not come back.' : null;
+      : t.fd ? 'Unidentified, so it will not come back.' : t.eb ? 'It came back tapped: it was earthbent.' : null;
     change(() => {
       if (!why) src.holds.push({ o: t.o, n: t.n, owner: t.owner });
       removeCards([id], 'exile');
@@ -1399,12 +1471,14 @@ function blink(ids, how = {}) {
 }
 /* Used inside change(). Gives the ids of the cards that are back. */
 function blinkInner(ids, { late = false, other = false } = {}) {
-  const list = ids.map(id => S.cards[id]).filter(Boolean).map(c => ({ id: c.id, o: (c.hid || c.orig || c).o, owner: c.owner, cmd: c.commander, lost: c.token || c.fd && !c.hid, name: c.hid ? c.hid.n : face(c).n }));
+  const list = ids.map(id => S.cards[id]).filter(Boolean).map(c => ({ id: c.id, o: (c.hid || c.orig || c).o, owner: c.owner, cmd: c.commander, lost: c.token || c.fd && !c.hid, name: c.hid ? c.hid.n : face(c).n, eb: !!c.eb }));
   const said = EV.moves.length, names = new Set(list.filter(x => !x.lost).map(x => x.name)), made = [];
+  EV.blinking = !late;
   removeCards(list.map(x => x.id), 'exile');
+  EV.blinking = false;
   EV.moves = EV.moves.filter(([label, name], k) => k < said || !(names.has(name) && /^(?:Exiled|Back to command zone) /.test(label)));
   for (const x of list) {
-    if (x.lost) continue;
+    if (x.lost || late && x.eb && !x.cmd) continue;   // an earthbent land is back already
     note(late ? `Exiled until the end step (${S.fields[x.owner].name})` : `Blinked (${S.fields[x.owner].name})`, x.name);
     if (x.cmd) { if (late) S.cards[x.id].bl = blinkMark(); else made.push(cameHome(S.cards[x.id], other)); continue; }
     const rec = newestExiled(x.owner, x.o);
@@ -2254,6 +2328,7 @@ function selActions(done, after) {
     b.push(btn(perm.some(c => !c.phased) ? 'Phase out' : 'Phase in', go(selPhase), { class: 'phasebtn' }));
     b.push(btn('Counters', go(() => counterDialog({ ids: perm.map(c => c.id) })), { class: 'counterbtn' }));
     if (boostable(perm.map(c => c.id)).length) b.push(btn('Boost…', go(() => boostDialog(perm.map(c => c.id), 'selected')), { class: 'boostbtn' }));
+    if (one && canBend(one)) b.push(btn('Earthbend…', go(() => bendDialog(one.id)), { class: 'bendbtn' }));
     b.push(btn('Note…', go(() => noteDialog(perm.map(c => c.id))), { class: 'notebtn' }));
     b.push(btn('Destroy', go(() => selRemove('grave')), { class: 'danger' }));
     b.push(btn('Sacrifice', go(() => selRemove('sac')), { class: 'sacbtn' }));
@@ -3381,6 +3456,7 @@ function showCard(id) {
       fxOf(c).pt.length ? el('small', {}, ` includes ${signed(fxOf(c).pt.reduce((n, x) => n + x.p, 0))}/${signed(fxOf(c).pt.reduce((n, x) => n + x.h, 0))} from other cards`) : null) : null,
     ...(fxOf(c).own || []).map(t => el('p', { class: 'where' }, `Counted ${t}`)),
     c.orig ? el('p', { class: 'where' }, `${c.orig.tk ? 'Now' : 'Copying'} ${copiedName(c)}. Really ${realName(c)}; it changes back ${c.cu === 'e' ? 'at end of turn' : c.cu != null && S.fields[c.cu] ? `when ${S.fields[c.cu].name}'s next turn starts` : 'when it leaves the field'}.`) : null,
+    c.eb && !c.fd ? el('p', { class: 'where bentline' }, 'Earthbent: a 0/0 creature with haste that is still a land. When it dies or is exiled, it comes back tapped, as a plain land.') : null,
     ...(solid && !c.fd ? keptPanel(c) : []),
     ...(solid && !c.fd ? copyRules(c).map(how => btn(copyLabel(how.r), () => becomeDialog(id, how), { class: 'add becomebtn' })) : []),
     c.orig ? btn(c.orig.tk ? 'Change back' : 'Stop copying', redo(() => change(() => stopCopy(S.cards[id])))) : null,
@@ -3415,6 +3491,7 @@ function showCard(id) {
     stationRow,
     typeRow,
     boostable([id]).length ? btn('Boost…', () => boostDialog([id], face(c).n), { class: 'boostbtn' }) : null,
+    canBend(c) ? btn('Earthbend…', () => bendDialog(id, () => showCard(id)), { class: 'bendbtn' }) : null,
     c.hid ? btn(`Turn face up (${c.hid.n})`, redo(() => change(() => showAgain(S.cards[id]))), { class: 'add' })
     : c.fd ? btn('Turn face up', () => { closeOverlay(); openSearch(c.field, false, false, { title: 'Turn face up: which card?', onPick: entry => turnFaceUp(id, entry) }); }, { class: 'add' }) : null,
     solid || c.faces.length > 1 ? el('div', { class: 'actions row3' },
@@ -4137,7 +4214,7 @@ function findHit(c, q) {
   const f = face(c);
   if (f.n.toLowerCase().includes(q)) return true;
   const lost = new Set([...lostKw(c), ...fxOf(c).lk.keys()]);
-  const words = [...printedKw(c), ...fxOf(c).kw.keys(), ...(c.haste ? ['haste'] : [])].map(k => k.toLowerCase()).filter(k => !lost.has(k));
+  const words = [...printedKw(c), ...fxOf(c).kw.keys(), ...(ownHaste(c) ? ['haste'] : [])].map(k => k.toLowerCase()).filter(k => !lost.has(k));
   if (words.some(k => k.startsWith(q))) return true;
   const types = [...(f.t || '').toLowerCase().split(/[^a-z'-]+/).filter(Boolean), ...(c.token ? ['token'] : [])];
   if (q.split(/\s+/).every(term => types.some(t => forms(term).some(x => t.startsWith(x))))) return true;

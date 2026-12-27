@@ -388,6 +388,7 @@ body.boxing .field .body { touch-action:none; }
 
 /* ---------- v13 ---------- */
 .boostbtn { background:#7a5a1e; font-weight:700; }
+.bendbtn { background:#3f6b35; font-weight:700; }
 .chips .toggle[aria-pressed="true"] { background:var(--accent); color:#171204; }
 .chip.trig { background:#ff9d5c; color:#2a1000; }
 .chip.holds { background:#8f7ad1; color:#fff; }

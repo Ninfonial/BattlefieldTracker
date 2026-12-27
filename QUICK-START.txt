@@ -56,6 +56,9 @@ counter and graveyard. Life, mana, library and more are optional: see
 6. WHEN THINGS DIE
 ------------------
  - Destroy = graveyard. Exile = exile pile. Remove = gone, no pile.
+ - Earthbend... (on a land) = type the number; the land becomes a 0/0
+   creature with haste and that many +1/+1 counters. If it dies or is
+   exiled it comes back tapped by itself.
  - Blink = exile it and return it at once (new again), or at the next end
    step.
  - Or drag a card onto the graveyard or exile pile at the bottom of a
