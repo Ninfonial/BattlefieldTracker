@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 49;
+const VERSION = 50;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -551,7 +551,7 @@ const BASICS = ['plains', 'island', 'swamp', 'mountain', 'forest'];
 function amountOf(k, p, t) {
   if (k.gy) {
     const me = sideOf(p), owners = playersIn().filter(i => k.gy === 'a' || (k.gy === 'y') === (i === me));
-    const recs = owners.flatMap(i => S.piles.grave[i]);
+    const recs = owners.flatMap(i => S.piles[k.ex ? 'exile' : 'grave'][i]);
     if (k.types) return new Set(recs.flatMap(pileTypes)).size;
     if (k.tb) return recs.reduce((n, r) => n + (new RegExp(`—.*\\b${k.tb}\\b`).test(r.faces?.[0]?.t || '') ? r.count : 0), 0);
     return recs.reduce((n, r) => n + (!k.ty || pileTypes(r).some(x => k.ty.includes(x)) ? r.count : 0), 0);
@@ -815,7 +815,8 @@ function effects() {
   if (plan.length) strip();
   return FX;
 }
-const countLabel = (k, n) => k.types ? `${n} card type${n === 1 ? '' : 's'} in ${k.gy === 'y' ? 'your graveyard' : 'graveyards'}`
+const countLabel = (k, n) => k.ex ? `${n} card${n === 1 ? '' : 's'} ${k.gy === 'y' ? 'you own' : 'your opponents own'} in exile`
+  : k.types ? `${n} card type${n === 1 ? '' : 's'} in ${k.gy === 'y' ? 'your graveyard' : 'graveyards'}`
   : k.gy ? `${n} ${k.ty ? `${k.ty.join('/').toLowerCase()} ` : ''}card${n === 1 ? '' : 's'} in ${k.gy === 'y' ? 'your graveyard' : 'graveyards'}`
   : k.dom ? `${n} basic land type${n === 1 ? '' : 's'}` : `${n} counted on the battlefield`;
 const fxOf = c => effects().get(c.id) || NO_FX;
@@ -2749,10 +2750,14 @@ const LOOKED = new Map();
 const tokensAt = o => { const x = LOOKED.get(o); return x && x.till > Date.now() ? x.list : CardDB.tokensNow(o); };
 async function lookTokens(o) { const { list, approximate } = await CardDB.tokensFor(o); LOOKED.set(o, { list, till: approximate ? Date.now() + 60000 : Infinity }); }
 /* At once (v47), or { need: the card whose tokens have to be looked up first }. */
-function planTokens(t, field, n) {
+/* from: the card (oracle id) whose own button makes the token. Its "those tokens plus an additional Thopter" is what the button is for, so it does not add
+   another one. A card that also creates that token itself (Jolene, the Plunder Queen) keeps its bonus. */
+const createsItself = (o, nm) => (CardDB.info(o)?.f || []).some((_, i) => (CardDB.textOf(o, i) || '').split('\n').some(l => !/\binstead\b/i.test(l) && new RegExp(`\\bcreates?\\b.*\\b${nm}\\b.*\\btokens?\\b`, 'i').test(l)));
+function planTokens(t, field, n, from = null) {
   dropFx();
   let list = [{ t, n }];
-  const why = [], lost = [], rules = liveRules('tt').filter(([r, p]) => r.s === 'a' || sideOf(p) === field);
+  const why = [], lost = [], rules = liveRules('tt').filter(([r, p]) => (r.s === 'a' || sideOf(p) === field)
+    && !(from && p.o === from && r.nm && !r.as && r.nm.toLowerCase() === t.n.toLowerCase() && !createsItself(from, r.nm)));
   const fits = (r, x) => !r.w || (r.w === 'creature' || r.w === 'artifact' ? new RegExp(r.w, 'i').test((x.f[0].t || '').split('—')[0]) : x.n.toLowerCase() === r.w.toLowerCase());
   let need = null;
   const named = (r, p) => {
@@ -2775,9 +2780,9 @@ function planTokens(t, field, n) {
   for (const x of list) sum.has(x.t.o) ? sum.get(x.t.o).n += x.n : sum.set(x.t.o, { ...x });
   return { list: [...sum.values()], why: tally(why), lost };
 }
-async function tokenPlan(t, field, n) {
+async function tokenPlan(t, field, n, from = null) {
   for (let k = 0; ; k++) {
-    const plan = planTokens(t, field, n);
+    const plan = planTokens(t, field, n, from);
     if (!plan.need) return plan;
     await lookTokens(plan.need);
   }
@@ -2796,8 +2801,8 @@ function tokensInner(list, field) {
   return ids;
 }
 const planText = list => list.map(x => `${x.n > 1 ? `${x.n} × ` : ''}${x.t.n}`).join(', ');
-async function makeTokens(t, field, n) {
-  const { list, why, lost } = await tokenPlan(t, field, n);
+async function makeTokens(t, field, n, from = null) {
+  const { list, why, lost } = await tokenPlan(t, field, n, from);
   change(() => {
     S.recent = [...list.map(({ t: x }) => structuredClone({ o: x.o, n: x.n, f: x.f, k: 1, c: x.c, x: x.x, s: x.s })), ...S.recent.filter(r => !list.some(x => x.t.o === r.o))].slice(0, MAX_RECENT);
     tokensInner(list, field);
@@ -2819,7 +2824,7 @@ function tokenMaker(c) {
     const entry = (t, amount, cls) => {
       const f = t.f[0];
       const detail = cls === 'makeemblem' ? null : [t.c ? t.c.split('').join('/') : 'Colorless', f.p != null ? `${f.p}/${f.h}` : null].filter(Boolean).join(' · ');
-      return el('button', { type: 'button', class: `maketoken ${cls}`, onclick: () => cls === 'maketok' ? makeTokens(t, c.field, amount()) : addFromSearch(t, c.field, amount()) },
+      return el('button', { type: 'button', class: `maketoken ${cls}`, onclick: () => cls === 'maketok' ? makeTokens(t, c.field, amount(), c.o) : addFromSearch(t, c.field, amount()) },
         f.img ? el('img', { src: f.img, alt: '' }) : null,
         el('span', {}, el('b', {}, `+ ${t.n}`), detail ? el('small', {}, detail) : null, t.x ? el('small', {}, t.x) : null));
     };
@@ -3632,7 +3637,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 22 ? 'Update from Scryfall so Taskmaster, Artisan of Forms, Cryptoplasm and other cards that become a copy keep what their text says (new in version 48).'
+      ? CardDB.schemaNow >= 23 ? 'Update from Scryfall so Umbris, Fear Manifest and Cosmogoyf count the cards in exile (new in version 50).'
+      : CardDB.schemaNow >= 22 ? 'Update from Scryfall so Taskmaster, Artisan of Forms, Cryptoplasm and other cards that become a copy keep what their text says (new in version 48).'
       : CardDB.schemaNow >= 21 ? 'Update from Scryfall so cards make their tokens by themselves as they enter or die, the hand shows what spells cost now, and prevented damage and protection count in combat (new in version 47).'
       : CardDB.schemaNow >= 19 ? 'Update from Scryfall so cards enter tapped and with their counters, doublers and “exile it instead” count, and cards make their tokens by themselves (new in versions 44 to 47).'
       : CardDB.schemaNow >= 18 ? 'Update from Scryfall so reminders come only on the turns they trigger and only when what they ask for is met (“if you gained life this turn”), and so draw step and main phase triggers have reminders too (new in version 43).'

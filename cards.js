@@ -24,7 +24,8 @@ const CardDB = (() => {
   // 21 reads what keeps a player in the game (`stayOf`) and simple effects the app can carry out (`actOf`).
   // 22 reads what changes the cost of spells (`costOf`), life gain doublers, prevented damage (`shieldOf`), and tokens made by "enters" / "dies" abilities.
   // 23 reads "~ becomes a copy of …, except it has this ability" and "until your next turn" (`becomesOf`: Artisan of Forms, Taskmaster).
-  const SCHEMA = 23;
+  // 24 reads "card your opponents own in exile" / "cards you own in exile" in what a card counts (`countOf`: Umbris, Cosmogoyf).
+  const SCHEMA = 24;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -233,6 +234,8 @@ const CardDB = (() => {
       if (ty.some(x => !x)) return null;
       return { gy: /^your g/i.test(m[2]) ? 'y' : /^all/i.test(m[2]) ? 'a' : 'o', ...(ty.length ? { ty } : {}) };
     }
+    // ex: the exile piles instead of the graveyards, by who owns the cards.
+    if ((m = t.match(/^cards? (you|your opponents) own in exile$/i))) return { gy: /^you$/i.test(m[1]) ? 'y' : 'o', ex: 1 };
     if ((m = t.match(/^([+-]\d\/[+-]\d|[a-z]+) counters? on (~|it)$/i))) return { ctr: m[1].toLowerCase(), of: m[2] === '~' ? 's' : 't' };
     if ((m = t.match(/^(Auras?|Equipment)(?: (?:and|and\/or) (Auras?|Equipment))? attached to (~|it)$/i)))
       return { at: [m[1], m[2]].filter(Boolean).map(x => x.replace(/^Auras$/i, 'Aura')), of: m[3] === '~' ? 's' : 't' };
