@@ -25,7 +25,8 @@ const CardDB = (() => {
   // 22 reads what changes the cost of spells (`costOf`), life gain doublers, prevented damage (`shieldOf`), and tokens made by "enters" / "dies" abilities.
   // 23 reads "~ becomes a copy of …, except it has this ability" and "until your next turn" (`becomesOf`: Artisan of Forms, Taskmaster).
   // 24 reads "card your opponents own in exile" / "cards you own in exile" in what a card counts (`countOf`: Umbris, Cosmogoyf).
-  const SCHEMA = 24;
+  // 25 reads what gives a card other types or takes them away (`typedSentence`, tc: Toph, Arcane Adaptation, Blood Moon, March of the Machines, Kudo).
+  const SCHEMA = 25;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -90,6 +91,7 @@ const CardDB = (() => {
      on purpose and listed under Check by hand, so nothing is ever applied by guesswork.
      A grant (k:'g') is { w: who it reaches, p, h, kw, … } with these optional parts:
        if: conditions that must all hold, ift: their text   per: p and h are multiplied by this count
+       tc: card types given or replaced (v52, see typedSentence)   mv: base P/T equal to its mana value
        sb: base P/T   la: loses all abilities   lk: keywords lost   q: quoted abilities   gy: works from the graveyard */
   const KEYWORDS = ['flying', 'first strike', 'double strike', 'deathtouch', 'haste', 'hexproof', 'indestructible', 'lifelink', 'menace',
     'reach', 'trample', 'vigilance', 'defender', 'flash', 'shroud', 'fear', 'intimidate', 'skulk', 'shadow', 'horsemanship', 'infect',
@@ -136,7 +138,8 @@ const CardDB = (() => {
     if (!m) return t;
     const what = m[1].trim();
     let x;
-    if ((x = what.match(/^(power|toughness) (\d+)(?: or (greater|less))?$/i)))
+    if ((x = what.match(/^mana value (\d+)(?: or (greater|less))?$/i))) w.mv = [!x[2] ? 'eq' : x[2].toLowerCase() === 'greater' ? 'ge' : 'le', Number(x[1])];
+    else if ((x = what.match(/^(power|toughness) (\d+)(?: or (greater|less))?$/i)))
       w.pt = [x[1].toLowerCase() === 'power' ? 'p' : 'h', !x[3] ? 'eq' : x[3].toLowerCase() === 'greater' ? 'ge' : 'le', Number(x[2])];
     else if (/^no abilities$/i.test(what)) w.na = 1;
     else if ((x = what.match(/^(?:(a|an|one|two|three|four|five) (?:or more )?)?(?:([+-]\d\/[+-]\d|[a-z]+) )?counters? on (?:it|them)$/i)) && (x[1] || x[2]))
@@ -158,7 +161,7 @@ const CardDB = (() => {
     t = takeFilter(t, w);
     if (t === null) return null;
     side();
-    t = t.replace(/^(all|each|every)\s+/i, '');
+    t = t.replace(/^(all|each|every)\s+/i, '').replace(/^(non[a-z]+), (?=non)/i, '$1 ');
     if (/^(other|another)\s+/i.test(t)) { w.x = 1; t = t.replace(/^(other|another)\s+/i, ''); }
     // "that's a Wolf or a Werewolf", "that's attacking"
     const thats = t.match(/\s+(?:you control )?that(?:'s| is| are) (.+)$/i);
@@ -213,6 +216,7 @@ const CardDB = (() => {
       for (const word of words) {
         const noun = word.toLowerCase().replace(/s$/, '');
         if (TYPE_NOUNS[noun]) (one.t ??= []).push(TYPE_NOUNS[noun]);
+        else if (/^non-/.test(word) && isSubtype(word.slice(4))) one.nb = word.slice(4);
         else if (/^[A-Z][A-Za-z'-]+$/.test(word) && isSubtype(word)) (one.b ??= []).push(word);
         else return null;
       }
@@ -263,15 +267,15 @@ const CardDB = (() => {
     // "attacking or blocking" is ['cb', 1]; no: "isn't" / "is not".
     if ((m = t.match(/^(~|it|equipped creature|enchanted creature)(?:'s| is)(n't| not)? (tapped|untapped|attacking or blocking|attacking|blocking|equipped|enchanted|modified)$/i)))
       return { k: 'is', of: /creature$/i.test(m[1]) ? 'h' : 's', a: /or blocking/i.test(m[3]) ? ['cb', 1] : ADJECTIVES[m[3].toLowerCase()], ...(m[2] ? { no: 1 } : {}) };
-    if ((m = t.match(/^(equipped|enchanted) (?:creature|permanent|artifact) is (?:an? )?(.+)$/i))) {
-      const w = subjectOf(/creature|artifact|permanent/i.test(m[2]) || !/^[a-z]/.test(m[2]) ? m[2] : `${m[2]} creature`);
-      return w && { k: 'host', w };
+    if ((m = t.match(/^(equipped|enchanted) (?:creature|permanent|artifact) is(n't)? (?:an? )?(.+)$/i))) {
+      const w = subjectOf(/creature|artifact|permanent/i.test(m[3]) || !/^[a-z]/.test(m[3]) ? m[3] : `${m[3]} creature`);
+      return w && { k: 'host', w, ...(m[2] ? { no: 1 } : {}) };
     }
     if (/^you control (?:your|a) commander$/i.test(t)) return { k: 'num', c: { w: { s: 'y', cmd: 1 } }, n: 1 };
-    if ((m = t.match(/^(?:~|it) has (?:an?|(\w+) or more) ([+-]\d\/[+-]\d|[a-z]+) counters? on it$/i))
+    if ((m = t.match(/^(?:~|it) has (?:an?|(\w+) or more)(?: ([+-]\d\/[+-]\d|[a-z]+))? counters? on (?:it|him|her|them)$/i))
       || (m = t.match(/^there (?:are|is) (?:an?|(\w+) or more) ([+-]\d\/[+-]\d|[a-z]+) counters? on ~$/i))) {
       const n = m[1] ? numberOf(m[1]) : 1;
-      return n ? { k: 'ctr', c: m[2].toLowerCase(), n } : null;
+      return n ? { k: 'ctr', c: (m[2] || '').toLowerCase(), n } : null;
     }
     if ((m = t.match(/^there are (\w+) or more (.+)$/i))) {
       const n = numberOf(m[1]), c = countOf(m[2]);
@@ -1052,13 +1056,117 @@ const CardDB = (() => {
     const a = actOf(t);
     return a?.t ? a : null;
   }
+  /* ---------- v52: card types, given or replaced ----------
+     "Nontoken artifacts you control are lands in addition to their other types" (Toph), "Nonbasic lands are Mountains", "Enchanted creature … is a Knight in
+     addition to its other types". The grant gets tc (worked out by app.js typesNow):
+       t: card types, b: subtypes, lg: legendary, ch: the type chosen for the card (c.ctype), ec: every creature type, bl: every basic land type, ld: every land type,
+       no: a card type it does not have
+       and how: ad: added; rc: its creature types are replaced; rl: its land types are, and its own abilities are lost; all: all card types and subtypes are.
+     Colors are not read: they stay under Check by hand. */
+  const SUBTYPES = {
+    Land: "Cave Desert Forest Gate Island Lair Locus Mine Mountain Plains Planet Power-Plant Sphere Swamp Tower Town Urza's Cloud Omenpath".split(' '),
+    Artifact: 'Attraction Blood Bobblehead Book Clue Communicator Contraption Equipment Food Fortification Gold Heartwood Incubator Infinity Junk Lander Map Mutagen Powerstone Spacecraft Stone Treasure Vehicle Vibranium'.split(' '),
+    Enchantment: 'Aura Background Cartouche Case Class Curse Plan Quest Realm Role Room Rune Saga Shard Shrine'.split(' ') };
+  const BASIC_LANDS = ['Plains', 'Island', 'Swamp', 'Mountain', 'Forest'];
+  const LAND_TYPES = SUBTYPES.Land.slice(0, 17);
+  /* What kind of subtype a word is: 'Land', 'Artifact', 'Enchantment', or a creature type. */
+  const subtypeKind = w => Object.keys(SUBTYPES).find(k => SUBTYPES[k].includes(w)) || 'Creature';
+  const oneOf = w => /^(Plains|Equipment)$/.test(w) ? w : /(Zomb|Faer|Pix)ies$/.test(w) ? w.slice(0, -1) : /ies$/.test(w) ? w.replace(/ies$/, 'y') : /ves$/.test(w) ? w.replace(/ves$/, 'f')
+    : /(?:o|x|ch|sh)es$/.test(w) ? w.slice(0, -2) : /[^s]s$/.test(w) ? w.slice(0, -1) : w;
+  /* "an Insect artifact creature with base power and toughness 0/1" → { tc, sb, mv, has: what follows "with", missed }. */
+  function typesSaid(text, many) {
+    let t = text.trim(), m, missed = false;
+    const tc = {}, out = { tc };
+    if ((m = t.match(/\s+in addition to (?:its|their|his|her) other (colors and )?(?:(?:creature|land|card) )?types$/i))) { tc.ad = 1; if (m[1]) missed = true; t = t.slice(0, m.index); }
+    if ((m = t.match(/\s+that(?:'s| are|'re) still (?:an? )?(?:land|planeswalker|artifact|enchantment)s?$/i))) { tc.ad = 1; t = t.slice(0, m.index); }
+    if ((m = t.match(/\s+with (.+)$/i))) {
+      t = t.slice(0, m.index);
+      let w = m[1], x;
+      if ((x = w.match(/^(?:base )?power and (?:base )?toughness (\d+)\/(\d+)(?:,? and (?:with )?|, |$| (?=named ))/i))) { out.sb = [Number(x[1]), Number(x[2])]; w = w.slice(x[0].length); }
+      else if ((x = w.match(/^(?:base )?power and (?:base )?toughness each equal to its mana value(?:,? and |$)/i))) { out.mv = 1; w = w.slice(x[0].length); }
+      if (/^named /.test(w)) missed = true; else if (w) out.has = w;
+    }
+    t = t.replace(/^an? /i, '');
+    if (/^(?:every|all) creature types?$/i.test(t)) { tc.ec = 1; tc.ad = 1; }
+    else if (/^every basic land type$/i.test(t)) { tc.bl = 1; tc.ad = 1; }
+    else if (/^every land type$/i.test(t)) { tc.ld = 1; tc.ad = 1; }
+    else if (/^every nonbasic land type$/i.test(t)) { tc.b = LAND_TYPES.filter(x => !BASIC_LANDS.includes(x)); tc.ad = 1; }
+    else if (/^the chosen (?:creature |land |basic land )?type$/i.test(t)) tc.ch = 1;
+    else {
+      for (;;) {
+        if ((m = t.match(/^(\d+)\/(\d+)\s+/))) out.sb = [Number(m[1]), Number(m[2])];
+        else if ((m = t.match(/^legendary\s+/i))) tc.lg = 1;
+        else if ((m = t.match(/^(?:colorless|(?:white|blue|black|red|green)(?:(?:, and | and |, )(?:white|blue|black|red|green))*)\s+/i))) missed = true;
+        else break;
+        t = t.slice(m[0].length);
+      }
+      for (const word of t.split(/\s*,\s*(?:and\s+)?|\s+and\s+|\s+/).filter(Boolean)) {
+        const noun = TYPE_NOUNS[word.toLowerCase().replace(/s$/, '')];
+        if (noun) (tc.t ??= []).push(noun);
+        else if (/^[A-Z][A-Za-z'-]+$/.test(word) && isSubtype(word)) (tc.b ??= []).push(many ? oneOf(word) : word);
+        else return null;
+      }
+      if (!tc.t && !tc.b) return null;
+    }
+    return { ...out, missed };
+  }
+  /* A sentence that says what a card is, with whatever else it says. { rules: [{ w, …, tc }], missed } or null when it does not, or cannot be read. */
+  function typedSentence(s, quotes, it) {
+    const m = s.match(/^(.+?)(?:('s|'re) (?=an? |every |the chosen )| (?:also )?(?=(?:is|are|isn't|aren't|becomes?|gets?|has|have|loses?)\b))(.+)$/i);
+    if (!m || /\buntil\b/i.test(s) || /^(?:The|He|She|That|This|Those|These|Target|Its|His|Her|Their|Both|If|When|Whenever)\b/.test(m[1])) return null;
+    const rest = m[2] ? `is ${m[3]}` : m[3];
+    let said = null, only = false, no = null, missed = false;
+    const others = [], got = {};
+    for (const part of rest.split(new RegExp(`\\s*,\\s*and\\s+(?=(?:(?:it|they)\\s+)?(?:isn't|aren't|${VERB})\\b)|\\s*,\\s*(?=(?:(?:it|they)\\s+)?(?:isn't|aren't|${VERB})\\b)|\\s+and\\s+(?=(?:(?:it|they)\\s+)?(?:isn't|aren't|${VERB})\\b)`, 'i'))) {
+      const c = part.trim().replace(/^(?:it|they)\s+/i, '').replace(/^also\s+/i, '');
+      let x;
+      if ((x = c.match(/^(?:isn't|aren't) (?:an? )?(planeswalker|creature)s?$/i))) no = [TYPE_NOUNS[x[1].toLowerCase()]];
+      else if ((x = c.match(/^(is|are|becomes?) (.+)$/i))) {
+        if (/^(?:colorless|white|blue|black|red|green)(?:,? and (?:white|blue|black|red|green))*$/i.test(x[2])) { missed = true; continue; }
+        if (said || !(said = typesSaid(x[2], x[1].toLowerCase() === 'are'))) return null;
+      } else if ((x = c.match(/^loses? all (?:other )?(.+)$/i)) && x[1].split(/\s*,\s*(?:and\s+)?|\s+and\s+/).every(y => /^(?:other )?(?:card types|creature types|colors|abilities)$/i.test(y))) {
+        if (/card types/i.test(x[1])) only = true;
+        if (/abilities/i.test(x[1])) got.la = 1;
+      } else if (/^(?:has|have) (?:base )?power and (?:base )?toughness each equal to its mana value$/i.test(c)) got.mv = 1;
+      else others.push(c);
+    }
+    if (!said) return null;
+    const { tc, sb, mv, has } = said;
+    missed ||= said.missed;
+    if (sb) got.sb = sb;
+    if (mv) got.mv = 1;
+    if (has) others.push(`has ${has}`);
+    const e = others.length ? effectOf(others.join(' and '), quotes) : {};
+    if (!e || e.missed) missed = true;
+    delete e?.missed;
+    if (e?.sb && !others.some(x => /base power/i.test(x))) delete e.sb;
+    if (no) tc.no = no;
+    // Who.
+    let subj = m[1].trim().replace(/\s+and (?:[a-z]+ )?cards you own that aren't on the battlefield$/i, '');
+    const host = subj.match(/^(?:equipped|enchanted) ([A-Za-z]+)$/i);
+    const list = subj === '~' ? [{ s: 's' }] : /^(?:it|they)$/i.test(subj) ? [it] : host ? [host[1].toLowerCase() === 'creature' ? { s: 'h' } : { s: 'h', y: 1 }]
+      : (/ you control and .+ you control$/i.test(subj) ? subj.split(/(?<= you control) and /i) : [subj]).map(subjectOf);
+    if (list.some(w => !w || w.pt || w.kf || w.na)) return null;
+    // Added, or instead of what?
+    if (only) { delete tc.ad; tc.all = 1; }
+    if (!tc.ad && !tc.all) {
+      const kinds = new Set((tc.b || []).map(subtypeKind)), land = host?.[1].toLowerCase() === 'land' || list[0].t?.includes('Land') || (list[0].b || []).some(b => subtypeKind(oneOf(b)) === 'Land');
+      if (!tc.t) {
+        if (tc.ch ? land : kinds.size === 1 && kinds.has('Land')) tc.rl = 1;
+        else if (tc.ch || kinds.size === 1 && kinds.has('Creature')) tc.rc = 1;
+        else return null;
+      } else if (tc.t.includes('Artifact') && tc.t.includes('Creature')) { if (kinds.has('Creature')) tc.rc = 1; else tc.ad = 1; }   // "becomes an artifact creature" keeps the other card types
+      else tc.all = 1;
+    }
+    return { rules: list.map(w => ({ w, ...(e || {}), ...got, tc })), missed };
+  }
   /* One sentence of an ongoing ability. True when all of it was understood. */
-  function readSentence(sentence, quotes, add) {
-    let s = sentence, conds = null, ift = null, it = null;
-    const m0 = s.match(/^As long as ([^,]+), (.+)$/i), m1 = s.match(/^(.+?) as long as ([^,]+)$/i), m2 = s.match(/^During your turn, (.+)$/i);
+  function readSentence(sentence, quotes, add, who_ = null, once = false) {   // who_: what "it" is; once: something that happens, not something that goes on
+    let s = sentence, conds = null, ift = null, it = who_;
+    const m0 = s.match(/^As long as ([^,]+), (.+)$/i), m1 = s.match(/^(.+?) as long as ([^,]+)$/i), m2 = s.match(/^During (your turn|turns other than yours), (.+)$/i);
     if (m0 || m1 || m2) {
-      ift = m0 ? m0[1] : m1 ? m1[2] : "it's your turn";
-      s = m0 ? m0[2] : m1 ? m1[1] : m2[1];
+      ift = m0 ? m0[1] : m1 ? m1[2] : /^your/i.test(m2[1]) ? "it's your turn" : "it's not your turn";
+      s = m0 ? m0[2] : m1 ? m1[1] : m2[2];
       conds = condsOf(ift);
       if (!conds) return false;
       it = /^(equipped|enchanted) (creature|permanent|artifact)/i.test(ift) ? { s: 'h', y: 1 } : { s: 's' };
@@ -1073,6 +1181,9 @@ const CardDB = (() => {
     const gy = !!conds?.some(c => c.k === 'gy');
     conds = conds?.filter(c => c.k !== 'gy') || [];
     const extra = { ...(conds.length ? { if: conds } : {}), ...(conds.length ? { ift } : {}), ...(gy ? { gy: 1 } : {}) };
+    const typed = once ? null : typedSentence(s, quotes, it);
+    if (typed) { typed.rules.forEach(r => add({ k: 'g', ...r, ...extra })); return !typed.missed; }
+    if (who_) return false;
     // A card's own size, counted: Tarmogoyf, Lord of Extinction, Pack Rat.
     let m = s.match(/^~'s power and toughness are each equal to the number of ([a-z][a-z-]*) you control$/i);
     if (m && !conds.length) { add({ k: 'n', set: 1, t: m[1].toLowerCase(), s: 'y' }); return true; }
@@ -1290,7 +1401,7 @@ const CardDB = (() => {
         const ch = line.match(/(?:^|\.\s+)(?:As|When|Whenever) ~ enters[^.,]*,\s*choose an? (creature|card|basic land|land) type/i);
         if (ch && !pickedType) {
           pickedType = true;
-          const rule = { fi, k: 'ct', ty: /^creature/i.test(ch[1]) ? 'cr' : 'cd' };
+          const rule = { fi, k: 'ct', ty: /^creature/i.test(ch[1]) ? 'cr' : /land/i.test(ch[1]) ? 'bl' : 'cd' };
           const sn = line.match(/~ enters (?:the battlefield )?with (?:a|an|one) ([a-z]+) counter on it for each creature you control of the chosen type/i);
           if (sn && rule.ty === 'cr') rule.sn = up(sn[1].toLowerCase());
           add(rule);
@@ -1332,16 +1443,22 @@ const CardDB = (() => {
       // Quoted abilities are set aside first, so their full stops and colons do not get in the way.
       const quotes = [];
       const plain = unword(line.replace(/\s*"([^"]*)"/g, (_, q) => ` §${quotes.push(q.trim().split('~').join(name)) - 1}`));
+      const once = !!ev || !!steps.list.length || !!combat.length || /^[IVX]+(?:, ?[IVX]+)* — /.test(line);   // a trigger or a chapter
       if (/:/.test(plain.replace(/\{[^}]*\}/g, ''))) continue; // activated abilities are not understood
       for (let sentence of plain.split(/\.\s+/)) {
         sentence = sentence.replace(/\.$/, '').trim();
         if (!sentence) continue;
         // A sentence that leaves no rule behind, or only part of one, on a line where others did.
-        const before = rules.length;
-        if (!readSentence(sentence, quotes, r => add({ fi, ...r })) || rules.length === before) open.missed = true;
+        const before = rules.length, last = before > open.had ? rules[before - 1] : null;
+        // "Enchanted land is a 4/4 Elemental creature with haste. It's still a land."
+        if (last?.tc && /^(?:It's|They're) still (?:an? )?(?:land|artifact|enchantment|planeswalker)s?$/i.test(sentence)) { for (const r of rules.slice(open.had)) if (r.tc?.all) { delete r.tc.all; r.tc.ad = 1; } continue; }
+        // "It's a Dragon in addition to its other types": the card the sentence before was about.
+        const same = last?.k === 'g' && last.w.s === 'h' && /^(?:It's|They're) /i.test(sentence) ? last.w : null;
+        if (!readSentence(sentence, quotes, r => add({ fi, ...r }), same, once) || rules.length === before) open.missed = true;
       }
     }
     settle();
+    if (rules.some(r => r.k === 'ct' && r.ty === 'bl')) for (const r of rules) if (r.tc?.ch && r.tc.rc) { delete r.tc.rc; r.tc.rl = 1; }   // "This land is the chosen type"
     const usesColor = rules.some(r => r.w?.cc);
     return usesColor ? rules : rules.filter(r => r.ty !== 'co');
   }
@@ -1388,7 +1505,7 @@ const CardDB = (() => {
       ...(r.length ? { r } : {}),
       ...(sources.every(([text]) => !(text || '').replace(/\([^)]*\)/g, '').trim()) ? { na: 1 } : {}),   // no abilities
       ...(c.keywords?.length ? { kw: c.keywords.map(k => k.toLowerCase()) } : {}),
-      ...((c.keywords || []).includes('Changeling') || /is every creature type/i.test(alltext) ? { cl: 1 } : {}),
+      ...((c.keywords || []).includes('Changeling') || /(?:^|\n|\()(?:this card|this creature|~) is every creature type/i.test(alltext.split(c.name).join('~')) ? { cl: 1 } : {}),
       ot: one ? [c.oracle_text ?? (c.card_faces || []).map(f => `${f.name}\n${f.oracle_text || ''}`.trim()).join('\n\n')] : c.card_faces.map(f => f.oracle_text || ''),
       s: isSpecial(c) ? 1 : 0,
       m: c.cmc ?? c.card_faces?.[0]?.cmc ?? 0,
@@ -1937,7 +2054,7 @@ const CardDB = (() => {
   const info = oracle => infoBy.get(oracle);
   const rulesFor = (oracle, faceIndex = 0) => schema < MIN_RULES ? [] : (ruleBy.get(oracle) || []).filter(r => r.fi === faceIndex);
 
-  return { load, download, importFile, search, viaName: card => via.get(card) || null, matchName, forgetName, matchedNames, printedOf,
+  return { subtypeKind, LAND_TYPES, BASIC_LANDS, load, download, importFile, search, viaName: card => via.get(card) || null, matchName, forgetName, matchedNames, printedOf,
     get printedNames() { return aliases.names.length; }, creatureTypes, tokensNow, plainPrinting, filtering, timing, makesTokens, tokensFor, info, rulesFor, parseStatics, byName, textOf, rulings, printings,
     traffic: readTraffic, clearTraffic: () => { try { localStorage.removeItem(TRAFFIC); } catch {} },
     get hasText() { return cards.length > 0 && schema >= 14; },

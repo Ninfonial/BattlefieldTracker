@@ -65,13 +65,14 @@ Every field's header is one row: the player's dot and name (♛ on the monarch),
 |---|---|
 | **+ Card** | Search any card. **Face down** (next to Filters) adds a face-down 2/2. |
 | **+ Token** | Search tokens, with a quantity box. |
+| **Counters**, **Boost**, **Destroy**, **Exile** | On a PC, beside + Token, for that whole field. They show on every field when there is room on every field; otherwise (and always on a tablet) they are in **⋯**. |
 | **⋯** | **Counters…** (on every creature on that field), **Boost all creatures…**, **Become the monarch**, **+ Emblem**, **Phase all out / in**, **Rename…**, **Extra turn**, **Out of the game**, **Away (AFK)** (see *Players who are out*), and under a line **Destroy…** / **Exile…** (the whole field to graveyards or exile). |
 | **Untap** | In the strip at the bottom. Untaps all of that player's cards. **Auto** beside it (green when on, one per player) does it by itself as that player's turn starts, as part of End turn. With a card out that limits untapping (Winter Orb, Stasis, Meekstone) nothing untaps by itself and the message names that card; cards you *may choose not to untap* stay tapped. |
 
 ### Work with a card
 - **Point at a card** with a mouse, or hold a stylus just above it, to see it large on the other side of the screen. Works in windows too. Card backs and face-down cards stay hidden.
 - **Double-tap a card** (or double-click) to tap or untap it.
-- **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Blink, Remove; on a land also Earthbend.
+- **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Blink, Remove; on a land also Earthbend. **More** has the rest: reminders, notes, face down, Becomes…, Types…, Choose printing…, Set base P/T….
 - **Press, hold a moment, then drag** to move a card to another field or section, or onto a pile in the strip.
 - **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind. Dropped on something already attached (say an Aura on a creature's Equipment), it goes on the creature underneath.
 - **Attachments are tucked**: the card keeps its size, and each attachment shows as a tab in its color with its name written sideways (cut short) on the card's right edge (along the bottom, name across, when tapped); up to four tabs, the 📎 badge under the name has the count. Another player's Aura or Equipment has a red edge and its owner's dot. Tap a tab or the 📎 badge to list them (point at a row to see the card, tap it to open it, or Detach); drag a tab to pull that card off.
@@ -97,8 +98,8 @@ Along the bottom of every field, from left to right: the hand, the library, the 
 The last place in the strip is the command zone. Drag a commander out to the field and back, and use **− / +** above it for commander tax. The symbols on the card are what it costs now, tax and discounts included.
 
 ### When things die
-- **Destroy** sends cards to the owner's graveyard; **Exile** to their exile pile. Both work per card, per field and for the whole table. Emblems are never affected.
-- **Earthbend…** (enlarged card or right-click menu of a land you control) asks for the number: type it, or use − / +. The land becomes a 0/0 creature with haste that is still a land, with that many +1/+1 counters; counter doublers count. It stays that way, and earthbending it again adds counters. When it dies or is exiled, it comes back tapped as a plain land by itself; to hand or library, or as a token copy, it does not. The cards that earthbend do not do it by themselves, because you choose the land. By hand: what some of them add, such as untapping that land.
+- **Destroy** sends cards to the owner's graveyard; **Exile** to their exile pile. Both work per card, per field and for the whole table, for everything or only artifacts, creatures, enchantments, lands or **tokens**. Emblems are never affected.
+- **Earthbend…** (enlarged card or right-click menu of a land you control, also of an artifact that is a land because of Toph, the First Metalbender) asks for the number: type it, or use − / +. The land becomes a 0/0 creature with haste that is still a land, with that many +1/+1 counters; counter doublers count. It stays that way, and earthbending it again adds counters. When it dies or is exiled, it comes back tapped as a plain land by itself; to hand or library, or as a token copy, it does not. The cards that earthbend do not do it by themselves, because you choose the land. By hand: what some of them add, such as untapping that land.
 - **Blink** (**C**) exiles cards and returns them at once, for Displacer Kitten, Brago and the like: untapped, without counters, on their owner's field, and their *enters* abilities happen again. Auras on them go to the graveyard, a token does not come back, a commander comes back to the field. **Blink until end step** (enlarged card or right-click menu) keeps them in exile until the next end step; with the phase tracker that is when you reach End, at the latest when the turn ends. **Blink, other side up** is there for cards that transform. By hand: a counter some of these cards add, and keeping a card you had taken.
 - **Remove** deletes a card without a pile (bounced cards, mistakes).
 - Tokens vanish when they leave the battlefield, and commanders return to the command zone.
@@ -159,7 +160,7 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 |---|---|
 | **Life totals** | Starts at 40. − / + on each field; tap the number to change it by more or set it. |
 | **Add / Subtract life** | With Life totals on, the same tray starts with two boxes, Add and Subtract, and Submit (Enter works too). Both can be filled in; it is one Undo step. |
-| **Commander damage** | In the tray under the life total (the small tab ⌄), grouped by the player it came from, one row per commander, red at 21. It also lowers life while Life totals is on. |
+| **Commander damage** | In the tray under the life total (the small tab with an arrow), grouped by the player it came from, one row per commander, red at 21. It also lowers life while Life totals is on. |
 | **Player counters** | Poison (red at 10), energy, experience, rad and tickets, in the same tray. Open the tray with the tab under the life total (with Life totals off: the small tray button in its place). |
 | **Mana tracker** | A column of colored circles floating above each player's commander zone, one per color (W U B R G C) with the amount in it: tap **+** on its right to add one, **−** on its left to take one away. The thin bar under the column folds it away and opens it again (remembered on this device). Empties when the turn ends. Not part of Undo. |
 | **Full phase tracker** | A pill in the top bar shows the current step (e.g. *Main 1 ▾*) and *Next ▸*. Tap the step name to open the full bar: Untap, Upkeep, Draw, Main 1, Combat (Attack, Block, Damage), Main 2, End. Tap *Combat* to go to Attack, or tap a step to go straight to it; picking a step or ▴ closes the bar. |
@@ -182,7 +183,7 @@ Always there:
 
 ## Turns
 
-- **End turn** on the active player's field passes the turn. The arrow beside the turn counter reverses the turn order.
+- **End turn** on the active player's field passes the turn. **Clockwise** beside the turn counter reverses the turn order; it then says **Reversed**, in gold.
 - **Extra turn** in a field's **⋯** menu gives that player the turn after this one. The one added last goes first, then the normal order goes on. An extra turn is not a new round.
 - **UP / DRAW / M1 / COM / M2 / END** chips appear only when a card has something for that player's upkeep, draw step, first main phase, combat, second main phase or end step. Tap one to see the cards. You never have to step through phases; End turn stops only for end step reminders, once, and again in the same turn only when a new one came. Every end step reminder has a box under **Do not remind me**: ticked, that card's reminder no longer stops you on your turns (it stays in the list, dimmed, at the bottom; untick it there, also from the **END** chip). A reminder that is new in the list is marked *New*, and another copy, or the same card when it comes back, reminds you again. Reset game clears the ticks.
 - **Whose turn:** *your end step* reminds only on the turns of the card's controller, *each end step* on everybody's, *each opponent's upkeep* on the others'.
@@ -222,6 +223,7 @@ Always there:
 
 | Feature | What you see |
 |---|---|
+| **T badge** (top of a card) | The card is a token, or a token copy. Attached tokens have it at the start of their tab. |
 | **Effect badge** (bottom left of a card) | Effects from other cards. Tap the card to see each effect, its color and its source. |
 | **Enters tapped** | Cards that say so come in tapped, also because of another card (Authority of the Consuls, Kismet). *"Unless you control …"* is checked on the field. A land that asks you to pay life or reveal a card comes in untapped: tap it yourself if you don't pay. |
 | **Enters with counters** | Fixed numbers are put on by the app, Vanishing, Fading and Modular too. X, *for each* and *if* are yours to add. |
@@ -243,6 +245,8 @@ Always there:
 | **Face-down cards** | A 2/2 with no name. **Turn face up** when revealed; if it dies unseen, you are asked what it was (or Skip). |
 | **Token copies** | Helm of the Host and Splinter Twin copy the creature they are attached to; Kiki-Jiki style cards let you pick which creature to copy. |
 | **Becoming a copy** | Open a card, **More → Becomes… → Copy of**, and pick a creature. The blue badge on the card is its real name. It keeps its counters and attachments, and **Stop copying** or leaving the field gives back the real card. |
+| **Types from other cards** | *“Nontoken artifacts you control are lands in addition to their other types”* (Toph), Arcane Adaptation, Conspiracy, Blood Moon, Urborg, March of the Machines, Opalescence, Song of the Dryads, Darksteel Mutation and about 180 more: the card is what they say, for everything the app does (lords, landfall, Destroy lands, combat). The enlarged card shows the type line as it is now and why. A card stays in its own row and moves only when it becomes a creature or stops being one. A land that becomes a basic land type loses its own abilities. When several of them meet, the app follows the order of the rules. By hand: colors, effects that happen once or for a time, cards in hand, library and graveyard, and taking an Equipment off when it becomes a creature. |
+| **Types by hand** | **More → Types…** (or the right-click menu) adds card types or creature types to a card, or replaces them, until end of turn or until you remove them with ✕ on the enlarged card. For Karn, Silver Golem and whatever the app does not read. Its size is under **Set base P/T…**. |
 | **Becoming a token** | For *“becomes a Treasure”*, *“becomes a Food”*, *“becomes a 3/3 Elk”*: **More → Becomes… → Token**, and search for the token (the ones used in this game are listed first). The card takes the token's name, type, size, picture and abilities, but stays your card: it keeps its counters and attachments, shows its real name on the blue badge, and goes to the graveyard as itself. No token is created, so nothing “enters” and token doublers don't count. **Change back** gives back the real card. |
 | **Copies that keep something** | Cards that say *“except it has this ability”* (Artisan of Forms, Cryptoplasm, Thespian's Stage, Lazav, Volrath and others), Taskmaster, Mercenary Mimic and Absorbing Man have a **Copy a …** button of their own, on the enlarged card and in the reminder list. It offers what the text allows: a creature, land, artifact, any permanent, a card in a graveyard. The copy keeps what the card says: the ability with its reminder, its name, legendary, size and keywords. *“Until your next turn”* ends by itself as that turn starts, *“until end of turn”* at End turn. Pointing at such a copy shows, beside the large preview, a small box with its real name and what it also has. Costs, targets, and exiling the copied card stay yours. |
 

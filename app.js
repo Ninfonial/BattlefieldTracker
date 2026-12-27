@@ -4,11 +4,11 @@ const SECTIONS = ['Creatures', 'Emblems', 'Planeswalkers', 'Artifacts', 'Equipme
 /* How a field draws them (v23): creatures with planeswalkers at the far right, then everything else, then lands. */
 const ROWS = [['Creatures', 'Planeswalkers'], ['Emblems', 'Artifacts', 'Equipment', 'Enchantments', 'Other'], ['Lands']];
 const SHOWN = ROWS.flat();
-const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchantments', 'Enchantment'], ['Lands', 'Land'], ['All', null]];
+const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchantments', 'Enchantment'], ['Lands', 'Land'], ['Tokens', 'token'], ['All', null]];
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 51;
+const VERSION = 52;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -35,6 +35,12 @@ function el(tag, props = {}, ...kids) {
   return n;
 }
 const btn = (label, onclick, props = {}) => el('button', { type: 'button', onclick, ...props }, label);
+/* The arrow on a button that opens or folds something. Drawn, not a letter: ⌄ and ⌃ sit low and high in their line, so they were never in the middle (v52). */
+function chevron(up = false) {
+  const n = el('i', { class: 'chev' + (up ? ' up' : ''), 'aria-hidden': 'true' });
+  n.innerHTML = '<svg viewBox="0 0 12 7" width="12" height="7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 1.25 6 5.75l4.5-4.5"/></svg>';
+  return n;
+}
 
 /* ---------- state ---------- */
 const emptyPiles = () => ({ grave: Array.from({ length: 8 }, () => []), exile: Array.from({ length: 8 }, () => []) });
@@ -335,13 +341,16 @@ function ownFace(c) {   // without earthbend, which a copy does not take over
   return out;
 }
 /* v51: an earthbent land (c.eb = { t: when }) is a 0/0 creature with haste that is still a land. See "earthbend" further down. */
-const EB_FACE = new WeakMap();   // the land's face → the same as a creature
-function face(c) {
-  const f = ownFace(c);
-  if (!c.eb || c.fd) return f;
-  let out = EB_FACE.get(f);
-  if (!out) EB_FACE.set(f, out = { ...f, t: newType(f.t || '', { cr: 1, ad: 1 }), p: '0', h: '0' });
-  return out;
+const TYPED_FACE = new WeakMap();   // a card's own face → { type line, with 0/0 or not: the same face with that line }
+function face(c) {   // v52: with the types other cards give it or take away (typesNow)
+  const f = ownFace(c), e = typesOf(c), bent = c.eb && !c.fd;
+  if (!e && !bent) return f;
+  const t = e ? e.t : newType(f.t || '', { cr: 1, ad: 1 }), key = (bent ? '0' : '') + t;
+  if (key === f.t) return f;
+  let all = TYPED_FACE.get(f);
+  if (!all) TYPED_FACE.set(f, all = new Map());
+  if (!all.has(key)) all.set(key, { ...f, t, ...(bent ? { p: '0', h: '0' } : {}) });
+  return all.get(key);
 }
 /* "He's a legendary Human Mercenary Villain creature" replaces the copied types, "… in addition to his other types" (ad) adds to them. */
 function newType(t, k) {
@@ -358,10 +367,12 @@ const FACE_DOWN = { n: 'Face-down card', t: 'Creature', img: '', big: '', p: '2'
 // What a pile holds when a face-down card went there without being identified.
 const UNKNOWN = { o: 'unknown', n: 'Unknown card', faces: [{ n: 'Unknown card', t: '', img: '', big: '', p: null, h: null, mc: '' }] };
 const frontTypes = c => (face(c).t || '').split('//')[0].split('—')[0];
-const is = (c, type) => type === 'Creature' ? (/\bCreature\b/.test(frontTypes(c)) && !godOff(c)) || stationOn(c)
+const is = (c, type) => type === 'Creature' ? (/\bCreature\b/.test(frontTypes(c)) && (typesOf(c)?.cr || !godOff(c))) || stationOn(c)
   : new RegExp(`\\b${type}\\b`).test(frontTypes(c));
 const isCreature = c => is(c, 'Creature');
 const isEmblem = c => /\bEmblem\b/.test(frontTypes(c));
+// By its own type line, whatever other cards make of it (v52).
+const ownIs = (c, type) => new RegExp(`\\b${type}\\b`).test((ownFace(c).t || '').split('//')[0].split('—')[0]);
 const isAura = c => /\bAura\b/.test((face(c).t || '').split('//')[0]);
 const isEquipment = c => /\bEquipment\b/.test((face(c).t || '').split('//')[0]);
 /* ---------- devotion gods: "As long as your devotion to green is less than five, ~ isn't a creature." ---------- */
@@ -384,18 +395,20 @@ function devotion(field, colors) {
 }
 /* ---------- Station (Spacecraft): an artifact until it has enough charge counters, then an artifact creature ---------- */
 const chargeOf = c => Object.entries(c.custom || {}).reduce((n, [k, v]) => n + (k.toLowerCase() === 'charge' ? v : 0), 0);
-const stationRule = c => c.fd ? null : CardDB.rulesFor(c.o, c.face).find(r => r.k === 'st') || null;
+const stationRule = c => c.fd || typesOf(c)?.all ? null : CardDB.rulesFor(c.o, c.face).find(r => r.k === 'st') || null;
 const stationOn = c => { const r = stationRule(c); return !!r && r.n > 0 && !waiting(c) && face(c).p != null && chargeOf(c) >= r.n; };
 // A Spacecraft with a printed P/T that is not (yet) a creature: no P/T on show.
-const stationOff = c => { const r = stationRule(c); return !!r && face(c).p != null && !stationOn(c); };
+const stationOff = c => { const r = stationRule(c); return !!r && face(c).p != null && !stationOn(c) && !isCreature(c); };
 const godOff = c => { const g = godRule(c); return !!g && !waiting(c) && devotion(c.field, g.c) < g.n; };
 function naturalSection(c) {
   if (isEmblem(c)) return 'Emblems';
-  if (is(c, 'Creature')) return 'Creatures';
-  if (isEquipment(c)) return 'Equipment';
-  const hit = [['Planeswalker', 'Planeswalkers'], ['Battle', 'Other'],
-    ['Land', 'Lands'], ['Artifact', 'Artifacts'], ['Enchantment', 'Enchantments']].find(([t]) => is(c, t));
-  return hit ? hit[1] : 'Other';
+  return is(c, 'Creature') ? 'Creatures' : quietSection(c);
+}
+/* The row of a card that is not a creature. v52: the one it has by itself, so an artifact that another card makes a land stays with the artifacts. */
+const QUIET = [['Planeswalker', 'Planeswalkers'], ['Battle', 'Other'], ['Land', 'Lands'], ['Artifact', 'Artifacts'], ['Enchantment', 'Enchantments']];
+function quietSection(c) {
+  if (/\bEquipment\b/.test((ownFace(c).t || '').split('//')[0])) return 'Equipment';
+  return (QUIET.find(([t]) => ownIs(c, t)) || QUIET.find(([t]) => is(c, t)))?.[1] || 'Other';
 }
 const kids = id => Object.values(S.cards).filter(c => c.host === id).sort((a, b) => a.order - b.order);
 const subtree = id => [S.cards[id], ...kids(id).flatMap(k => subtree(k.id))];
@@ -435,9 +448,9 @@ const NO_FLAGS = {};
 const flagKeys = flags => Object.keys(PHASES).filter(k => flags[k]);
 /* ---------- effects other cards hand out ----------
    Read from rules text each time the board is drawn, never stored on the cards, so they vanish with their source. */
-let FX = null, NA = null, naBusy = false, COSTS = null;   // COSTS: extras.js "what a spell costs now"
+let FX = null, NA = null, naBusy = false, TY = null, tyBusy = false, COSTS = null;   // COSTS: extras.js "what a spell costs now"
 /* Worked-out effects are thrown away whenever the board may have changed. */
-const dropFx = () => { FX = null; NA = null; LG = null; COSTS = null; };
+const dropFx = () => { FX = null; NA = null; TY = null; LG = null; COSTS = null; };
 /* kw: keyword → sources; dp, dt, pt: bonuses; sb: base P/T; set: counted P/T; q: quoted abilities; lk: keywords taken away;
    off: effects whose condition is not met now. */
 const blankFx = () => ({ kw: new Map(), dp: 0, dt: 0, lines: [], pt: [], off: [], q: [], lk: new Map() });
@@ -448,18 +461,119 @@ const sideOf = p => p.host && S.cards[p.host] ? p.ctl ?? p.owner : p.field;
 const colorsOf = c => c.fd ? '' : CardDB.info(c.o)?.c ?? '';
 const COLOR_KEYS = { White: 'W', Blue: 'U', Black: 'B', Red: 'R', Green: 'G' };
 const needsFx = w => !!w && !!(w.pt || w.kf || w.na);
+/* ---------- v52: card types other cards give or take away ----------
+   "Nontoken artifacts you control are lands in addition to their other types" (Toph), Blood Moon, Arcane Adaptation, March of the Machines: grants with tc
+   (cards.js typedSentence), earthbend, and Types… set by hand (c.types). Worked out before lost abilities and all other effects, never stored on a card.
+   The oldest goes first, except that one waits for another that changes whom it reaches or whether it is there (rule 613.8): Toph's artifacts are Swamps
+   too under Urborg, and Mountains under Blood Moon, whichever came first.
+   typesNow(): card id → { c, f: its own face, t: the type line now, ec: every creature type, bare: its own creature types are gone, all: every type was replaced,
+   lost: the card that made it a basic land type instead (its own abilities are gone), cr: made a creature after it came in, src: [{ from, tc, ty }] }.
+   .on: card id → Map(rule → the cards it reaches), because the rest of that rule reaches the same ones, whatever they have become. */
+const NO_TYPES = new Map();
+const typesOf = c => { const e = c && typesNow().get(c.id); return e && e.c === c && e.f === ownFace(c) ? e : null; };
+const typeRule = r => !!r.tc && !needsFx(r.w) && !r.if?.some(c => needsFx(c.w) || needsFx(c.c?.w));
+function typesNow() {
+  if (TY) return TY;   // also while it is being worked out: as far as that has come
+  const all = Object.values(S.cards), live = all.filter(inPlay), jobs = [];
+  for (const p of all) {
+    if (p.fd) continue;
+    if (p.eb) jobs.push({ p, at: p.eb.t, one: p, tc: { t: ['Creature'], ad: 1 }, eb: 1 });
+    for (const x of p.types || []) jobs.push({ p, at: x.at, one: p, tc: x, hand: 1 });
+  }
+  for (const p of live) if (!p.fd) for (const r of printedRules(p)) if (typeRule(r)) jobs.push({ p, at: p.ts || 0, r, tc: r.tc });
+  if (!jobs.length) return (TY = NO_TYPES);
+  const map = TY = new Map(), pool = live.filter(c => !isEmblem(c));
+  map.on = new Map();
+  tyBusy = true;
+  try {
+    const there = j => !map.get(j.p.id)?.lost && (!j.tc.ch || !!j.p.ctype) && holds(j.r, j.p);
+    const near = j => j.r.w.s === 's' ? [j.p] : j.r.w.s === 'h' ? [S.cards[j.p.host]].filter(x => x && inPlay(x)) : pool;
+    const hits = (j, among = null) => j.one ? [j.p] : !there(j) ? [] : near(j).filter(t => (!among || among.includes(t)) && reaches(j.r.w, j.p, t) && holds(j.r, j.p, t));
+    const apply = (j, list) => list.forEach(t => map.set(t.id, retype(map.get(t.id), t, j)));
+    // Would b, done first, change what a does?
+    const waits = (a, b) => {
+      if (a.one) return false;
+      const list = hits(b), was = list.map(t => map.get(t.id)), now = () => [there(a), ...hits(a, list).map(t => t.id)].join();
+      const before = now();
+      apply(b, list);
+      const after = now();
+      list.forEach((t, i) => was[i] ? map.set(t.id, was[i]) : map.delete(t.id));
+      return before !== after;
+    };
+    jobs.sort((a, b) => a.at - b.at);
+    while (jobs.length) {
+      const i = jobs.length > 1 ? jobs.findIndex(a => !jobs.some(b => b !== a && waits(a, b))) : 0;
+      const [j] = jobs.splice(Math.max(0, i), 1), list = hits(j);
+      if (j.r) { if (!map.on.has(j.p.id)) map.on.set(j.p.id, new Map()); map.on.get(j.p.id).set(j.r, list); }
+      apply(j, list);
+    }
+  } finally { tyBusy = false; }
+  return map;
+}
+/* One card after one change of its types. e: what it was after the changes before, if any. */
+const TYPE_ORDER = ['Kindred', 'Tribal', 'Enchantment', 'Artifact', 'Land', 'Planeswalker', 'Battle', 'Creature'];
+function retype(e, c, j) {
+  const tc = j.tc, kind = CardDB.subtypeKind, f = ownFace(c), from = j.hand ? 'by hand' : j.eb ? 'earthbend' : face(j.p).n;
+  const [left, right = ''] = (e?.t ?? f.t ?? '').split('//')[0].split('—').map(x => x.trim());
+  let a = left.split(/\s+/).filter(Boolean), b = right.replace(/Time Lord/, 'Time_Lord').split(/\s+/).filter(Boolean);
+  const more = [...(tc.b || []), ...(tc.ch && j.p.ctype ? [j.p.ctype] : []), ...(tc.bl ? CardDB.BASIC_LANDS : []), ...(tc.ld ? CardDB.LAND_TYPES : [])].map(x => x.replace('Time Lord', 'Time_Lord'));
+  const n = { ...(e || { c, f }), src: [...(e?.src || []), { from, tc, ty: tc.ch ? j.p.ctype : null, eb: j.eb }] };
+  if (tc.all) {
+    // Subtypes of a type it still has stay, unless this names others of that kind (Darksteel Mutation on an Equipment).
+    b = b.filter(x => tc.t?.includes(kind(x)) && !more.some(y => kind(y) === kind(x)));
+    a = [...a.filter(x => !TYPE_ORDER.includes(x)), ...(tc.t || [])];
+    n.all = true; n.bare = true; n.ec = false; n.cr = false;
+  }
+  if (tc.rc) { b = b.filter(x => kind(x) !== 'Creature'); n.bare = true; n.ec = false; }
+  if (tc.rl) b = b.filter(x => kind(x) !== 'Land');
+  if ((tc.rl || tc.all) && more.some(x => CardDB.BASIC_LANDS.includes(x))) n.lost = from;
+  if (tc.no) { a = a.filter(x => !tc.no.includes(x)); if (tc.no.includes('Creature')) { b = b.filter(x => kind(x) !== 'Creature'); n.cr = false; } }
+  if (tc.t?.some(x => !a.includes(x))) a = [...a.filter(x => !TYPE_ORDER.includes(x)), ...TYPE_ORDER.filter(x => a.includes(x) || tc.t.includes(x))];
+  if (tc.lg && !a.includes('Legendary')) a.unshift('Legendary');
+  for (const x of more) if (!b.includes(x)) b.push(x);
+  if (tc.ec) n.ec = true;
+  if (tc.t?.includes('Creature') && j.at >= (c.ts || 0)) n.cr = true;
+  n.t = a.join(' ') + (b.length ? ` — ${b.join(' ').replace('Time_Lord', 'Time Lord')}` : '');
+  return n;
+}
+/* What a change does, in words, for the enlarged card: "Also a Land (Toph, the First Metalbender)". */
+function typeText({ from, tc, ty }) {
+  const an = w => `${/^[aeiou]/i.test(w) ? 'an' : 'a'} ${w}`;
+  const what = tc.ec ? 'every creature type' : tc.bl ? 'every basic land type' : tc.ld ? 'every land type'
+    : an([tc.lg ? 'legendary' : '', ...(tc.b || []), ty || '', ...(tc.t || [])].filter(Boolean).join(' '));
+  const lost = tc.rl || tc.all && tc.b?.some(x => CardDB.BASIC_LANDS.includes(x)) ? ', without its own abilities' : '';
+  return `${tc.ad ? 'Also' : tc.all ? 'Now only' : 'Now'} ${what}${tc.rc ? ', no other creature type' : ''}${lost}${tc.no ? `, not ${an(tc.no[0])}` : ''} (${from})`;
+}
+function typePanel(c) {
+  const e = typesOf(c), list = (e?.src || []).filter(x => !x.eb);
+  if (!list.length) return null;
+  const id = c.id, hand = c.types || [];
+  let k = -1;
+  return el('div', { class: 'typesnow' }, el('p', { class: 'where' }, el('b', {}, e.ec ? `${e.t.split('—')[0].trim()} — every creature type` : e.t)),
+    ...list.map(x => {
+      if (x.from !== 'by hand') return el('p', { class: 'where' }, typeText(x));
+      const h = hand[++k], text = typeText(x).replace(' (by hand)', '');
+      return h ? el('div', { class: 'noterow keptboost typerowhand' }, el('span', {}, el('b', {}, text), el('small', {}, h.till === 'x' ? ' until removed' : ' until end of turn')),
+        btn('✕', () => { change(() => { S.cards[id].types.splice(hand.indexOf(h), 1); if (!S.cards[id].types.length) delete S.cards[id].types; }, `${face(c).n}: types changed back`); showCard(id); }, { 'aria-label': `Remove: ${text}` })) : null;
+    }));
+}
+const LOST_SO_FAR = { has: id => !!TY?.get(id)?.lost, get: id => { const e = TY?.get(id); return e?.lost ? { t: -1, from: e.lost } : undefined; } };
 /* Cards that lose all abilities (Humility, Frogify): id → { t: when, from }. Their own rules count for nothing. */
 function noAbilities() {
+  if (tyBusy) return LOST_SO_FAR;
   if (NA) return NA;
-  if (naBusy) return new Map();
+  // A land that became a basic land type (Blood Moon) lost its own abilities; what others give it stays, so it counts as the oldest.
+  const ty = typesNow(), out = new Map([...ty].filter(([, e]) => e.lost).map(([id, e]) => [id, { t: -1, from: e.lost }]));
+  if (naBusy) return out;
   naBusy = true;
-  const out = new Map();
   try {
     const live = Object.values(S.cards).filter(inPlay);
     for (const p of live) {
-      if (p.fd) continue;
+      if (p.fd || ty.get(p.id)?.lost) continue;
       for (const r of printedRules(p)) {
-        if (!r.la || needsFx(r.w) || !holds(r, p)) continue;
+        if (!r.la) continue;
+        if (typeRule(r)) { for (const t of ty.on?.get(p.id)?.get(r) || []) if ((p.ts || 0) >= (out.get(t.id)?.t ?? -1)) out.set(t.id, { t: p.ts || 0, from: face(p).n }); continue; }
+        if (needsFx(r.w) || !holds(r, p)) continue;
         for (const t of live) if (reaches(r.w, p, t) && holds(r, p, t) && (p.ts || 0) >= (out.get(t.id)?.t ?? -1)) out.set(t.id, { t: p.ts || 0, from: face(p).n });
       }
     }
@@ -500,7 +614,7 @@ const tally = list => { const m = new Map(); for (const x of list) m.set(x, (m.g
 const subtypesOf = c => ((face(c).t || '').split('//')[0].split('—')[1] || '').trim().split(/\s+/).filter(Boolean).map(x => x.toLowerCase());
 const ODD = { mice: 'mouse', oxen: 'ox', geese: 'goose', children: 'child' };
 const forms = w => { w = w.toLowerCase(); return [w, ...(ODD[w] ? [ODD[w]] : []), w.replace(/s$/, ''), w.replace(/es$/, ''), w.replace(/ves$/, 'f'), w.replace(/ves$/, 'fe'), w.replace(/ies$/, 'y'), w.replace(/men$/, 'man')]; };
-const hasTribe = (c, word) => !!CardDB.info(c.o)?.cl && !c.fd && !LAND_OR_OBJECT.some(x => forms(word).includes(x)) && !noAbilities().has(c.id) || subtypesOf(c).some(t => forms(word).includes(t));
+const hasTribe = (c, word) => { const e = typesOf(c); return !c.fd && (!!e?.ec || !!CardDB.info(c.o)?.cl && !e?.bare && !noAbilities().has(c.id)) && !LAND_OR_OBJECT.some(x => forms(word).includes(x)) || subtypesOf(c).some(t => forms(word).includes(t)); };
 // "Not a legendary" is for copies that are not legendary even though the original is.
 const legendType = c => !c.fd && /\bLegendary\b/.test(frontTypes(c));
 const legendary = c => legendType(c) && !c.nonleg;
@@ -517,7 +631,8 @@ function reaches(w, p, t) {
   if (w.l && !legendary(t)) return false;
   if (w.k && !t.token) return false;
   if (w.p && (w.p === 'tapped') !== !!t.tapped) return false;
-  if (w.any && !w.any.some(o => (o.t || []).every(x => is(t, x)) && (o.b || []).every(x => hasTribe(t, x)))) return false;
+  if (w.any && !w.any.some(o => (o.t || []).every(x => is(t, x)) && (o.b || []).every(x => hasTribe(t, x)) && !(o.nb && hasTribe(t, o.nb)))) return false;
+  if (w.mv) { const v = manaValue(t); if (w.mv[0] === 'ge' ? v < w.mv[1] : w.mv[0] === 'le' ? v > w.mv[1] : v !== w.mv[1]) return false; }
   if (w.mc && (w.mc === 2 ? colorsOf(t).length < 2 : colorsOf(t).length !== 1)) return false;
   if (w.nc && colorsOf(t).includes(w.nc)) return false;
   if (w.nb && hasTribe(t, w.nb)) return false;
@@ -543,6 +658,8 @@ function reaches(w, p, t) {
   }
   return true;
 }
+// A token has none, unless it is a copy; a face-down card has none.
+const manaValue = c => c.fd || c.token && !c.tcopy && !c.orig ? 0 : CardDB.info(c.o)?.m ?? 0;
 /* Counters of one name on a card; '' is any kind. */
 function countersOn(c, name) {
   if (!name) return Math.abs(c.counters) + c.generic + customList(c).reduce((n, [, v]) => n + v, 0);
@@ -583,7 +700,7 @@ const holds = (r, p, t = null) => !r.if || r.if.every(c => {
   if (c.of === 't' && !t) return true;
   if (c.k === 'turn') return (sideOf(p) === S.active) !== !!c.no;
   if (c.k === 'mon') return S.monarch === sideOf(p);
-  if (c.k === 'host') return !!host && reaches({ ...c.w, s: 'a', x: 0 }, p, host);
+  if (c.k === 'host') return !!host && reaches({ ...c.w, s: 'a', x: 0 }, p, host) !== !!c.no;
   if (c.k === 'is') { const x = c.of === 'h' ? host : c.of === 't' ? t : p; return !!x && reaches({ s: 'a', [c.a[0]]: c.a[1] }, { ...p, id: null }, x) !== !!c.no; }
   if (c.k === 'ctr') return countersOn(p, c.c) >= c.n;
   const n = amountOf(c.c, p, p);
@@ -745,27 +862,27 @@ function buried() {
   }
   return out;
 }
-const grantText = (r, n = 1) => [('p' in r) ? `${signed(r.p * n)}/${signed(r.h * n)}` : null, r.sb ? `base ${r.sb.join('/')}` : null, ...(r.kw || []).map(cap),
+const grantText = (r, n = 1) => [r.tc ? typeText({ from: '', tc: r.tc }).replace(/ \(\)$/, '') : null, r.mv ? 'size of its mana value' : null, ('p' in r) ? `${signed(r.p * n)}/${signed(r.h * n)}` : null, r.sb ? `base ${r.sb.join('/')}` : null, ...(r.kw || []).map(cap),
   ...(r.lk || []).map(k => `loses ${k}`), r.q ? 'an ability' : null, r.la ? 'loses all abilities' : null].filter(Boolean).join(', ');
 function effects() {
   if (FX) return FX;
-  const na = noAbilities();
+  const na = noAbilities(), ty = typesNow();
   const fx = FX = new Map();
   const at = id => { let e = fx.get(id); if (!e) fx.set(id, e = blankFx()); return e; };
   const live = Object.values(S.cards).filter(inPlay);
-  const give = (r, p, list) => {
+  const give = (r, p, list, sure = false) => {   // sure: a rule that changes types; whom it reaches was settled by typesNow
     const from = face(p).n + (p.buried ? ' (graveyard)' : '');
-    if (!holds(r, p)) { for (const t of list) at(t.id).off.push({ from, text: grantText(r), why: r.ift || '' }); return; }
+    if (!sure && !holds(r, p)) { for (const t of list) at(t.id).off.push({ from, text: grantText(r), why: r.ift || '' }); return; }
     let mult = 1;
     if (r.k === 'cg' && r.cn) { mult = Object.entries(p.custom || {}).reduce((n, [k, v]) => n + (k.toLowerCase() === r.cn.toLowerCase() ? v : 0), 0); if (!mult) return; }
     const each = r.per && (r.per.of === 't' || r.per.col);   // counted on the card that gets it
     if (r.per && !each) mult = amountOf(r.per, p, p);
-    const per = perCard(r);
+    const per = !sure && perCard(r);
     for (const t of list) {
       if (per && !holds(r, p, t)) { at(t.id).off.push({ from, text: grantText(r), why: r.ift || '' }); continue; }
       const e = at(t.id), n = each ? amountOf(r.per, p, t) : mult;
       // "Has base power and toughness N/N": the newest one wins.
-      if (r.sb && (!e.sb || (p.ts || 0) >= e.sb.t)) e.sb = { p: String(r.sb[0]), h: String(r.sb[1]), t: p.ts || 0, from };
+      if ((r.sb || r.mv) && (!e.sb || (p.ts || 0) >= e.sb.t)) e.sb = { p: String(r.mv ? manaValue(t) : r.sb[0]), h: String(r.mv ? manaValue(t) : r.sb[1]), t: p.ts || 0, from };
       if ('p' in r && n) { e.dp += r.p * n; e.dt += r.h * n; e.pt.push({ from: r.per ? `${from} (×${n})` : from, p: r.p * n, h: r.h * n }); }
       if (r.la && na.get(t.id)) e.la = na.get(t.id).from;
       for (const k of r.lk || []) e.lk.set(k, from);
@@ -780,7 +897,9 @@ function effects() {
   const later = [];
   for (const p of [...live, ...buried()]) {
     if (p.fd) continue; // a face-down permanent has no abilities
-    for (const r of p.buried ? CardDB.rulesFor(p.o, 0) : rulesOf(p)) {
+    // What started with its types or with "lose all abilities" goes on, also when its source loses its own abilities on the way (rule 613.6: Humility and Opalescence).
+    const own = p.buried ? CardDB.rulesFor(p.o, 0) : !na.has(p.id) ? printedRules(p) : ty.get(p.id)?.lost ? [] : printedRules(p).filter(r => r.k === 'g' && (r.la || typeRule(r)));
+    for (const r of own) {
       if (!!r.gy !== !!p.buried) continue;
       if (r.k === 'n') {
         const e = at(p.id);
@@ -799,6 +918,12 @@ function effects() {
       }
       if (r.k !== 'g' && r.k !== 'cg') continue;
       if (r.k === 'cg' && !p.ctype) continue;         // no type chosen yet
+      if (typeRule(r)) {
+        const got = ty.on?.get(p.id)?.get(r) || [];
+        give(r, p, got, true);
+        if (!got.length && r.if && !holds(r, p)) for (const t of live) if (!isEmblem(t) && reaches(r.w, p, t)) at(t.id).off.push({ from: face(p).n, text: grantText(r), why: r.ift || '' });
+        continue;
+      }
       if (needsFx(r.w) || needsFx(r.per?.w) || r.if?.some(c => needsFx(c.w) || needsFx(c.c?.w))) { later.push([r, p]); continue; }
       give(r, p, live.filter(t => reaches(r.w, p, t) && (r.k !== 'cg' || isCreature(t) && hasTribe(t, p.ctype))));
     }
@@ -913,7 +1038,7 @@ const twins = c => Object.values(S.cards).filter(x => x.id !== c.id && x.field =
    Every card has a group id. Cards that are exactly alike may share one, up to MAX_PILE.
    v32: tapped and untapped copies share a stack (tapped is not part of `identity`). */
 const identity = c => JSON.stringify([c.o, c.face, c.token, c.tcopy, c.owner, c.base, c.counters, c.generic, customList(c), c.dp, c.dt, c.phased, c.nonleg, c.fd, c.loy, c.eot, c.holds, c.flag, c.ctype,
-  c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.eb, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], c.atk, !!c.back, c.hid?.o ?? null, c.blk || null, c.dmg || 0, !!c.dtd, c.ex ?? null, c.cu ?? null]);
+  c.orig?.o ?? null, c.setpt ?? null, !!c.haste, !!c.eb, !!c.arr && /\bCreature\b/.test(face(c).t || ''), c.notes || [], c.atk, !!c.back, c.hid?.o ?? null, c.blk || null, c.dmg || 0, !!c.dtd, c.ex ?? null, c.cu ?? null, c.types ?? null]);
 const signature = c => JSON.stringify([c.field, c.section, identity(c)]);
 const alike = (a, b) => identity(a) === identity(b);
 const newGroup = () => 'g' + S.nextId++;
@@ -972,13 +1097,16 @@ function normalize() {
     });
   }
   // A devotion god or Spacecraft moves when it starts or stops being a creature. Otherwise it stays where it was put (c.nat).
+  // v52: so does any card that another card makes a creature, or no longer one (March of the Machines, Song of the Dryads).
   for (const c of Object.values(S.cards)) {
-    const homes = godRule(c) ? ['Creatures', 'Enchantments'] : stationRule(c) && face(c).p != null ? ['Creatures', 'Artifacts'] : null;
+    const turned = !c.fd && inPlay(c) && (c.nat || typesOf(c) && isCreature(c) !== ownIs(c, 'Creature'));
+    const homes = godRule(c) ? ['Creatures', 'Enchantments'] : stationRule(c) && face(c).p != null ? ['Creatures', 'Artifacts'] : turned ? ['Creatures', quietSection(c)] : null;
     if (c.host || waiting(c) || !homes) continue;
     const want = naturalSection(c);
     if (c.nat === want) continue;
+    const was = c.nat;
     c.nat = want;
-    if (homes.includes(c.section) && c.section !== want) { c.section = want; c.order = S.nextId++; }
+    if ((homes.includes(c.section) || c.section === was) && c.section !== want) { c.section = want; c.order = S.nextId++; }
   }
   for (const list of groups.values()) {
     if (list.length < 2) continue;
@@ -1056,11 +1184,11 @@ function copyInner(id, { amount, keepCounters, keepMods = false, p = '', h = '',
   for (let i = 0; i < amount; i++) {
     const n = newCard(c, c.field);
     n.face = c.face; n.fd = !!c.fd; n.nonleg = !!nonleg; n.haste = !!haste;
-    if (c.hid) n.hid = structuredClone(c.hid);
+    if (c.hid) { n.hid = structuredClone(c.hid); delete n.hid.types; }
     if (c.ex) n.ex = structuredClone(c.ex);   // a copy of the copy has it too; how long the first one lasts (c.cu) stays behind
     // A plain copy stays what the original is; a token copy is always a token and wears the T badge.
     n.token = asToken || c.token; n.tcopy = asToken || c.tcopy;
-    n.section = c.host || c.section === 'Commander' || c.eb ? naturalSection(n) : c.section;
+    n.section = c.host || c.section === 'Commander' || c.eb || c.types ? naturalSection(n) : c.section;
     if (keepCounters) { n.counters = c.counters; n.generic = c.generic; n.custom = { ...c.custom }; EV?.asis.add(n.id); }
     if (keepMods) { n.dp = c.dp; n.dt = c.dt; }   // not the until-end-of-turn boosts
     // A copy keeps the chosen type; a counter snapshot is taken again unless the counters were copied.
@@ -1145,7 +1273,7 @@ function askType(ids, opts = {}) {
   const first = S.cards[ids[0]], rule = chooserRule(first);
   if (!rule) return;
   const done = opts.then || closeOverlay;
-  const creature = rule.ty === 'cr', color = rule.ty === 'co';
+  const creature = rule.ty === 'cr', color = rule.ty === 'co', land = rule.ty === 'bl';
   const pick = type => {
     change(() => ids.forEach(id => S.cards[id] && applyType(S.cards[id], type)));
     const n = S.cards[ids[0]]?.custom ? Object.entries(S.cards[ids[0]].custom).find(([k]) => k === rule.sn)?.[1] : 0;
@@ -1157,7 +1285,7 @@ function askType(ids, opts = {}) {
   for (let i = 0; i < S.players; i++) if (i !== first.field) for (const [t, n] of typeCounts(i)) if (!here.has(t)) elsewhere.set(t, (elsewhere.get(t) || 0) + n);
   const chips = (map, key) => [...map].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t, n]) =>
     btn(`${t} ×${n}`, () => pick(t), { class: 'typechip' + (first.ctype === t ? ' now' : ''), data: { type: t } }));
-  const all = creature ? CardDB.creatureTypes() : color ? Object.keys(COLOR_KEYS) : CARD_TYPES_PICK;
+  const all = creature ? CardDB.creatureTypes() : color ? Object.keys(COLOR_KEYS) : land ? CardDB.BASIC_LANDS : CARD_TYPES_PICK;
   const results = el('div', { class: 'chips typeres' });
   const input = el('input', { type: 'search', placeholder: creature ? 'Search creature types' : 'Search card types', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search types' });
   const fill = () => {
@@ -1170,11 +1298,11 @@ function askType(ids, opts = {}) {
   fill();
   openId = null;
   overlay('center', el('div', { class: 'dialog typepick', role: 'dialog', 'aria-label': 'Choose a type' },
-    el('h2', {}, color ? 'Choose a color' : `Choose a ${creature ? 'creature' : 'card'} type`),
+    el('h2', {}, color ? 'Choose a color' : `Choose a ${creature ? 'creature' : land ? 'basic land' : 'card'} type`),
     el('p', { class: 'status' }, `${face(first).n}${ids.length > 1 ? ` ×${ids.length}` : ''}${first.ctype ? ` · now ${first.ctype}` : ''}`),
     creature && here.size ? el('h4', {}, `On ${S.fields[first.field].name}'s field`) : null, creature && here.size ? el('div', { class: 'chips' }, ...chips(here)) : null,
     creature && elsewhere.size ? el('h4', {}, 'On other fields') : null, creature && elsewhere.size ? el('div', { class: 'chips' }, ...chips(elsewhere)) : null,
-    creature ? el('h4', {}, 'Any type') : null, color ? null : input, results,
+    creature ? el('h4', {}, 'Any type') : null, color || land ? null : input, results,
     el('div', { class: 'confirmrow' }, first.ctype ? btn('Clear', () => pick(null)) : null, btn('Skip', done, { class: 'cancel' }))),
     opts.then ? done : null);
   if (creature) input.focus();
@@ -1249,7 +1377,7 @@ function sendHome(c) {
   Object.assign(c, { field: c.owner, section: 'Commander', onField: false, host: null, face: 0, tapped: false,
     counters: 0, generic: 0, dp: 0, dt: 0, base: null, custom: {}, phased: false, nonleg: false, loy: null, ctype: null, snapped: false,
     eot: [], holds: [], flag: null, arr: false, haste: false, setpt: null, notes: [], atk: false, back: false, group: newGroup(), order: S.nextId++ });
-  delete c.came; delete c.went; delete c.ctl; delete c.eb;
+  delete c.came; delete c.went; delete c.ctl; delete c.eb; delete c.types;
 }
 /* Cards leave the field for `dest`: 'grave', 'exile', or null (hand, library or a mistake).
    Auras attached to a leaving card go to the graveyard; other attachments stay on the field.
@@ -1369,7 +1497,8 @@ function bendDialog(id, back = null) {
   layerDialog(back, `Earthbend: ${face(c).n}`,
     el('div', { class: 'amount quantity bend' }, el('span', {}, 'Earthbend'), btn('−', nudge(-1), { 'aria-label': 'One less' }), input, btn('+', nudge(1), { 'aria-label': 'One more' })),
     warn,
-    el('small', { class: 'hint' }, 'It becomes a 0/0 creature with haste that is still a land. When it dies or is exiled, it comes back tapped, as a plain land.'),
+    el('small', { class: 'hint' }, ownIs(c, 'Land') ? 'It becomes a 0/0 creature with haste that is still a land. When it dies or is exiled, it comes back tapped, as a plain land.'
+      : 'It becomes a 0/0 creature with haste, besides what it is. When it dies or is exiled, it comes back tapped, as the plain card.'),
     btn('Earthbend', go, { class: 'add', id: 'bendgo' }));
   input.focus(); input.select();
 }
@@ -1553,7 +1682,7 @@ function toggleCommander(id) {
 }
 const bumpTax = (id, d) => change(() => { S.cards[id].tax = Math.max(0, S.cards[id].tax + d); });
 const targets = (fieldList, type) => Object.values(S.cards)
-  .filter(c => fieldList.includes(c.field) && inPlay(c) && !isEmblem(c) && (!type || is(c, type))).map(c => c.id);
+  .filter(c => fieldList.includes(c.field) && inPlay(c) && !isEmblem(c) && (!type || (type === 'token' ? c.token : is(c, type)))).map(c => c.id);
 
 function setField(id, field) { subtree(id).forEach(c => { c.field = field; }); }
 /* The stacks of a section, left to right. */
@@ -1700,8 +1829,8 @@ function unhide(c) {
 }
 function faceDown(c) {
   if (c.fd || isEmblem(c) || waiting(c)) return;
-  c.hid = { o: c.o, n: c.n, faces: c.faces, face: c.face, loy: c.loy, ctype: c.ctype, base: c.base, ...(c.ex ? { ex: c.ex } : {}) };
-  delete c.ex;
+  c.hid = { o: c.o, n: c.n, faces: c.faces, face: c.face, loy: c.loy, ctype: c.ctype, base: c.base, ...(c.ex ? { ex: c.ex } : {}), ...(c.types ? { types: c.types } : {}) };
+  delete c.ex; delete c.types;
   Object.assign(c, { fd: true, o: 'facedown', n: FACE_DOWN.n, faces: [FACE_DOWN], face: 0, loy: null, ctype: null, base: null });
   if (!c.host && c.section !== 'Commander') c.section = naturalSection(c);
 }
@@ -1808,6 +1937,7 @@ function passTurn(turn) {
   const keeps = x => x.till === undefined || x.till !== null && !turn.due.has(x.till);   // notes: no `till` means until removed
   const all = Object.values(S.cards);
   const boosted = all.filter(c => c.eot.some(b => !stays(b)));
+  const typed = all.filter(c => c.types?.some(x => x.till !== 'x')).map(c => c.id);   // Types… until end of turn (v52)
   // Haste is read before the boosts are cleared.
   const fresh_ = all.filter(c => c.arr && (c.field === next || hasKw(c, 'haste'))).map(c => c.id);
   const marked = all.filter(c => c.atk || c.notes.some(x => !keeps(x))).map(c => c.id);
@@ -1817,6 +1947,7 @@ function passTurn(turn) {
   let untapped = null;
   EV.ending = true;
   boosted.forEach(c => { S.cards[c.id].eot = S.cards[c.id].eot.filter(stays); });
+  typed.forEach(id => { const c = S.cards[id]; c.types = c.types.filter(x => x.till === 'x'); if (!c.types.length) delete c.types; });
   marked.forEach(id => { const c = S.cards[id]; c.atk = false; c.notes = c.notes.filter(keeps); });
   fresh_.forEach(id => { S.cards[id].arr = false; });
   // A card that returns to the player whose turn starts now is ready to attack.
@@ -1837,7 +1968,7 @@ function passTurn(turn) {
   const inside = playersIn();
   if (!wasExtra && inside.length && inside.every(i => S.had.includes(i))) { S.turn++; S.had = []; }
   for (const k of Object.keys(S.done)) if (Number(k) < S.seq - 5) delete S.done[k];
-  restack([...fresh_, ...marked, ...copies]);
+  restack([...fresh_, ...marked, ...copies, ...typed]);
   setGate();
   return { next, extra: turn.extra, boosted, back, untapped };
 }
@@ -2215,7 +2346,7 @@ function goBackDialog(steps, line) {
 /* ---------- compact tokens ----------
    Only how they are drawn: COMPACT_AT or more identical tokens show as one tile. */
 // v32: lands collapse into a tile too, like tokens.
-const compactKind = c => (c.token || is(c, 'Land')) && canPile(c);
+const compactKind = c => (c.token || ownIs(c, 'Land')) && canPile(c);
 function compactSets(field, section) {
   const sets = new Map();
   for (const c of units(field, section).flat()) {
@@ -2329,6 +2460,7 @@ function selActions(done, after) {
     b.push(btn('Counters', go(() => counterDialog({ ids: perm.map(c => c.id) })), { class: 'counterbtn' }));
     if (boostable(perm.map(c => c.id)).length) b.push(btn('Boost…', go(() => boostDialog(perm.map(c => c.id), 'selected')), { class: 'boostbtn' }));
     if (one && canBend(one)) b.push(btn('Earthbend…', go(() => bendDialog(one.id)), { class: 'bendbtn' }));
+    if (one && canType(one)) b.push(btn('Types…', go(() => typesDialog(one.id)), { class: 'typesbtn' }));
     b.push(btn('Note…', go(() => noteDialog(perm.map(c => c.id))), { class: 'notebtn' }));
     b.push(btn('Destroy', go(() => selRemove('grave')), { class: 'danger' }));
     b.push(btn('Sacrifice', go(() => selRemove('sac')), { class: 'sacbtn' }));
@@ -2590,7 +2722,8 @@ function dot(field, cls = '') {
   return d;
 }
 const ownerDot = c => c.owner !== c.field ? dot(c.owner, 'owner') : null;
-const tokenBadge = c => c.tcopy ? el('i', { class: 'tbadge', title: 'Token copy' }, 'T') : null;
+// v52: on every token, not only on token copies. Not on emblems, or on a real card that became a token (that one has its real name in blue).
+const tokenBadge = c => c.token && !isEmblem(c) ? el('i', { class: 'tbadge', title: c.tcopy ? 'Token copy' : 'Token' }, 'T') : null;
 // A devotion god wears this only while it is a creature.
 const creatureBadge = c => (godRule(c) || stationRule(c)) && !waiting(c) && isCreature(c) ? el('i', { class: 'tbadge cbadge', title: godRule(c) ? 'Devotion met: this is a creature' : 'Enough charge counters: this is an artifact creature' }, 'C') : null;
 // "sick": arrived and its controller has not started a turn since. With haste it reads "new".
@@ -2644,7 +2777,7 @@ function attachList(rootId) {
     el('div', { class: 'attachrows' }, ...list.map(a => {
       const row = el('div', { class: 'attachrow' + (foreign(a, root) ? ' foe' : ''), data: { id: a.id } },
         el('span', { class: 'swatch', style: `background:${tabColor(a)}` }),
-        foreign(a, root) ? dot(a.owner) : null,
+        foreign(a, root) ? dot(a.owner) : null, tokenBadge(a),
         btn(face(a).n, () => { closeOverlay(); showCard(a.id); }, { class: 'link' }),
         el('small', {}, [kind(a), a.tapped ? 'tapped' : ''].filter(Boolean).join(' · ')),
         btn('Detach', () => { detach(a.id); attachList(rootId); }));
@@ -2721,7 +2854,7 @@ function fieldNode(i, seat) {
           S.monarch === i ? el('span', { class: 'crown', title: 'Monarch', 'aria-label': `${f.name} is the monarch` }, '♛') : null,
           isIn(i) ? null : el('span', { class: 'outtag', title: S.out[i] === 'dead' ? 'Out of the game: treated as if not there. ⋯ → Back in the game' : 'Away: treated as if not there. ⋯ → Back in the game' }, OUT_WORDS[S.out[i]]))),
       // v38: + Card and + Token on the left, after life, in both views (PlayCommander hides .tools > .add: keep them in a .tools).
-      el('div', { class: 'tools addtools' }, ...adds), full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
+      el('div', { class: 'tools addtools' }, ...adds), quickTools(i), full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
       active ? btn('End turn', () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
         { class: 'zoom', 'aria-label': focus === i ? 'Back to all fields' : 'Show this field full screen' }),
@@ -2762,7 +2895,7 @@ function render() {
   $('#redo').disabled = !redo_.length;
   $('#turn').textContent = `Turn ${S.turn}`;
   const turnWay = $('#dir');
-  turnWay.textContent = S.dir < 0 ? '↺' : '↻';
+  turnWay.textContent = S.dir < 0 ? 'Reversed' : 'Clockwise';   // v52: words, an arrow looked like Undo / Redo
   turnWay.classList.toggle('reversed', S.dir < 0);
   turnWay.setAttribute('aria-label', S.dir < 0 ? 'Turn order: reversed. Tap for clockwise' : 'Turn order: clockwise. Tap to reverse');
   turnWay.title = S.dir < 0 ? 'Turn order: reversed' : 'Turn order: clockwise';
@@ -3431,21 +3564,22 @@ function showCard(id) {
     c.phased ? null : btn('Station…', () => stationDialog(id), { class: 'add stationbtn' })) : null;
   const cr = solid ? chooserRule(c) : null;
   const typeRow = cr ? el('div', { class: 'typerow' },
-    el('span', {}, cr.ty === 'cr' ? 'Chosen creature type' : cr.ty === 'co' ? 'Chosen color' : 'Chosen card type', el('b', {}, c.ctype || 'not set')),
+    el('span', {}, cr.ty === 'cr' ? 'Chosen creature type' : cr.ty === 'co' ? 'Chosen color' : cr.ty === 'bl' ? 'Chosen land type' : 'Chosen card type', el('b', {}, c.ctype || 'not set')),
     btn(cr.ty === 'co' ? 'Choose color…' : 'Choose type…', () => askType([id], { then: () => showCard(id) }))) : null;
   const flagsNow = idle ? NO_FLAGS : flagsOf(c);
   const moreKids = [trackPanel(c, solid),
     solid ? btn(c.notes.length ? `Notes (${c.notes.length})…` : 'Add note…', () => noteDialog([id], () => showCard(id)), { class: 'notebtn' }) : null,
     solid && !c.fd ? btn('Turn face down', redo(() => change(() => faceDown(S.cards[id])))) : null,
     solid && !c.fd ? btn('Becomes…', () => becomeDialog(id), { class: 'becomesbtn' }) : null,
+    canType(c) ? btn('Types…', () => typesDialog(id, () => showCard(id)), { class: 'typesbtn' }) : null,
     c.fd ? null : btn('Choose printing…', () => printingDialog(c.o, () => showCard(id))),
     idle ? null : btn('Draw line…', () => { closeOverlay(); startArrow([id]); }),
     uses('stack') && !idle && !c.fd ? btn('Ability to stack', () => { closeOverlay(); abilityToStack([id]); }) : null,
     solid && (hasPT(c) || isCreature(c) || c.setpt) ? btn('Set base P/T…', () => baseDialog(id)) : null,
     c.commander || emblem ? null : btn('Attach to…', () => { attaching = id; exiling = null; closeOverlay(); render(); }),
     host ? btn('Detach', redo(() => detach(id))) : null].filter(Boolean);
-  const more = moreKids.length ? el('details', { class: 'more', ...(moreFor === id || flagKeys(flagsNow).length || c.holds.length || c.setpt ? { open: '' } : {}) },
-    el('summary', {}, 'More'), el('div', { class: 'moregrid' }, ...moreKids)) : null;
+  const more = moreKids.length ? el('details', { class: 'more morebox', ...(moreFor === id || flagKeys(flagsNow).length || c.holds.length || c.setpt ? { open: '' } : {}) },
+    el('summary', {}, 'More', chevron()), el('div', { class: 'moregrid' }, ...moreKids)) : null;
   more?.addEventListener('toggle', () => { moreFor = more.open ? id : (moreFor === id ? null : moreFor); });
   const panel = el('div', { class: 'panel' },
     el('h2', {}, shownName(face(c)), face(c).pn ? el('small', { class: 'realname' }, face(c).n) : null),
@@ -3456,7 +3590,9 @@ function showCard(id) {
       fxOf(c).pt.length ? el('small', {}, ` includes ${signed(fxOf(c).pt.reduce((n, x) => n + x.p, 0))}/${signed(fxOf(c).pt.reduce((n, x) => n + x.h, 0))} from other cards`) : null) : null,
     ...(fxOf(c).own || []).map(t => el('p', { class: 'where' }, `Counted ${t}`)),
     c.orig ? el('p', { class: 'where' }, `${c.orig.tk ? 'Now' : 'Copying'} ${copiedName(c)}. Really ${realName(c)}; it changes back ${c.cu === 'e' ? 'at end of turn' : c.cu != null && S.fields[c.cu] ? `when ${S.fields[c.cu].name}'s next turn starts` : 'when it leaves the field'}.`) : null,
-    c.eb && !c.fd ? el('p', { class: 'where bentline' }, 'Earthbent: a 0/0 creature with haste that is still a land. When it dies or is exiled, it comes back tapped, as a plain land.') : null,
+    solid && !c.fd ? typePanel(c) : null,
+    c.eb && !c.fd ? el('p', { class: 'where bentline' }, ownIs(c, 'Land') ? 'Earthbent: a 0/0 creature with haste that is still a land. When it dies or is exiled, it comes back tapped, as a plain land.'
+      : 'Earthbent: a 0/0 creature with haste, besides what it is. When it dies or is exiled, it comes back tapped, as the plain card.') : null,
     ...(solid && !c.fd ? keptPanel(c) : []),
     ...(solid && !c.fd ? copyRules(c).map(how => btn(copyLabel(how.r), () => becomeDialog(id, how), { class: 'add becomebtn' })) : []),
     c.orig ? btn(c.orig.tk ? 'Change back' : 'Stop copying', redo(() => change(() => stopCopy(S.cards[id])))) : null,
@@ -3505,11 +3641,11 @@ function showCard(id) {
       solid ? btn('Exile', () => { closeOverlay(); identifyThen(id, () => change(() => removeCards([id], 'exile'))); }, { class: 'exilebtn' }) : null,
       btn('Remove', () => { closeOverlay(); change(() => removeCards([id])); })),
     solid ? el('div', { class: 'actions row3 blinks' }, ...blinkButtons([c], fn => () => { closeOverlay(); fn(); })) : null,
+    c.fd ? null : btn('Add copy', () => copyDialog(id), { class: 'add' }),
     solid && uses('library') ? el('div', { class: 'actions row3' }, ...[['hand', 'To hand'], ['top', 'Library top'], ['bottom', 'Library bottom']].map(([dest, label]) =>
       btn(label, () => { closeOverlay(); binDrop([id], dest); }, { class: 'zonebtn' }))) : null,
-    c.fd ? null : textPanel(c.o, c.face),
-    c.fd ? null : btn('Add copy', () => copyDialog(id), { class: 'add' }),
     more,
+    c.fd ? null : textPanel(c.o, c.face),
     c.fd ? null : tokenMaker(c),
     copyPanel(c),
     attached.length ? el('div', { class: 'attachlist' }, el('h4', {}, 'Attached'),
@@ -3714,7 +3850,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 23 ? 'Update from Scryfall so Umbris, Fear Manifest and Cosmogoyf count the cards in exile (new in version 50).'
+      ? CardDB.schemaNow >= 24 ? 'Update from Scryfall so card types that other cards give or change count: Toph, the First Metalbender, Arcane Adaptation, Blood Moon, Urborg, March of the Machines, Song of the Dryads (new in version 52).'
+      : CardDB.schemaNow >= 23 ? 'Update from Scryfall so Umbris, Fear Manifest and Cosmogoyf count the cards in exile (new in version 50).'
       : CardDB.schemaNow >= 22 ? 'Update from Scryfall so Taskmaster, Artisan of Forms, Cryptoplasm and other cards that become a copy keep what their text says (new in version 48).'
       : CardDB.schemaNow >= 21 ? 'Update from Scryfall so cards make their tokens by themselves as they enter or die, the hand shows what spells cost now, and prevented damage and protection count in combat (new in version 47).'
       : CardDB.schemaNow >= 19 ? 'Update from Scryfall so cards enter tapped and with their counters, doublers and “exile it instead” count, and cards make their tokens by themselves (new in versions 44 to 47).'
@@ -3918,6 +4055,65 @@ function tokenPart(id, back) {
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); run(); if (input.value.trim() && hits[0]) pick(hits[0]); } });
   run();
   return el('div', { class: 'becomepart becometokens' }, input, list);
+}
+
+/* ---------- Types… by hand (v52) ----------
+   For what the app does not read: "becomes an artifact in addition to its other types until end of turn" (Karn, Silver Golem). c.types = [{ t: card types,
+   b: subtypes, ad (added) or all / rc / rl (instead), till: 'x' until removed, else until end of turn, at: when }]; see typesNow. It stays behind when the card leaves
+   the field, and a copy does not take it over. Its size is Set base P/T…. */
+const canType = c => !!c && c.field < S.players && ownBoard(c.field) && !c.fd && !isEmblem(c) && !waiting(c);
+const HAND_TYPES = ['Artifact', 'Creature', 'Enchantment', 'Land', 'Planeswalker'];
+const newestTime = () => S.nextId++;   // later than everything on the field
+function typesDialog(id, back = null) {
+  const c = S.cards[id];
+  if (!canType(c)) return;
+  const t = new Set(), b = new Set();
+  let how = 'add';
+  const toggle = (set, x, node) => { set.has(x) ? set.delete(x) : set.add(x); node.setAttribute('aria-pressed', String(set.has(x))); paint(); };
+  const chip = (set, x) => { const n = btn(x, () => toggle(set, x, n), { class: 'typechip toggle', 'aria-pressed': String(set.has(x)), data: { type: x } }); return n; };
+  const kinds = el('div', { class: 'chips' }, ...HAND_TYPES.map(x => chip(t, x)));
+  const picked = el('div', { class: 'chips typepicked' }), results = el('div', { class: 'chips typeres' });
+  const all = [...CardDB.creatureTypes(), ...CardDB.BASIC_LANDS, 'Clue', 'Equipment', 'Food', 'Treasure', 'Vehicle', 'Aura', 'Shrine'].filter((x, i, l) => l.indexOf(x) === i);
+  const input = el('input', { type: 'search', placeholder: 'Search creature types and other subtypes', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'done', 'aria-label': 'Search types' });
+  const near = [...typeCounts(c.field).keys()].slice(0, 8);
+  const fill = () => {
+    const q = input.value.trim().toLowerCase();
+    const list = !q ? near : [...all.filter(x => x.toLowerCase().startsWith(q)), ...all.filter(x => !x.toLowerCase().startsWith(q) && x.toLowerCase().includes(q))].slice(0, 30);
+    results.replaceChildren(...list.filter(x => !b.has(x)).map(x => btn(x, () => { b.add(x); input.value = ''; fill(); paint(); }, { class: 'typechip', data: { type: x } })),
+      ...(q && !list.length ? [el('p', { class: 'where' }, 'No such type.')] : []));
+  };
+  const what = () => {
+    const x = { ...(t.size ? { t: HAND_TYPES.filter(k => t.has(k)) } : {}), ...(b.size ? { b: [...b] } : {}) };
+    if (how === 'add') return { ...x, ad: 1 };
+    if (t.size) return { ...x, all: 1 };
+    const kind = new Set([...b].map(CardDB.subtypeKind));
+    return { ...x, ...(kind.has('Creature') ? { rc: 1 } : {}), ...(kind.has('Land') ? { rl: 1 } : {}), ...(!kind.has('Creature') && !kind.has('Land') ? { ad: 1 } : {}) };
+  };
+  const span = el('select', { 'aria-label': 'How long it lasts' }, el('option', { value: '' }, 'Until end of turn'), el('option', { value: 'x' }, 'Until removed'));
+  const says = el('p', { class: 'status', id: 'typessay' });
+  const go = btn('Apply', () => {
+    if (!t.size && !b.size) return;
+    const x = { ...what(), till: span.value || 'e' }, name = face(S.cards[id]).n, text = typeText({ from: '', tc: x }).replace(' ()', '');
+    change(() => { const k = S.cards[id]; k.types = [...(k.types || []), { ...x, at: newestTime() }]; k.group = newGroup(); dropFx(); joinPile(k); }, `${name}: ${text}${x.till === 'x' ? '' : ' until end of turn'}`);
+    toast(`${name}: ${text}`);
+    back ? back() : closeOverlay();
+  }, { class: 'add', id: 'typesgo' });
+  const add = btn('Add', () => set('add'), { id: 'typesadd' }), instead = btn('Replace', () => set('replace'), { id: 'typesreplace' });
+  const set = x => { how = x; paint(); };
+  const paint = () => {
+    for (const [n, k] of [[add, 'add'], [instead, 'replace']]) { n.classList.toggle('on', how === k); n.setAttribute('aria-pressed', String(how === k)); }
+    picked.replaceChildren(...[...b].map(x => btn(`${x} ✕`, () => { b.delete(x); fill(); paint(); }, { class: 'typechip toggle', 'aria-pressed': 'true', 'aria-label': `${x}: take away`, data: { type: x } })));
+    picked.hidden = !b.size;
+    says.textContent = t.size || b.size ? typeText({ from: '', tc: what() }).replace(' ()', '') : 'Pick one or more types.';
+    go.disabled = !t.size && !b.size;
+  };
+  input.addEventListener('input', fill);
+  input.addEventListener('keydown', e => { if (e.key !== 'Enter') return; e.preventDefault(); const first = results.querySelector('button'); if (input.value.trim() && first) first.click(); });
+  fill(); paint();
+  layerDialog(back, `Types: ${face(c).n}`, el('p', { class: 'where' }, `Now ${face(c).t || 'no type'}`),
+    el('div', { class: 'diepick typeshow' }, add, instead), el('h4', {}, 'Card types'), kinds, el('h4', {}, 'Creature types and other subtypes'), picked, input, results,
+    el('label', { class: 'span' }, 'Lasts', span), says, go,
+    el('small', { class: 'hint' }, 'Replace with a card type takes away every other type; with only a creature type, just the other creature types. Its size is under Set base P/T.'));
 }
 
 /* ---------- "becomes N/N" by hand ---------- */

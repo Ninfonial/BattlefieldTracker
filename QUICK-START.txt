@@ -35,7 +35,9 @@ counter and graveyard. Life, mana, library and more are optional: see
 ------------
  - On a player's field tap "+ Card", type a name (typos are fine), tap it.
  - "+ Token" for tokens (use the Quantity box for several).
- - The "..." button beside it adds emblems and phases the whole field.
+ - The "..." button beside it adds emblems and phases the whole field. On a
+   PC, Counters, Boost, Destroy and Exile for the whole field stand beside
+   "+ Token" when there is room.
  - "Face down" (next to Filters) adds a face-down 2/2 for a morph or
    manifest you can't see yet.
 
@@ -103,6 +105,9 @@ counter and graveyard. Life, mana, library and more are optional: see
  - Helm of the Host and similar cards have a "Token copy of..." button.
  - Open a card → More → Becomes…: turns it into a copy of a creature or
    into a token (Treasure, Food, Elk). "Change back" gives back the card.
+ - Cards that change types (Toph, Arcane Adaptation, Blood Moon) are applied.
+   For anything else: open the card → More → Types….
+ - A white T marks tokens.
  - Taskmaster, Artisan of Forms, Cryptoplasm and similar cards have a
    "Copy a creature..." button when you open them. The blue badge is the
    card's real name; the copy keeps the ability its text says it keeps.

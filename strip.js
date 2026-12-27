@@ -349,16 +349,16 @@ function moreMenu(i, node) {
   const phasing = phaseable(i), allOut = phasing.length > 0 && phasing.every(c => c.phased);
   // v35: the field-wide buttons that used to sit in the header live here; Destroy and Exile last, under a line.
   menuAt(r.left, r.bottom + 4, f.name,
-    btn('Counters…', inMenu(() => counterDialog({ field: i })), { class: 'mcounters' }),
-    btn('Boost all creatures…', inMenu(() => fieldBoost(i)), { class: 'mboost', 'aria-label': 'Boost all creatures until end of turn' }),
+    quickLevel >= 1 ? null : btn('Counters…', inMenu(() => counterDialog({ field: i })), { class: 'mcounters' }),
+    quickLevel >= 1 ? null : btn('Boost all creatures…', inMenu(() => fieldBoost(i)), { class: 'mboost', 'aria-label': 'Boost all creatures until end of turn' }),
     btn(S.monarch === i ? 'Not the monarch' : 'Become the monarch', inMenu(() => setMonarch(i, S.monarch !== i)), { class: 'mmonarch' }),
     btn('+ Emblem', inMenu(() => openSearch(i, 'emblem')), { class: 'emblembtn' }),
     btn(allOut ? 'Phase all in' : 'Phase all out', inMenu(() => phaseField(i)), { class: 'phasebtn', 'aria-label': allOut ? 'Phase everything in' : 'Phase everything out' }),
     btn('Rename…', inMenu(() => rename(i)), { class: 'mrename' }),
     ...outButtons(i),
-    el('hr', { class: 'menusep' }),
-    btn('Destroy…', inMenu(() => destroyDialog([i], f.name)), { class: 'mdestroy' }),
-    btn('Exile…', inMenu(() => destroyDialog([i], f.name, 'exile')), { class: 'mexile' }));
+    quickLevel >= 2 ? null : el('hr', { class: 'menusep' }),
+    quickLevel >= 2 ? null : btn('Destroy…', inMenu(() => destroyDialog([i], f.name)), { class: 'mdestroy' }),
+    quickLevel >= 2 ? null : btn('Exile…', inMenu(() => destroyDialog([i], f.name, 'exile')), { class: 'mexile' }));
 }
 
 /* ---------- keys ----------

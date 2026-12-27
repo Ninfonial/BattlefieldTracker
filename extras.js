@@ -280,7 +280,7 @@ function manaTray(i) {
       btn('+', () => bumpMana(i, k, 1), { class: 'mstep', 'aria-label': `${f.name}: one more ${name} mana` }));
   });
   return el('div', { class: 'manatray' + (shut ? ' shut' : '') }, ...rows,
-    btn(shut ? '⌄' : '⌃', () => toggleManaTray(i), { class: 'mhandle', 'aria-expanded': String(!shut), 'aria-label': `${f.name}: ${shut ? 'open' : 'fold'} the mana tracker` }));
+    btn(chevron(!shut), () => toggleManaTray(i), { class: 'mhandle', 'aria-expanded': String(!shut), 'aria-label': `${f.name}: ${shut ? 'open' : 'fold'} the mana tracker` }));
 }
 /* On a short field the open column would reach into the header: the circles shrink until it stops at the top of the field's cards.
    Below MANA_MIN it becomes two columns of three (W U B, R G C) and the circles grow back as far as that fits (not below MANA_MIN2).
@@ -325,13 +325,13 @@ function playerBar(i) {
     btn('−', () => bumpLife(i, -1), { 'aria-label': `${f.name}: life minus one` }),
     btn(`♥ ${f.life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${f.name}: ${f.life} life. Tap to change by more or set it` }),
     btn('+', () => bumpLife(i, 1), { 'aria-label': `${f.name}: life plus one` })),
-    hasTray() ? tab(el('span', { class: 'caret' }, open ? '⌃' : '⌄')) : null));
+    hasTray() ? tab(chevron(open)) : null));
   // v36: full screen has the tab beside the + instead of under the life total.
   if (focus === i && row.length) row[0].classList.add('side');
   // v25: no chips beside the life total (the tray shows the same). Without a life total there is no tab to hang it on,
   // so a small button in its place opens the tray.
   if (hasTray() && !uses('life')) {
-    const b = tab(uses('pcount') ? uses('cmdr') ? 'Cmdr dmg · counters' : 'Player counters' : 'Commander damage', el('span', { class: 'caret' }, open ? ' ⌃' : ' ⌄'));
+    const b = tab(uses('pcount') ? uses('cmdr') ? 'Cmdr dmg · counters' : 'Player counters' : 'Commander damage', chevron(open));
     b.className = 'pmore' + (open ? ' open' : '');
     row.push(b);
   }
@@ -419,13 +419,48 @@ function drawTray() {
   tray.scrollTop = y;
 }
 
+/* v52, PC only: Counters, Boost, Destroy and Exile beside + Token while there is room on every field; otherwise in ⋯ (strip.js moreMenu).
+   0 = all in ⋯, 1 = Counters and Boost shown, 2 = all four. The same on every field. */
+let quickLevel = 0;
+const isPC = () => matchMedia('(hover:hover) and (pointer:fine)').matches;
+function quickTools(i) {
+  const f = S.fields[i];
+  return el('div', { class: 'tools quicktools' },
+    btn('Counters', () => counterDialog({ field: i }), { class: 'q1 qcounters' }), btn('Boost', () => fieldBoost(i), { class: 'q1 qboost', title: 'Boost all creatures' }),
+    btn('Destroy', () => destroyDialog([i], f.name), { class: 'q2 qdestroy' }), btn('Exile', () => destroyDialog([i], f.name, 'exile'), { class: 'q2 qexile' }));
+}
+function setQuick(n) { quickLevel = n; const b = $('#board'); b.classList.toggle('quick1', n >= 1); b.classList.toggle('quick2', n >= 2); }
+/* Room for End turn is kept on every field, so that the buttons do not come and go as the turn passes. */
+function fitQuick() {
+  setQuick(0);
+  if (!isPC() || focus !== null) return;
+  const fields = [...document.querySelectorAll('#board .field')], end = document.querySelector('#board .endturn'), keep = end ? end.offsetWidth + 6 : 0;
+  const tall = () => fields.map(f => f.querySelector('header').offsetHeight), was = tall();
+  const fits = f => {
+    const h = f.querySelector('header');
+    if (!f.querySelector('.endturn')) h.style.paddingRight = `${keep + 5}px`;
+    const ok = h.scrollWidth <= h.clientWidth;
+    h.style.paddingRight = '';
+    return ok;
+  };
+  for (const n of [2, 1]) {
+    setQuick(n);
+    fields.forEach(f => f.classList.add('fitting'));
+    const ok = fields.every(fits);
+    fields.forEach(f => f.classList.remove('fitting'));
+    if (ok && tall().every((h, i) => h <= was[i] + 1)) return;   // a fraction of a pixel too much wraps as well
+  }
+  setQuick(0);
+}
 /* The row moves up into the header, between Exile and End turn, on every field where all of it fits there. Measured, because
    the width needed depends on the features that are on, the name and the counters. */
 function fitHeaders() {
+  setQuick(0);
   const list = [...document.querySelectorAll('#board .field')].map(field => ({ field, head: field.querySelector('header'), bar: field.querySelector('.pbar') })).filter(x => x.bar);
   for (const { field, head, bar } of list) { head.append(bar); field.classList.add('fitting'); }
   for (const x of list) x.fits = x.head.scrollWidth <= x.head.clientWidth && getComputedStyle(x.head).flexWrap === 'nowrap';
   for (const { field, head, bar, fits } of list) { field.classList.remove('fitting'); if (!fits) head.after(bar); }
+  fitQuick();
 }
 /* v43: with up to six reminder chips the top bar can need a row more. If it saves that row, each chip shows its number under its name. */
 function fitChips() {
@@ -2010,6 +2045,7 @@ function fillBar() {
 function fitFull() {
   const field = document.querySelector('#board .onebar')?.closest('.field');
   if (!field) return;
+  setQuick(0);
   fillBar();
   if (innerWidth < WIDE_BAR) BAR_WIDE.forEach(fromBar);
   const head = field.querySelector('header'), bar = field.querySelector('.pbar');
@@ -2021,6 +2057,7 @@ function fitFull() {
   for (const ids of [BAR_WIDE, ...BAR_SPARE]) { if (ok) break; ids.forEach(fromBar); ok = fits(); }
   if (!ok) { head.classList.add('shortchips'); ok = fits(); }   // v43: the number under the name on UP, DRAW, M1 …
   if (!ok && bar) { head.classList.add('tight'); if (!(ok = fits())) head.classList.remove('tight', 'shortchips'); }   // a shorter name and buttons
+  if (ok && isPC()) for (const n of [2, 1, 0]) { setQuick(n); if (!n || fits()) break; }
   if (!ok && bar) head.after(bar);   // a phone: life on its own row, the bar wraps
   setCardSize(shownSize());
   if (fullFixed() === null) { autoSize = pickSize(field.querySelector('.body')); setCardSize(autoSize); }
@@ -2028,7 +2065,7 @@ function fitFull() {
 }
 function barMenu(node) {
   const r = node.getBoundingClientRect(), top = $('#top'), seen = n => n && getComputedStyle(n).display !== 'none';
-  const names = { dir: `Turn order ${$('#dir').textContent}`, full: 'Browser full screen', redo: '↷ Redo' };
+  const names = { dir: `Turn order: ${S.dir < 0 ? 'reversed' : 'clockwise'}`, full: 'Browser full screen', redo: '↷ Redo' };
   const item = n => {
     const b = btn(names[n.id] || n.textContent, inMenu(() => n.click()), { class: n.className, data: { press: n.id } });
     b.disabled = n.disabled;
