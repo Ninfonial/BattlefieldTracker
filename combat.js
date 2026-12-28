@@ -52,11 +52,11 @@ function combatLine(from, b) {
 function declareAttack(from, b) {
   const walker = S.cards[b] && isWalker(S.cards[b]) && inPlay(S.cards[b]) ? S.cards[b] : null;
   if (playerOf(b) === null && !walker) return false;
-  if (playerOf(b) !== null && !isIn(playerOf(b))) { toast(`${S.fields[playerOf(b)].name} is ${S.out[playerOf(b)] === 'dead' ? 'out of the game' : 'away'}.`); return true; }
+  if (playerOf(b) !== null && !isIn(playerOf(b))) { nope(`${S.fields[playerOf(b)].name} is ${S.out[playerOf(b)] === 'dead' ? 'out of the game' : 'away'}.`); return true; }
   const list = from.map(id => S.cards[id]).filter(c => c && mayAttack(c));
   if (!list.length) return false;
   const def = walker ? sideOf(walker) : playerOf(b);
-  if (def === S.active) { toast(`${S.fields[S.active].name} can't attack ${walker ? 'their own planeswalker' : 'themselves'}. Drawn as a plain line.`); return false; }
+  if (def === S.active) { nope(`${S.fields[S.active].name} can't attack ${walker ? 'their own planeswalker' : 'themselves'}. Drawn as a plain line.`); return false; }
   const warn = [];
   change(() => {
     for (const x of list) {
@@ -70,7 +70,10 @@ function declareAttack(from, b) {
     }
     dropExalted();
   }, `${list.length > 1 ? `${list.length} creatures attack` : `${face(list[0]).n} attacks`} ${targetName(b)}`);
-  if (warn.length) toast(`Check: ${warn.join(', ')}.`, 4000);
+  if (warn.length) {
+    const ids = list.map(x => x.id);
+    caution(`Check: ${warn.join(', ')}.`, ids, () => ids.some(id => S.cards[id]?.atk === b), () => takeOff(ids, cancelAttack));
+  }
   return true;
 }
 function declareBlock(from, b) {
@@ -88,9 +91,14 @@ function declareBlock(from, b) {
     delete S.cards[b].as;
   }, `${list.map(c => face(c).n).join(', ')} ${list.length > 1 ? 'block' : 'blocks'} ${face(att).n}`);
   if (hasKw(att, 'menace') && blockersOf(b).length < 2) warn.push(`${face(att).n} has menace: it needs two or more blockers`);
-  if (warn.length) toast(`Check: ${warn.join('. ')}.`, 5000);
+  if (warn.length) {
+    const ids = list.map(x => x.id);
+    caution(`Check: ${warn.join('. ')}.`, [b, ...ids], () => ids.some(id => S.cards[id]?.blk === b), () => takeOff(ids, cancelBlock));
+  }
   return true;
 }
+/* Take back on the warning, when something else happened after the attack or block. */
+function takeOff(ids, cancel) { for (const id of ids) if (S.cards[id]?.atk || S.cards[id]?.blk) cancel(id); }
 function cancelAttack(id) {
   const c = S.cards[id];
   if (!c) return;

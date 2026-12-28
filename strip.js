@@ -150,8 +150,8 @@ function srcMove(s, dest, opts = {}) {
   let made;
   if (s.key === undefined) made = zoneMove(s.i, s.zone, s.at, dest, opts);
   else {
-    if (s.o === UNKNOWN.o && !['grave', 'exile', null].includes(dest)) { toast('Nobody has said which card this is. Open the pile to identify it.'); return null; }
-    if (dest === 'stack' && !CardDB.info(s.o)) { toast('This card is not in the saved card list.'); return null; }
+    if (s.o === UNKNOWN.o && !['grave', 'exile', null].includes(dest)) { nope('Nobody has said which card this is. Open the pile to identify it.'); return null; }
+    if (dest === 'stack' && !CardDB.info(s.o)) { nope('This card is not in the saved card list.'); return null; }
     const rec = { ...srcStub(s) }, who = S.fields[s.i].name, from = ZONES[s.zone].toLowerCase();
     const label = dest === 'stack' ? `${who} puts ${rec.n} on the stack from ${from}` : HIDDEN_DEST[dest] ? `${who}: ${rec.n} from ${from} to ${HIDDEN_DEST[dest]}` : null;
     change(() => {

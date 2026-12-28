@@ -480,7 +480,7 @@ function playerDialog(i) {
     const by = el('input', { type: 'number', min: 1, max: 999, value: lifeBy, inputmode: 'numeric', 'aria-label': 'Life amount' });
     const n = () => (lifeBy = Math.min(999, Math.max(1, Math.floor(Number(by.value)) || 1)));
     const set = el('input', { type: 'number', value: f.life, inputmode: 'numeric', 'aria-label': 'Set life to' });
-    const apply = () => { const v = Math.trunc(Number(set.value)); if (set.value === '' || !Number.isFinite(v)) return toast('Type a number.'); { const d = Math.max(-999, Math.min(9999, v)) - f.life; changeLife(i, Math.max(0, d), Math.max(0, -d)); } playerDialog(i); };
+    const apply = () => { const v = Math.trunc(Number(set.value)); if (set.value === '' || !Number.isFinite(v)) return nope('Type a number.'); { const d = Math.max(-999, Math.min(9999, v)) - f.life; changeLife(i, Math.max(0, d), Math.max(0, -d)); } playerDialog(i); };
     set.addEventListener('keydown', e => { if (e.key === 'Enter') apply(); });
     parts.push(step('♥ Life', f.life, () => bumpLife(i, -1), () => bumpLife(i, 1), f.life <= 0 ? 'zero' : ''),
       el('div', { class: 'amount' }, el('span', {}, 'By'), btn('−', again(() => bumpLife(i, -n())), { 'aria-label': 'Lose that much life' }), by, btn('+', again(() => bumpLife(i, n())), { 'aria-label': 'Gain that much life' })),
@@ -501,7 +501,7 @@ function staysTapped(c) {
 }
 function untapField(i) {
   const tapped = Object.values(S.cards).filter(c => c.tapped && sideOf(c) === i && inPlay(c));
-  if (!tapped.length) return toast(`Nothing is tapped on ${S.fields[i].name}'s field.`);
+  if (!tapped.length) return nope(`Nothing is tapped on ${S.fields[i].name}'s field.`);
   let got;
   change(() => { got = untapInner(i, true); });
   toast(untapText(got), 3200);
@@ -832,7 +832,7 @@ async function applyAct(x, ids) {
     let plan = null;
     if (t) {
       const hit = tokenOf((await CardDB.tokensFor(x.c.o)).list, t);
-      if (!hit) return toast(`${t.nm} was not found: add it with + Token.`, 4000);
+      if (!hit) return nope(`${t.nm} was not found: add it with + Token.`, 4000);
       plan = await tokenPlan(hit, side, t.n * ids.length);
     }
     change(() => {
@@ -1076,13 +1076,13 @@ function plainArt(list) {
 }
 function drawCards(i, n) {
   n = Math.min(n, S.zones.lib[i].length);
-  if (!n) { toast(`${S.fields[i].name}'s library is empty.`); return; }
+  if (!n) { nope(`${S.fields[i].name}'s library is empty.`); return; }
   let got;
   change(() => { EV.quiet = true; got = S.zones.lib[i].splice(0, n); S.zones.hand[i].push(...got); addDid(i, { v: 'drew' }, got.length); }, `${S.fields[i].name} draws ${n}`);
   plainArt(got);
 }
 function shuffleLibrary(i) {
-  if (!S.zones.lib[i].length) return toast(`${S.fields[i].name}'s library is empty.`);
+  if (!S.zones.lib[i].length) return nope(`${S.fields[i].name}'s library is empty.`);
   change(() => { EV.quiet = true; S.zones.lib[i] = shuffled(S.zones.lib[i]); }, `${S.fields[i].name} shuffles`);
   shimmy(i);
   toast(`${S.fields[i].name}'s library shuffled`);
@@ -1092,7 +1092,7 @@ function zoneMove(i, zone, at, dest, { field = i, tapped = false, host = null } 
   const o = S.zones[zone][i][at];
   if (o === undefined) return;
   const s = stub(o, i), from = zone === 'hand' ? 'hand' : 'library', who = S.fields[i].name;
-  if (['field', 'stack'].includes(dest) && !CardDB.info(o)) return toast('This card is not in the saved card list.');
+  if (['field', 'stack'].includes(dest) && !CardDB.info(o)) return nope('This card is not in the saved card list.');
   let made = null;
   const label = dest === 'field' ? null : dest === 'stack' ? `${who} puts ${s.n} on the stack from ${from}`
     : dest === 'grave' && zone === 'hand' ? `${who} discards ${s.n}` : `${who}: ${s.n} from ${from} to ${dest === 'grave' ? 'graveyard' : HIDDEN_DEST[dest] || dest}`;
@@ -1120,7 +1120,7 @@ function zoneMove(i, zone, at, dest, { field = i, tapped = false, host = null } 
 function libMany(i, ats, dest, random = false) {
   const lib = S.zones.lib[i], list = ats.map(at => lib[at]).filter(o => o !== undefined);
   if (!list.length) return [];
-  if (dest === 'field' && list.some(o => !CardDB.info(o))) return toast('A ticked card is not in the saved card list.'), [];
+  if (dest === 'field' && list.some(o => !CardDB.info(o))) return nope('A ticked card is not in the saved card list.'), [];
   const who = S.fields[i].name, names = list.map(o => stub(o, i).n).join(', '), made = [];
   const label = dest === 'field' ? null : ['hand', 'top', 'bottom'].includes(dest)
     ? `${who}: ${list.length} card${list.length > 1 ? 's' : ''} from library to ${HIDDEN_DEST[dest] || dest}${random ? ', random order' : ''}`
@@ -1288,7 +1288,7 @@ function keepHand(i) {
 }
 function finishBottom() {
   const { i, need, picked } = bottoming;
-  if (picked.size !== need) return toast(`Pick ${need}.`);
+  if (picked.size !== need) return nope(`Pick ${need}.`);
   bottoming = null;
   change(() => {
     EV.quiet = true;
@@ -1470,7 +1470,7 @@ function pileToZone(zone, owner, key, dest) {
 function pileToLibrary(zone, owner) {
   // A card that died face down and was never identified cannot go back: it stays in the pile.
   const list = S.piles[zone][owner].filter(r => r.o !== UNKNOWN.o), n = list.reduce((k, r) => k + r.count, 0);
-  if (!n) return toast('Identify those cards first.');
+  if (!n) return nope('Identify those cards first.');
   change(() => {
     EV.quiet = true;
     S.zones.lib[owner] = shuffled([...S.zones.lib[owner], ...list.flatMap(r => Array(r.count).fill(r.o))]);
@@ -1485,7 +1485,7 @@ function pileToLibrary(zone, owner) {
    The last list of each player is kept on this device, to fill in the box again and to reshuffle for a new game. */
 const DECK_STORE = 'battlefield-decks-v1';
 const readStore = (key, blank) => { try { return JSON.parse(localStorage.getItem(key)) || blank; } catch { return blank; } };
-const writeStore = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { toast('Could not save on this device.'); return false; } };
+const writeStore = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { nope('Could not save on this device.'); return false; } };
 const MAX_DECK = 300;
 const SKIP_PART = /^(sideboard|maybeboard|considering|tokens?|tokens? & extras|about|attractions|stickers)$/i;
 const PLAIN_PART = /^(deck|main|mainboard|main deck|maindeck|creatures?|lands?|instants?|sorcer(y|ies)|artifacts?|enchantments?|planeswalkers?|battles?|spells?|other|companion)$/i;
@@ -1526,7 +1526,7 @@ function importDialog(i, text = null) {
   box.value = text ?? readStore(DECK_STORE, {})[i]?.text ?? '';
   layerDialog(() => libraryView(i), `Import a deck: ${S.fields[i].name}`,
     el('p', { class: 'where' }, 'Paste a text list, one card per line. Exports from Moxfield and Archidekt work. Sideboard and maybeboard are skipped.'),
-    box, btn('Check list', () => { if (!box.value.trim()) return toast('Paste a list first.'); reviewDeck(i, box.value, parseDeck(box.value)); }, { class: 'add', id: 'checkdeck' }));
+    box, btn('Check list', () => { if (!box.value.trim()) return nope('Paste a list first.'); reviewDeck(i, box.value, parseDeck(box.value)); }, { class: 'add', id: 'checkdeck' }));
   $('#overlay .dialog').classList.add('wide');
 }
 const canLead = o => { const e = CardDB.info(o), t = e?.f[0].t || ''; return /\bLegendary\b/.test(t) && /\bCreature\b|\bVehicle\b|\bBackground\b|\bSpacecraft\b/.test(t) || /can be your commander/i.test(CardDB.textOf(o) || ''); };
@@ -1564,8 +1564,8 @@ function reviewDeck(i, text, deck) {
       const lead = [...new Set([first.value, second.value].filter(Boolean))];
       const list = [...deck.cards, ...deck.cmd].flatMap(c => Array(c.qty).fill(c.o));
       for (const o of lead) list.splice(list.indexOf(o), 1);
-      if (list.length > MAX_DECK) return toast(`A deck can hold ${MAX_DECK} cards here.`);
-      if (!list.length) return toast('No cards to add.');
+      if (list.length > MAX_DECK) return nope(`A deck can hold ${MAX_DECK} cards here.`);
+      if (!list.length) return nope('No cards to add.');
       useDeck(i, list, lead, text, printedMap([...deck.cards, ...deck.cmd]));
     }, { class: 'add', id: 'usedeck' }));
 }
@@ -1623,7 +1623,7 @@ function abilityToStack(ids) {
 /* A commander stays in the command zone until it resolves; cid says which card it is. */
 function castCommander(id) {
   const c = S.cards[id];
-  if (S.stack.some(x => x.cid === id)) return toast(`${face(c).n} is already on the stack.`);
+  if (S.stack.some(x => x.cid === id)) return nope(`${face(c).n} is already on the stack.`);
   change(() => { S.stack.push({ id: newStackId(), o: c.o, n: face(c).n, by: c.owner, owner: c.owner, kind: 'cmd', fi: 0, cid: id }); }, `${S.fields[c.owner].name} casts ${face(c).n}`);
   openStack();
 }
@@ -1745,7 +1745,7 @@ function addArrows(from, b) {
 }
 function finishArrow(b) {
   const from = arrowing.filter(a => a !== b);
-  if (!from.length) return toast('Pick a different card.');
+  if (!from.length) return nope('Pick a different card.');
   arrowing = null;
   if (combatLine(from, b)) return;   // v29: in the Attack and Block steps a line from a creature declares it
   addArrows(from, b);
@@ -2009,7 +2009,7 @@ function globalKey(e, key, ctrl) {
 }
 function topDialog(i) {
   const n = S.zones.lib[i].length;
-  if (!n) return toast(`${S.fields[i].name}'s library is empty.`);
+  if (!n) return nope(`${S.fields[i].name}'s library is empty.`);
   const many = howMany(n, 1);
   dialog(`Look at the top: ${S.fields[i].name}`, many.node, btn('Look', () => peekView(i, 'top', many.value()), { class: 'add' }));
 }
@@ -2178,7 +2178,7 @@ function initExtras() {
   watchArrows();
   // A turn that changed during a drag: full screen follows once the card is let go.
   document.addEventListener('pointerup', () => setTimeout(() => { if (follow && focus !== null && followed !== S.active && !drag && !picking) render(); }, 0));
-  document.addEventListener('scryfall-slow', () => toast('Scryfall asked the app to slow down. Lookups go on in 30 seconds.', 4000));
+  document.addEventListener('scryfall-slow', () => nope('Scryfall asked the app to slow down. Lookups go on in 30 seconds.', 4000));
   document.addEventListener('scryfall-slow', () => setTimeout(sendSlowdowns, 1500));
   window.addEventListener('online', () => setTimeout(sendSlowdowns, 3000));
   setTimeout(sendSlowdowns, 10000);

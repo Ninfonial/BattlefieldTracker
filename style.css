@@ -147,6 +147,15 @@ body.dragging .field .body, body.dragging #board { scroll-behavior:auto; }
 .drop.own { opacity:.5; } .drop.over { background:var(--accent); color:#171204; opacity:1; }
 #toast { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:40; background:#000e; border:1px solid var(--line); border-radius:8px; padding:8px 14px; opacity:0; pointer-events:none; transition:opacity .2s; max-width:92vw; }
 #toast.show { opacity:1; }
+#toast { font-size:15px; } #toast.no { border:2px solid var(--accent); font-size:17px; padding:10px 16px; }
+#caution { position:fixed; left:50%; transform:translateX(-50%); z-index:46; box-sizing:border-box; width:max-content; max-width:min(680px, 94vw); display:flex; align-items:center; gap:12px; padding:10px 12px 10px 14px; background:var(--accent); color:#171204; border-radius:10px; box-shadow:0 6px 24px #000c; font-size:18px; font-weight:600; line-height:1.25; cursor:pointer; animation:cautionin .22s ease-out; }
+#caution[hidden] { display:none; }
+#caution .cautionmark { font-size:24px; line-height:1; } #caution .cautiontext { flex:1; min-width:0; overflow-wrap:anywhere; }
+#caution button { flex:none; min-height:40px; padding:0 14px; background:#171204; color:#fff; border-color:#171204; font-size:15px; font-weight:600; }
+@keyframes cautionin { from { transform:translate(-50%, -28px); opacity:0; } }
+@media (prefers-reduced-motion:reduce) { #caution { animation:none; } }
+body.dragging #caution { pointer-events:none; opacity:.4; }
+.warnring { position:absolute; inset:-5px; z-index:9; border:3px solid var(--accent); border-radius:9px; box-shadow:0 0 10px var(--accent); pointer-events:none; }
 
 /* Sections keep their order but share rows, so more of a field is visible at once. */
 .field .body { display:flex; flex-wrap:wrap; align-content:flex-start; gap:4px 10px; }

@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 53;
+const VERSION = 54;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -67,7 +67,7 @@ let boxMode = false;     // Select mode with one-finger box drawing
 
 function persist() {
   try { localStorage.setItem(STORE, JSON.stringify(S)); }
-  catch { toast('Could not save the board on this device.'); }
+  catch { nope('Could not save the board on this device.'); }
 }
 /* ---------- the undo history on the device ----------
    Kept in its own database: each step is a full copy of the board, too much for localStorage. Only new steps are written.
@@ -209,7 +209,7 @@ function settle(prev) {
 }
 /* Swap the board for a saved one. Card size, seating, "Got it" marks, reminder chips and muted reminders are not part of history. */
 function restore(json) {
-  clearNotices();
+  clearNotices(); cautionOff();
   const next = JSON.parse(json);
   next.size = S.size; next.layout = S.layout; next.ack = S.ack; next.done = S.done; next.mute = S.mute; next.shown = S.shown; next.heard = S.heard;
   keepExtras(next);
@@ -404,12 +404,16 @@ function naturalSection(c) {
   if (isEmblem(c)) return 'Emblems';
   return is(c, 'Creature') ? 'Creatures' : quietSection(c);
 }
-/* The row of a card that is not a creature. v52: the one it has by itself, so an artifact that another card makes a land stays with the artifacts. */
+/* The row of a card that is not a creature. v52: the one it has by itself, so an artifact that another card makes a land as well stays with the
+   artifacts. v54: only while it still has that type: Song of the Dryads makes it a land and nothing else, so it goes to the lands. */
 const QUIET = [['Planeswalker', 'Planeswalkers'], ['Battle', 'Other'], ['Land', 'Lands'], ['Artifact', 'Artifacts'], ['Enchantment', 'Enchantments']];
+const ownEquipment = c => /\bEquipment\b/.test((ownFace(c).t || '').split('//')[0]);
 function quietSection(c) {
-  if (/\bEquipment\b/.test((ownFace(c).t || '').split('//')[0])) return 'Equipment';
-  return (QUIET.find(([t]) => ownIs(c, t)) || QUIET.find(([t]) => is(c, t)))?.[1] || 'Other';
+  if (ownEquipment(c) && is(c, 'Artifact')) return 'Equipment';
+  return (QUIET.find(([t]) => ownIs(c, t) && is(c, t)) || QUIET.find(([t]) => is(c, t)))?.[1] || 'Other';
 }
+// The row by its own types alone, whatever other cards make of it.
+const ownSection = c => ownIs(c, 'Creature') ? 'Creatures' : ownEquipment(c) ? 'Equipment' : QUIET.find(([t]) => ownIs(c, t))?.[1] || 'Other';
 const kids = id => Object.values(S.cards).filter(c => c.host === id).sort((a, b) => a.order - b.order);
 const subtree = id => [S.cards[id], ...kids(id).flatMap(k => subtree(k.id))];
 const rootOf = c => { while (c.host && S.cards[c.host]) c = S.cards[c.host]; return c; };
@@ -1099,10 +1103,10 @@ function normalize() {
     });
   }
   // A devotion god or Spacecraft moves when it starts or stops being a creature. Otherwise it stays where it was put (c.nat).
-  // v52: so does any card that another card makes a creature, or no longer one (March of the Machines, Song of the Dryads).
+  // v52: so does any card that another card makes a creature, or no longer one (March of the Machines); v54: or whose types are replaced (Song of the Dryads).
   for (const c of Object.values(S.cards)) {
-    const turned = !c.fd && inPlay(c) && (c.nat || typesOf(c) && isCreature(c) !== ownIs(c, 'Creature'));
-    const homes = godRule(c) ? ['Creatures', 'Enchantments'] : stationRule(c) && face(c).p != null ? ['Creatures', 'Artifacts'] : turned ? ['Creatures', quietSection(c)] : null;
+    const turned = !c.fd && inPlay(c) && (c.nat || typesOf(c) && naturalSection(c) !== ownSection(c));
+    const homes = godRule(c) ? ['Creatures', 'Enchantments'] : stationRule(c) && face(c).p != null ? ['Creatures', 'Artifacts'] : turned ? ['Creatures', quietSection(c), ownSection(c)] : null;
     if (c.host || waiting(c) || !homes) continue;
     const want = naturalSection(c);
     if (c.nat === want) continue;
@@ -1793,7 +1797,7 @@ const phaseable = field => Object.values(S.cards).filter(c => c.field === field 
 // Only ever all or nothing: if anything is still in, everything goes out; if everything is out, everything comes back.
 function phaseField(field) {
   const list = phaseable(field);
-  if (!list.length) return toast('Nothing on this field to phase.');
+  if (!list.length) return nope('Nothing on this field to phase.');
   const out = list.some(c => !c.phased);
   change(() => { list.forEach(c => { c.phased = out; }); });
   toast(out ? `${list.length} phased out on ${S.fields[field].name}` : `${list.length} phased in on ${S.fields[field].name}`);
@@ -1866,7 +1870,7 @@ const spanValue = node => node.value === '' ? null : Number(node.value);
 const boostable = ids => ids.map(id => S.cards[id]).filter(c => c && inPlay(c) && !isEmblem(c) && isCreature(c));
 function boostDialog(ids, what) {
   const list = boostable(ids);
-  if (!list.length) return toast('No creatures to boost.');
+  if (!list.length) return nope('No creatures to boost.');
   const signedInput = label => {
     const input = el('input', { type: 'number', min: -99, max: 99, value: 0, 'aria-label': label });
     const value = () => Math.min(99, Math.max(-99, Math.trunc(Number(input.value)) || 0));
@@ -1895,7 +1899,7 @@ function boostDialog(ids, what) {
     el('label', { class: 'span' }, 'Lasts', span),
     btn('Apply', () => {
       const boost = { p: p.value(), h: h.value(), kw: BOOST_WORDS.filter(k => picked.has(k)), lose: BOOST_WORDS.filter(k => dropped.has(k)) };
-      if (!boost.p && !boost.h && !boost.kw.length && !boost.lose.length) return toast('Set a number or pick a keyword.');
+      if (!boost.p && !boost.h && !boost.kw.length && !boost.lose.length) return nope('Set a number or pick a keyword.');
       const till = span.value === 'x' ? 'x' : spanValue(span);   // 'x' = until removed
       if (till !== null) boost.till = till;
       closeOverlay();
@@ -2177,11 +2181,11 @@ function phaseDialog(key, ending = false, only = null) {
 function applyCombat(x) {
   dropFx();
   const atk = !!x.ap.w.atk;
-  if (atk && !Object.values(S.cards).some(c => c.atk)) { toast('Pick the attackers first.'); return false; }
+  if (atk && !Object.values(S.cards).some(c => c.atk)) { nope('Pick the attackers first.'); return false; }
   const boost = { p: x.ap.p || 0, h: x.ap.h || 0, kw: x.ap.kw || [], lose: x.ap.lk || [] };
   const hits = x.ids.map(id => S.cards[id]).filter(Boolean)
     .flatMap(p => Object.values(S.cards).filter(t => t.field < S.players && inPlay(t) && !isEmblem(t) && isCreature(t) && reaches(x.ap.w, p, t)).map(t => t.id));
-  if (!hits.length) { toast('No creature matches right now.'); return false; }
+  if (!hits.length) { nope('No creature matches right now.'); return false; }
   change(() => hits.forEach(id => S.cards[id].eot.push(structuredClone(boost))));
   const count = new Set(hits).size;
   toast(`${boostText(boost)} on ${count} creature${count > 1 ? 's' : ''} until end of turn`);
@@ -2223,7 +2227,7 @@ function noteDialog(ids, back = null) {
   const again = () => list().length ? noteDialog(ids, back) : closeOverlay();
   const save = () => {
     const t = input.value.trim();
-    if (!t) return toast('Type a note or pick one.');
+    if (!t) return nope('Type a note or pick one.');
     const x = { t, ...(span.value === 'x' ? {} : { till: spanValue(span) }) };
     change(() => list().forEach(c => { c.notes = [...c.notes.filter(y => y.t !== t), structuredClone(x)]; }));
     back ? back() : closeOverlay();
@@ -2259,7 +2263,7 @@ function restack(ids) {
 function ownersDialog() {
   const away = Object.values(S.cards).filter(c => c.owner !== c.field && !isEmblem(c))
     .sort((a, b) => !!a.host - !!b.host || a.field - b.field || face(a).n.localeCompare(face(b).n));
-  if (!away.length) return toast('Nothing is on another player’s field.');
+  if (!away.length) return nope('Nothing is on another player’s field.');
   const rows = away.map(c => {
     const tick = el('input', { type: 'checkbox' });
     tick.checked = !c.host;
@@ -2911,6 +2915,7 @@ function render() {
   if (arrowing && !(arrowing = arrowing.filter(arrowName)).length) arrowing = null;
   document.body.classList.toggle('targeting', !!(attaching || exiling || arrowing));
   placeAlerts();
+  paintCaution();
   bar.hidden = !attaching && !exiling && !arrowing;
   if (arrowing) bar.replaceChildren(el('span', {}, `Tap what ${arrowing.length > 1 ? `the ${arrowing.length} cards point` : `${arrowName(arrowing[0])} points`} at: a card, or a player's field`),
     btn('Cancel', () => { arrowing = null; render(); }));
@@ -3062,11 +3067,44 @@ function overlay(cls, content, back = null) {
 let bareId = null;   // the enlarged card whose badges are hidden
 function closeOverlay() { lvReset(); layerBack = null; openId = null; bareId = null; $('#overlay').style.visibility = ''; $('#overlay').hidden = true; $('#overlay').replaceChildren(); syncBack(); peekSoon(); }
 let toastTimer;
-function toast(msg, ms = 2200) {
+function toast(msg, ms = 2200, no = false) {
   const t = $('#toast');
-  t.textContent = msg; t.classList.add('show');
+  t.textContent = msg; t.classList.toggle('no', no); t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+/* v54: something you asked for did not happen, and why: the same place, with an amber edge and larger text. */
+function nope(msg, ms = 3000) { toast(msg, ms, true); }
+/* v54: a rules check (an attack or block that the cards do not allow). It is done all the same, but said large at the top, for 6 seconds or until
+   you tap it, with a ring around the cards it is about. A toast never replaces it. Take back undoes that step; when something else happened since,
+   it calls `off` (only this attack or block is taken back). `still` says whether what it is about is still so: checked at every drawing. */
+let CAUTION = null;
+const CAUTION_MS = 6000;
+function caution(msg, ids, still, off) {
+  cautionOff();
+  const n = $('#caution'), step = history_.at(-1)?.id;
+  CAUTION = { ids: new Set(ids), still, timer: setTimeout(cautionOff, CAUTION_MS) };
+  const back = btn('Take back', e => { e.stopPropagation(); cautionOff(); if (history_.at(-1)?.id === step) undo(); else off(); }, { id: 'cautionback' });
+  n.replaceChildren(el('span', { class: 'cautionmark', 'aria-hidden': 'true' }, '⚠'), el('span', { class: 'cautiontext' }, msg), back);
+  n.onclick = cautionOff;
+  n.hidden = false;
+  paintCaution();
+}
+function cautionOff() {
+  if (CAUTION) clearTimeout(CAUTION.timer);
+  CAUTION = null; $('#caution').hidden = true;
+  document.querySelectorAll('#board .warnring').forEach(x => x.remove());
+}
+/* Every drawing makes new card nodes, so the rings go on again; the place follows the bars above the fields. */
+function paintCaution() {
+  if (!CAUTION) return;
+  if (!CAUTION.still()) return cautionOff();
+  document.querySelectorAll('#board .warnring').forEach(x => x.remove());
+  document.querySelectorAll('#board .card[data-id]').forEach(n => {
+    if ((tileIds(n) || [n.dataset.id]).some(id => CAUTION.ids.has(id))) (n.querySelector(':scope > .turn') || n).append(el('i', { class: 'warnring', 'aria-hidden': 'true' }));
+  });
+  const bottoms = [$('#board').getBoundingClientRect().top, ...['.onebar', '#steps'].map($).filter(x => x?.offsetParent).map(x => x.getBoundingClientRect().bottom)];
+  $('#caution').style.top = `${Math.round(Math.max(...bottoms)) + 6}px`;
 }
 function dialog(title, ...content) { layerDialog(null, title, ...content); }
 function layerDialog(back, title, ...content) {
@@ -3500,7 +3538,7 @@ function stationDialog(id) {
   const rows = [...groups.values()].sort((a, b) => (power(b.c) ?? -1) - (power(a.c) ?? -1) || face(a.c).n.localeCompare(face(b.c).n)).map(({ c: x, n }) => {
     const pw = power(x);
     return btn(`${face(x).n} · power ${pw ?? currentPT(x).split('/')[0]}${n > 1 ? ` ×${n}` : ''}`,
-      () => pw === null ? toast('Its power is not a number. Use the box below.') : add(pw, x.id), { class: 'copyrow', data: { power: pw ?? '' } });
+      () => pw === null ? nope('Its power is not a number. Use the box below.') : add(pw, x.id), { class: 'copyrow', data: { power: pw ?? '' } });
   });
   const by = el('input', { type: 'number', min: 1, max: 99, value: 1, inputmode: 'numeric', 'aria-label': 'Charge counters to add' });
   layerDialog(() => showCard(id), `Station: ${face(c).n}`,
@@ -3671,7 +3709,7 @@ function counterDialog(target) {
     : whole ? Object.values(S.cards).filter(c => c.field === target.field && inPlay(c) && isCreature(c))
     : [S.cards[target.id]].filter(Boolean);
   const cards = list();
-  if (!cards.length) { closeOverlay(); return whole && !target.ids ? toast('No creatures on that field.') : undefined; }
+  if (!cards.length) { closeOverlay(); return whole && !target.ids ? nope('No creatures on that field.') : undefined; }
   let known = [];
   try { known = JSON.parse(localStorage.getItem(NAMES_STORE)) || []; } catch {}
   const again = fn => () => {
@@ -4126,7 +4164,7 @@ function baseDialog(id) {
   const input = (label, v) => el('input', { type: 'number', min: 0, max: 999, value: v ?? '', inputmode: 'numeric', 'aria-label': label });
   const p = input('Base power', c.setpt?.p), h = input('Base toughness', c.setpt?.h);
   const set = () => {
-    if (p.value === '' || h.value === '') return toast('Fill in both numbers.');
+    if (p.value === '' || h.value === '') return nope('Fill in both numbers.');
     const next = { p: String(Math.trunc(Number(p.value))), h: String(Math.trunc(Number(h.value))) };
     change(() => { const x = S.cards[id]; x.setpt = { ...next, t: S.nextId++ }; });
     showCard(id);
@@ -4289,6 +4327,7 @@ function closeAlerts(i) {
   clearTimeout(box.timer); box.node.remove(); alertBoxes.delete(i);
   $('#alerts').hidden = !alertBoxes.size;
   placeAlerts();
+  paintCaution();
 }
 /* What a turn or step change leaves standing. PlayCommander: alerts that another device just sent. */
 function keepNotice(node) { return false; }
@@ -4325,6 +4364,7 @@ function addNotice(text, action, i = S.active) {
       { class: action.plain || action.label === 'Open' ? 'add' : 'danger' }) : null);
   box.rows.append(node);
   placeAlerts();
+  paintCaution();
   return node;
 }
 /* The field for a notice about these cards: theirs, or the active player's when they are on several fields (one button does them all at once). */
@@ -4491,7 +4531,7 @@ document.addEventListener('pointerup', e => {
     const node = press.node;
     cancelPress();
     swallowClick = true;
-    if (attaching || exiling || arrowing) toast('Pick a card, not the handle.');
+    if (attaching || exiling || arrowing) nope('Pick a card, not the handle.');
     else setTimeout(() => handleMenu(node), 0);
   } else if (press && !press.big) {
     const p = press;
@@ -4511,11 +4551,11 @@ function tapCard({ tile, id }, add = false) {
   else if (exiling) {
     const src = exiling;
     if (canExileWith(src, id)) { exiling = null; render(); setTimeout(() => exileWith(src, id), 0); }
-    else toast('Pick a different card.');
+    else nope('Pick a different card.');
   } else if (attaching) {
     const src = attaching;
     if (src !== id && canAttach(src, rootHost(id))) { attaching = null; attach(src, id); render(); }
-    else toast('Pick a different card.');
+    else nope('Pick a different card.');
   } else if (selecting || add) setTimeout(() => toggleSel(tile || [id]), 0);
   else {
     // A second tap on the same card soon after taps or untaps it; one tap alone opens it once the wait is over.
@@ -4816,7 +4856,7 @@ function stepCounters(c, d) {
 }
 const KEYS = {
   t: l => { const to = l.some(c => !c.tapped); change(() => l.forEach(c => { c.tapped = to; })); },
-  f: l => { const two = l.filter(c => !c.fd && c.faces.length > 1); if (two.length) change(() => two.forEach(flipCard)); else toast('No other side to flip to.'); },
+  f: l => { const two = l.filter(c => !c.fd && c.faces.length > 1); if (two.length) change(() => two.forEach(flipCard)); else nope('No other side to flip to.'); },
   w: l => startArrow(l.map(c => c.id)),
   k: l => abilityToStack(l.filter(c => !c.fd).map(c => c.id)),
   h: l => binDrop(l.map(c => c.id), 'hand'),
@@ -4849,7 +4889,7 @@ const KEYS = {
 function allCounters(l, d) {
   let any = false;
   change(() => l.forEach(c => { any = stepCounters(c, d) || any; }));
-  if (!any) toast(`No counters on ${l.length > 1 ? 'those cards' : face(l[0]).n}.`);
+  if (!any) nope(`No counters on ${l.length > 1 ? 'those cards' : face(l[0]).n}.`);
 }
 const REPEATS = ['+', '-', 'ctrl1', 'ctrl3', 'alt1', 'alt2', 'alt3', 'alt4'];   // holding the key keeps going
 document.addEventListener('keydown', e => {
