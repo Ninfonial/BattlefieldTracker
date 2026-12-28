@@ -26,16 +26,17 @@ function hidePeek() {
   clearTimeout(peekTimer); peekTimer = 0;
   if (!peekFace) return;
   peekFace = null; peekGone = Date.now();
-  $('#peek')?.remove(); $('#also')?.remove();
+  $('#peek')?.remove(); $('#also')?.remove(); $('#keys')?.remove();
 }
 function showPeek(f, side) {
   clearTimeout(peekTimer); peekTimer = 0;
   const old = $('#peek');
-  if (old && peekFace?.img === f.img && peekFace.n === f.n) { old.className = side; peekFace = f; showAlso(f, side); return; }
+  if (old && peekFace?.img === f.img && peekFace.n === f.n) { old.className = side; peekFace = f; showAlso(f, side); showKeys(f, side); return; }
   peekFace = f;
   const node = el('div', { id: 'peek', class: side, 'aria-hidden': 'true' }, fillArt(el('div', { class: 'art' }), f, picList(f), '', true));
   if (old) old.replaceWith(node); else document.body.append(node);
   showAlso(f, side);
+  showKeys(f, side);   // keywords.js
 }
 /* v48: what a copy keeps of its own, in a narrow box beside the preview, on the side of the middle of the screen. Without room on the preview's half
    (a tablet held upright) it goes under the preview. So it never covers the card pointed at. */

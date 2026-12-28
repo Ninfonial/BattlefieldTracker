@@ -26,7 +26,7 @@ const CardDB = (() => {
   // 23 reads "~ becomes a copy of …, except it has this ability" and "until your next turn" (`becomesOf`: Artisan of Forms, Taskmaster).
   // 24 reads "card your opponents own in exile" / "cards you own in exile" in what a card counts (`countOf`: Umbris, Cosmogoyf).
   // 25 reads what gives a card other types or takes them away (`typedSentence`, tc: Toph, Arcane Adaptation, Blood Moon, March of the Machines, Kudo).
-  const SCHEMA = 25;
+  const SCHEMA = 26;
   const MIN_RULES = 3;
   let cards = [], tokens = [], updated = null, schema = 1, byOracle = new Map(), tokenById = new Map(), ruleBy = new Map(), infoBy = new Map();
   let aliases = { names: [], tid: [] };   // from the card file: [printed name, oracle id, faces of that printing], [token printing id, oracle id]
@@ -96,7 +96,10 @@ const CardDB = (() => {
   const KEYWORDS = ['flying', 'first strike', 'double strike', 'deathtouch', 'haste', 'hexproof', 'indestructible', 'lifelink', 'menace',
     'reach', 'trample', 'vigilance', 'defender', 'flash', 'shroud', 'fear', 'intimidate', 'skulk', 'shadow', 'horsemanship', 'infect',
     'wither', 'persist', 'undying', 'prowess', 'changeling', 'exalted', 'flanking', 'myriad', 'melee', 'battle cry', 'mentor', 'training',
-    'evolve', 'extort', 'dethrone', 'decayed', 'banding', 'riot', 'provoke', 'double team', 'daybound', 'nightbound'];
+    'evolve', 'extort', 'dethrone', 'decayed', 'banding', 'riot', 'provoke', 'double team', 'daybound', 'nightbound', 'unblockable'];
+  /* v53: "can't be blocked" is read as the keyword unblockable. With "by", "except", "unless" or "this turn" after it, it is not that. */
+  const blockless = s => !/can't be blocked/i.test(s) ? s : s.replace(/^this token (?=can't be blocked)/i, '~ ').replace(/^~ can't block and can't be blocked$/i, "~ has unblockable and can't block")
+    .replace(/\bcan't be blocked if (?=[^,]+$)/i, 'has unblockable as long as ').replace(/\bcan't be blocked(?=$|,| and | as long as )/i, 'has unblockable');
   const COLOR_WORDS = { white: 'W', blue: 'U', black: 'B', red: 'R', green: 'G' };
   const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, twenty: 20 };
   const TYPE_NOUNS = { creature: 'Creature', artifact: 'Artifact', enchantment: 'Enchantment', land: 'Land', planeswalker: 'Planeswalker', battle: 'Battle' };
@@ -1448,6 +1451,9 @@ const CardDB = (() => {
       for (let sentence of plain.split(/\.\s+/)) {
         sentence = sentence.replace(/\.$/, '').trim();
         if (!sentence) continue;
+        if (!once) sentence = blockless(sentence);
+        const free = sentence.match(/^~ has unblockable( and can't block)?$/i);
+        if (free) { if (/^LEVEL \d/m.test(text)) open.missed = true; else add({ fi, k: 'ub' }); if (free[1]) open.missed = true; continue; }   // the card's own, always: like a printed keyword
         // A sentence that leaves no rule behind, or only part of one, on a line where others did.
         const before = rules.length, last = before > open.had ? rules[before - 1] : null;
         // "Enchanted land is a 4/4 Elemental creature with haste. It's still a land."

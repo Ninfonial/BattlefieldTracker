@@ -8,11 +8,11 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 52;
+const VERSION = 53;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
-const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
+const BOOST_WORDS = ['trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof', 'unblockable'];
 const ZONES = { grave: 'Graveyard', exile: 'Exile' };
 const CARD_TYPES = ['Creature', 'Artifact', 'Enchantment', 'Planeswalker', 'Instant', 'Sorcery', 'Land', 'Battle', 'Kindred'];
 // One fixed colour per field, used to show who owns a card.
@@ -586,22 +586,24 @@ const lostKw = c => {
   for (const b of c.eot || []) { for (const k of b.lose || []) out.add(k); for (const k of b.kw || []) out.delete(k); }
   return out;
 };
-const printedKw = c => c.fd || noAbilities().has(c.id) ? [] : c.ex?.kw ? [...new Set([...CardDB.info(c.o)?.kw || [], ...c.ex.kw])] : CardDB.info(c.o)?.kw || [];
+const printedKw = c => { const kw = scryKw(c); return !c.fd && rulesOf(c).some(r => r.k === 'ub') ? [...kw, 'unblockable'] : kw; };   // v53: "can't be blocked"
+const scryKw = c => c.fd || noAbilities().has(c.id) ? [] : c.ex?.kw ? [...new Set([...CardDB.info(c.o)?.kw || [], ...c.ex.kw])] : CardDB.info(c.o)?.kw || [];
 // Haste of a copy ("except it has haste") or from earthbend; the latter goes when the land loses its abilities afterwards.
 const ownHaste = c => !!c.haste || !!c.eb && !c.fd && !((noAbilities().get(c.id)?.t ?? -1) > c.eb.t);
 const hasKw = (c, k) => !lostKw(c).has(k) && !fxOf(c).lk.has(k) && (k === 'haste' && ownHaste(c) || fxOf(c).kw.has(k) || printedKw(c).includes(k));
 const cap = k => k[0].toUpperCase() + k.slice(1);
+const kwLabel = k => k === 'unblockable' ? 'Can’t be blocked' : cap(k);   // v53
 /* One fixed colour per kind of effect, so players learn them. 'pt' is any +N/+N bonus. Others fall back to a colour picked by name. */
-const FX_ORDER = ['pt', 'trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof'];
+const FX_ORDER = ['pt', 'trample', 'flying', 'haste', 'first strike', 'double strike', 'deathtouch', 'lifelink', 'vigilance', 'menace', 'reach', 'indestructible', 'hexproof', 'unblockable'];
 const FX_COLORS = { pt: '#ffd23f', trample: '#2fb86a', flying: '#3d9bff', haste: '#ff5547', 'first strike': '#ff962b', 'double strike': '#ff5fc8',
-  deathtouch: '#9a6cff', lifelink: '#f2f2f2', vigilance: '#22d3c5', menace: '#b8623f', reach: '#8fdc3c', indestructible: '#c9a96a', hexproof: '#00a6a6' };
+  deathtouch: '#9a6cff', lifelink: '#f2f2f2', vigilance: '#22d3c5', menace: '#b8623f', reach: '#8fdc3c', indestructible: '#c9a96a', hexproof: '#00a6a6', unblockable: '#d9a0ff' };
 const FX_EXTRA = ['#e04f9a', '#4c6ef5', '#c2762b', '#2ea3a3', '#a64dd6', '#d4d93c', '#5f8f3a', '#d1495b'];
 const FX_REST = '#8a8f9c';   // the slice that stands for "and more"
 const MAX_SLICES = 6;
 const fxColor = k => FX_COLORS[k] || (/^ward/i.test(k) ? '#6fd3ff' : FX_EXTRA[[...k].reduce((n, ch) => n + ch.charCodeAt(0), 0) % FX_EXTRA.length]);
 const fxRank = k => { const i = FX_ORDER.indexOf(k); return i < 0 ? 100 : i; };
 const fxKeys = e => [...(e.pt.length || e.sb ? ['pt'] : []), ...e.kw.keys(), ...(e.q.length ? ['ability'] : []), ...(e.la ? ['no abilities'] : [])].sort((a, b) => fxRank(a) - fxRank(b) || a.localeCompare(b));
-const fxLabel = (k, e) => k === 'ability' ? `Gains ${e.q.length > 1 ? 'abilities' : 'an ability'}` : k === 'no abilities' ? 'Loses all abilities' : k === 'pt' ? (e.pt.length ? `${signed(e.dp)}/${signed(e.dt)}` : `Base ${e.sb.p}/${e.sb.h}`) : cap(k);
+const fxLabel = (k, e) => k === 'ability' ? `Gains ${e.q.length > 1 ? 'abilities' : 'an ability'}` : k === 'no abilities' ? 'Loses all abilities' : k === 'pt' ? (e.pt.length ? `${signed(e.dp)}/${signed(e.dt)}` : `Base ${e.sb.p}/${e.sb.h}`) : kwLabel(k);
 /* One solid colour, or equal slices of a colour wheel (two slices are a half-and-half split). */
 function fxPaint(keys) {
   let cols = keys.map(fxColor);
@@ -1875,13 +1877,13 @@ function boostDialog(ids, what) {
   const p = signedInput('Power'), h = signedInput('Toughness');
   const picked = new Set();
   const words = el('div', { class: 'chips' }, ...BOOST_WORDS.map(k => {
-    const b = btn(cap(k), () => { picked.has(k) ? picked.delete(k) : picked.add(k); b.setAttribute('aria-pressed', String(picked.has(k))); },
+    const b = btn(kwLabel(k), () => { picked.has(k) ? picked.delete(k) : picked.add(k); b.setAttribute('aria-pressed', String(picked.has(k))); },
       { class: 'toggle', 'aria-pressed': 'false' });
     return b;
   }));
   const dropped = new Set();
   const losing = el('div', { class: 'chips losing' }, ...BOOST_WORDS.map(k => {
-    const b = btn(cap(k), () => { dropped.has(k) ? dropped.delete(k) : dropped.add(k); b.setAttribute('aria-pressed', String(dropped.has(k))); },
+    const b = btn(kwLabel(k), () => { dropped.has(k) ? dropped.delete(k) : dropped.add(k); b.setAttribute('aria-pressed', String(dropped.has(k))); },
       { class: 'toggle', 'aria-pressed': 'false', 'aria-label': `Lose ${k}` });
     return b;
   }));
@@ -2659,8 +2661,7 @@ function seatingDialog() {
 function cardImage(c, big) {
   if (c.fd) return el('div', { class: 'art fdart', role: 'img', 'aria-label': 'Face-down card' }, el('b', {}, '?'), el('small', {}, 'face down'));
   const f = knowFace(face(c), c.o, c.face), box = el('div', { class: 'art' });
-  box.peek = f;   // what the large preview shows (preview.js)
-  if (c.ex) KEPT_OF.set(f, keptOf(c));
+  box.peek = peekOf(c, f);   // what the large preview shows (preview.js, keywords.js)
   return fillArt(box, f, picList(f, big), shownName(f), big);
 }
 function badges(c, big = false) {
@@ -2685,7 +2686,7 @@ function badges(c, big = false) {
     const name = realName(c).split(',')[0];   // v48: what it really is, in up to two lines; smaller letters for a long word (style.css)
     b.append(el('span', { class: 'chip copying', title: `${c.orig.tk ? '' : 'Copy; '}Really ${realName(c)}`, style: `--k:${Math.max(...name.split(/[\s-]+/).map(w => w.length))}` }, name));
   }
-  lost.slice(0, 2).forEach(k => b.append(el('span', { class: 'chip lost' }, `−${cap(k)}`)));
+  lost.slice(0, 2).forEach(k => b.append(el('span', { class: 'chip lost' }, `−${kwLabel(k)}`)));
   if (lost.length > 2) b.append(el('span', { class: 'chip lost' }, `−${lost.length - 2} more`));
   if (c.ctype) b.append(el('span', { class: 'chip ctype', title: `Chosen: ${c.ctype}` }, `⚑ ${c.ctype}`));
   if (charge) b.append(el('span', { class: 'chip charge', title: 'Charge counters' }, `⚡ ${charge}`));
@@ -2781,7 +2782,7 @@ function attachList(rootId) {
         btn(face(a).n, () => { closeOverlay(); showCard(a.id); }, { class: 'link' }),
         el('small', {}, [kind(a), a.tapped ? 'tapped' : ''].filter(Boolean).join(' · ')),
         btn('Detach', () => { detach(a.id); attachList(rootId); }));
-      row.peek = knowFace(artOf(a.o)?.[0] || face(a), a.o, a.face);
+      row.peek = peekOf(a, artOf(a.o)?.[0] || face(a));
       return row;
     })),
     btn('Open ' + face(root).n, () => { closeOverlay(); showCard(rootId); }));
@@ -3850,7 +3851,8 @@ function dataDialog() {
   dialog('Card data', status, start, retry,
     el('label', { class: 'file' }, 'Or load a downloaded Default Cards or Oracle Cards file', file),
     CardDB.ready && !CardDB.current ? el('small', { class: 'hint' }, CardDB.hasRules
-      ? CardDB.schemaNow >= 24 ? 'Update from Scryfall so card types that other cards give or change count: Toph, the First Metalbender, Arcane Adaptation, Blood Moon, Urborg, March of the Machines, Song of the Dryads (new in version 52).'
+      ? CardDB.schemaNow >= 25 ? 'Update from Scryfall so “can’t be blocked” counts as a keyword, on the card itself and when another card gives it (new in version 53).'
+      : CardDB.schemaNow >= 24 ? 'Update from Scryfall so card types that other cards give or change count: Toph, the First Metalbender, Arcane Adaptation, Blood Moon, Urborg, March of the Machines, Song of the Dryads (new in version 52).'
       : CardDB.schemaNow >= 23 ? 'Update from Scryfall so Umbris, Fear Manifest and Cosmogoyf count the cards in exile (new in version 50).'
       : CardDB.schemaNow >= 22 ? 'Update from Scryfall so Taskmaster, Artisan of Forms, Cryptoplasm and other cards that become a copy keep what their text says (new in version 48).'
       : CardDB.schemaNow >= 21 ? 'Update from Scryfall so cards make their tokens by themselves as they enter or die, the hand shows what spells cost now, and prevented damage and protection count in combat (new in version 47).'
@@ -3863,7 +3865,8 @@ function dataDialog() {
       : CardDB.schemaNow >= 13 ? 'Update from Scryfall to see each card’s rules text on the enlarged card, and so Untap all can skip cards that say they don’t untap (new in version 19).'
       : 'Update from Scryfall to read card text, graveyard bonuses (Anger), conditions, “for each” counting, power filters, lost and given abilities, attack and combat damage reminders, and whose upkeep it is.'
       : 'Update from Scryfall to turn on automatic effects, devotion, upkeep and end step flags, ward, Station, counting bonuses and chosen-type cards, and emblem lists.') : null,
-    keepPanel(), matchedPanel(),
+    keepPanel(), matchedPanel(), creditPanel(),
+    el('small', { class: 'hint' }, 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card data and pictures from Scryfall.'),
     el('small', { class: 'hint' }, `App version ${VERSION}`));
   job.show();
 }
@@ -4411,7 +4414,7 @@ function findHit(c, q) {
   if (f.n.toLowerCase().includes(q)) return true;
   const lost = new Set([...lostKw(c), ...fxOf(c).lk.keys()]);
   const words = [...printedKw(c), ...fxOf(c).kw.keys(), ...(ownHaste(c) ? ['haste'] : [])].map(k => k.toLowerCase()).filter(k => !lost.has(k));
-  if (words.some(k => k.startsWith(q))) return true;
+  if (words.some(k => k.startsWith(q) || k === 'unblockable' && "can't be blocked".startsWith(q.replace(/’/g, "'")))) return true;
   const types = [...(f.t || '').toLowerCase().split(/[^a-z'-]+/).filter(Boolean), ...(c.token ? ['token'] : [])];
   if (q.split(/\s+/).every(term => types.some(t => forms(term).some(x => t.startsWith(x))))) return true;
   // A changeling is every creature type.

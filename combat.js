@@ -80,6 +80,7 @@ function declareBlock(from, b) {
   if (!list.length) return false;
   const warn = [];
   if (hasKw(att, 'flying')) list.filter(c => !hasKw(c, 'flying') && !hasKw(c, 'reach')).forEach(c => warn.push(`${face(att).n} has flying, ${face(c).n} has no flying or reach`));
+  if (hasKw(att, 'unblockable')) warn.push(`${face(att).n} can’t be blocked`);
   list.filter(c => c.tapped).forEach(c => warn.push(`${face(c).n} is tapped`));
   change(() => {
     let k = blockersOf(b).length;
