@@ -2885,7 +2885,7 @@ function fieldNode(i, seat) {
           isIn(i) ? null : el('span', { class: 'outtag', title: S.out[i] === 'dead' ? 'Out of the game: treated as if not there. ⋯ → Back in the game' : 'Away: treated as if not there. ⋯ → Back in the game' }, OUT_WORDS[S.out[i]]))),
       // v38: + Card and + Token on the left, after life, in both views (PlayCommander hides .tools > .add: keep them in a .tools).
       el('div', { class: 'tools addtools' }, ...adds), quickTools(i), full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
-      active && isIn(i) ? btn(endLabel(), () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
+      active && (isIn(i) || !S.teams) && endLabel(i) ? btn(endLabel(i), () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
         { class: 'zoom', 'aria-label': focus === i ? 'Back to all fields' : 'Show this field full screen' }),
       full ? btn('Follow', toggleFollow, { class: 'follow', 'aria-pressed': String(follow), title: 'Full screen moves to whoever’s turn it is' }) : null,
@@ -2894,8 +2894,8 @@ function fieldNode(i, seat) {
         btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Counters, boost, monarch, emblem, phase all, rename, destroy, exile', 'aria-label': `More for ${f.name}` }))),
     playerBar(i), body, stripNode(i));
 }
-/* PlayCommander, Two-Headed Giant: both players of a team end the turn. */
-function endLabel() { return 'End turn'; }
+/* PlayCommander, Two-Headed Giant: both players of a team end the turn. i: the button on that field; '' = none there. */
+function endLabel(i = null) { return 'End turn'; }
 function render() {
   dropFx();
   pruneMutes();
