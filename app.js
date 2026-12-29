@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 54;
+const VERSION = 55;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -435,6 +435,30 @@ const waiting = c => c.commander && c.section === 'Commander' && !c.onField;
 // v45: so is everything of a player who is out of the game or away (extras.js "players who are out").
 const isIn = i => !S.out?.[i];
 const playersIn = () => [...Array(S.players).keys()].filter(isIn);
+/* ---------- teams (v55) ----------
+   S.teams = 2: Two-Headed Giant, players 0+1, 2+3, … are a team. Only PlayCommander sets it; without it everybody is a team of one, and all of this comes
+   down to the player themselves. A team has its turn together: S.active is its first player who is in, `hasTurn` is what to ask. The life total is kept in
+   shares, each player their own (S.fields[i].life, half of the team's each): the team's life is the sum. So are poison and commander damage. "You" is still
+   the player alone; an opponent is somebody who is not an ally. */
+const teamOf = i => S.teams ? Math.floor(i / S.teams) : i;
+const allies = (a, b) => a === b || !!S.teams && a !== null && b !== null && teamOf(a) === teamOf(b);
+const teamMembers = i => S.teams ? [...Array(S.players).keys()].filter(j => allies(i, j)) : [i];
+const leadOf = i => teamMembers(i).find(isIn) ?? i;
+const hasTurn = i => allies(i, S.active);
+const teamName = i => teamMembers(i).map(j => S.fields[j].name).join(' & ');
+const startLife = () => S.teams ? 60 / S.teams : START_LIFE;   // a player's share
+const startTotal = () => S.teams ? 60 : START_LIFE;
+const poisonMax = () => S.teams ? 15 : 10;
+const teamLife = (i, state = S) => teamMembers(i).reduce((n, j) => n + state.fields[j].life, 0);
+const teamPoison = (i, state = S) => teamMembers(i).reduce((n, j) => n + (state.fields[j].pc?.poison || 0), 0);
+/* Commander damage of the whole team: { key: { n, name, owner } }. */
+function teamCd(i, state = S) {
+  const out = {};
+  for (const j of teamMembers(i)) for (const [k, x] of Object.entries(state.fields[j].cd || {})) out[k] = { ...x, n: (out[k]?.n || 0) + x.n };
+  return out;
+}
+/* The field that notices, Follow and key 9 mean by "the active player". PlayCommander: your own, when your team has the turn. */
+function turnField() { return S.active; }
 const isOut = c => !isIn(c.field) || !isIn(c.owner);
 const inPlay = c => !waiting(c) && !c.phased && !isOut(c);
 const MAX_COMMANDERS = 2;
@@ -629,7 +653,7 @@ function reaches(w, p, t) {
   if (w.s === 'h') return p.host === t.id && (!!w.y || isCreature(t));
   if (w.x && p.id === t.id) return false;
   if (w.s === 'y' && sideOf(t) !== sideOf(p)) return false;
-  if (w.s === 'o' && sideOf(t) === sideOf(p)) return false;
+  if (w.s === 'o' && allies(sideOf(t), sideOf(p))) return false;
   if (w.t && !w.t.every(x => is(t, x))) return false;
   if (w.b && !w.b.every(x => hasTribe(t, x))) return false;
   if (w.c) { const col = CardDB.info(t.o)?.c ?? ''; if (w.c === 'C' ? col !== '' : !col.includes(w.c)) return false; }
@@ -684,7 +708,7 @@ const BASICS = ['plains', 'island', 'swamp', 'mountain', 'forest'];
 /* What "for each …" and "the number of …" come to. p: the card with the ability, t: the card that gets the bonus. */
 function amountOf(k, p, t) {
   if (k.gy) {
-    const me = sideOf(p), owners = playersIn().filter(i => k.gy === 'a' || (k.gy === 'y') === (i === me));
+    const me = sideOf(p), owners = playersIn().filter(i => k.gy === 'a' || (k.gy === 'y' ? i === me : !allies(i, me)));
     const recs = owners.flatMap(i => S.piles[k.ex ? 'exile' : 'grave'][i]);
     if (k.types) return new Set(recs.flatMap(pileTypes)).size;
     if (k.tb) return recs.reduce((n, r) => n + (new RegExp(`—.*\\b${k.tb}\\b`).test(r.faces?.[0]?.t || '') ? r.count : 0), 0);
@@ -704,7 +728,7 @@ const perCard = r => !!r.if?.some(c => c.of === 't');
 const holds = (r, p, t = null) => !r.if || r.if.every(c => {
   const host = p.host && S.cards[p.host];
   if (c.of === 't' && !t) return true;
-  if (c.k === 'turn') return (sideOf(p) === S.active) !== !!c.no;
+  if (c.k === 'turn') return hasTurn(sideOf(p)) !== !!c.no;
   if (c.k === 'mon') return S.monarch === sideOf(p);
   if (c.k === 'host') return !!host && reaches({ ...c.w, s: 'a', x: 0 }, p, host) !== !!c.no;
   if (c.k === 'is') { const x = c.of === 'h' ? host : c.of === 't' ? t : p; return !!x && reaches({ s: 'a', [c.a[0]]: c.a[1] }, { ...p, id: null }, x) !== !!c.no; }
@@ -723,9 +747,9 @@ const within = (v, q, sure = true) => sure ? (q.n === undefined || v >= q.n) && 
 const hasDeck = i => uses('library') && !!(S.zones.lib[i]?.length || S.zones.hand[i]?.length);
 /* An amount of a player: [number, sure], or null when the app does not keep it. */
 function amountFor(v, i) {
-  const f = S.fields[i], deck = hasDeck(i);
-  if (v === 'life') return uses('life') ? [f.life, true] : null;
-  if (v === 'poison') return uses('pcount') ? [f.pc.poison || 0, true] : null;
+  const deck = hasDeck(i);
+  if (v === 'life') return uses('life') ? [teamLife(i), true] : null;
+  if (v === 'poison') return uses('pcount') ? [teamPoison(i), true] : null;
   if (v === 'hand' || v === 'lib') return deck ? [S.zones[v][i].length, true] : null;
   if (v === 'lost') return [lostSum(i), uses('life')];
   return [didList(i).reduce((n, d) => n + (d.v === v ? d.c : 0), 0), v === 'gain' ? uses('life') : deck];
@@ -751,24 +775,24 @@ function fullParty(list) {
 }
 /* One part q for card c, whose controller is player `me`. why: collects what the reminder says. early: tested as the turn starts, before anything untapped. */
 function meets(q, c, me, why, early) {
-  const everyone = playersIn(), foes = everyone.filter(i => i !== me);
-  const who = p => ({ y: [me], p: [S.active], o: foes, O: foes, a: everyone, e: everyone, b: everyone })[p] || [me];
+  const everyone = playersIn(), foes = everyone.filter(i => !allies(i, me));
+  const who = p => ({ y: [me], p: teamMembers(S.active), o: foes, O: foes, a: everyone, e: everyone, b: everyone })[p] || [me];
   const host = c.host && S.cards[c.host] || null, it = q.of === 'h' ? host : c;
   const live = () => Object.values(S.cards).filter(t => t.field < S.players && inPlay(t) && !isEmblem(t));
   const names = list => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ` +${list.length - 3} more` : ''}`;
   switch (q.k) {
     case 'or': return anyOf(q.l.map(l => allOf(l.map(x => meets(x, c, me, why, early)))));
-    case 'turn': return (me === S.active) !== !!q.no;
+    case 'turn': return hasTurn(me) !== !!q.no;
     case 'foes': return foes.length >= q.n;
-    case 'mon': return q.p === 'n' ? S.monarch === null : q.p === 'o' ? S.monarch !== null && S.monarch !== me : S.monarch === (q.p === 'p' ? S.active : me);
+    case 'mon': return q.p === 'n' ? S.monarch === null : q.p === 'o' ? S.monarch !== null && !allies(S.monarch, me) : q.p === 'p' ? hasTurn(S.monarch) : S.monarch === me;
     case 'host': return holds({ if: [q] }, c);
     case 'is':
       // The active player's permanents untap before the upkeep, whether or not that was done in the app yet.
-      if (early && q.a[0] === 'p') return !!it && ((it.tapped && (it.field !== S.active || staysTapped(it))) === (q.a[1] === 'tapped')) !== !!q.no;
+      if (early && q.a[0] === 'p') return !!it && ((it.tapped && (!hasTurn(it.field) || staysTapped(it))) === (q.a[1] === 'tapped')) !== !!q.no;
       return holds({ if: [q] }, c);
     case 'ctr': return within(countersOn(c, q.c), q);
     case 'v': {
-      const need = q.up ? { n: START_LIFE + q.up } : q, got = who(q.p).map(i => [i, amountFor(q.v, i)]);
+      const need = q.up ? { n: startTotal() + q.up } : q, got = who(q.p).map(i => [i, amountFor(q.v, i)]);
       const res = got.map(([, a]) => a ? within(a[0], need, a[1]) : null), ok = (q.p === 'e' ? allOf : anyOf)(res);
       if (ok) got.forEach(([i, a], at) => { if (res[at]) why.push(`${S.fields[i].name} ${AMOUNTS[q.v](a[0])}`); });
       return ok;
@@ -1352,7 +1376,7 @@ function insteadOf(owner, card, c = null) {
     const mine = sideOf(p);
     if (r.on === 'die') { if (c && isCreature(c) && reaches(r.w, p, r.ow ? { ...c, field: owner, host: null } : c)) return r; continue; }
     if (r.on === 'perm') { if (c) return r; continue; }
-    if (r.p === 'y' && owner !== mine || r.p === 'o' && owner === mine || c?.token && !r.tk || r.nb && c || r.nc && c && sideOf(c) === mine) continue;
+    if (r.p === 'y' && owner !== mine || r.p === 'o' && allies(owner, mine) || c?.token && !r.tk || r.nb && c || r.nc && c && sideOf(c) === mine) continue;
     if (r.ty && !r.ty.some(t => c ? is(c, t) : types.includes(t)) || r.col && ![...r.col].some(k => colors.includes(k))) continue;
     return r;
   }
@@ -1911,16 +1935,16 @@ const fieldBoost = i => boostDialog(Object.values(S.cards).filter(c => c.field =
 /* Who plays after `from`, in the current direction. */
 const nextPlayer = (from = S.active) => {   // players who are out are passed over (v45)
   let i = from;
-  for (let k = 0; k < S.players; k++) { i = (i + (S.dir < 0 ? S.players - 1 : 1)) % S.players; if (isIn(i)) return i; }
-  return from;
+  for (let k = 0; k < S.players; k++) { i = (i + (S.dir < 0 ? S.players - 1 : 1)) % S.players; if (isIn(i) && !(S.teams && allies(i, from))) return leadOf(i); }
+  return leadOf(from);
 };
 /* Who has the turn after this one (v45). S.extra: extra turns waiting, the last one added goes first; S.norm: whose normal turn it was before the extra
    ones, so the order goes on from there; S.xt: this is an extra turn. due: whose "until your next turn" ends now, with the players passed over. */
 function whoNext() {
   const waiting_ = S.extra.filter(isIn);
-  if (waiting_.length) return { next: waiting_.at(-1), extra: true, norm: S.norm ?? S.active, due: new Set([waiting_.at(-1)]) };
-  const base = S.norm ?? S.active, next = nextPlayer(base), due = new Set([next]), step = S.dir < 0 ? S.players - 1 : 1;
-  for (let i = (base + step) % S.players, k = 0; i !== next && k < S.players; i = (i + step) % S.players, k++) due.add(i);
+  if (waiting_.length) return { next: leadOf(waiting_.at(-1)), who: waiting_.at(-1), extra: true, norm: S.norm ?? S.active, due: new Set(teamMembers(waiting_.at(-1))) };
+  const base = S.norm ?? S.active, next = nextPlayer(base), due = new Set(teamMembers(next)), step = S.dir < 0 ? S.players - 1 : 1;
+  for (let i = (base + step) % S.players, k = 0; i !== next && k < S.players; i = (i + step) % S.players, k++) if (!S.teams || !allies(i, base)) due.add(i);
   return { next, extra: false, due };
 }
 /* Ends the active player's turn. Boosts are cleared. "new" (haste) marks go now; "sick" marks go when their controller's turn starts.
@@ -1933,7 +1957,7 @@ function endTurn() {
   const turn = whoNext(), from = S.active;
   let got;
   clearNotices();
-  change(() => { got = passTurn(turn); }, `End turn: ${S.fields[from].name} → ${S.fields[turn.next].name}${turn.extra ? ' (extra turn)' : ''}`);
+  change(() => { got = passTurn(turn); }, `End turn: ${teamName(from)} → ${teamName(turn.next)}${turn.extra ? ' (extra turn)' : ''}`);
   afterTurn(got);
 }
 /* The turn goes on to turn.next (see whoNext). Used inside change(). */
@@ -1945,7 +1969,7 @@ function passTurn(turn) {
   const boosted = all.filter(c => c.eot.some(b => !stays(b)));
   const typed = all.filter(c => c.types?.some(x => x.till !== 'x')).map(c => c.id);   // Types… until end of turn (v52)
   // Haste is read before the boosts are cleared.
-  const fresh_ = all.filter(c => c.arr && (c.field === next || hasKw(c, 'haste'))).map(c => c.id);
+  const fresh_ = all.filter(c => c.arr && (allies(c.field, next) || hasKw(c, 'haste'))).map(c => c.id);
   const marked = all.filter(c => c.atk || c.notes.some(x => !keeps(x))).map(c => c.id);
   const back = all.filter(c => c.back && c.owner !== c.field).map(c => c.id);
   // Copies that end now: "until end of turn", or "until your next turn" of the player whose turn starts (v48).
@@ -1957,20 +1981,20 @@ function passTurn(turn) {
   marked.forEach(id => { const c = S.cards[id]; c.atk = false; c.notes = c.notes.filter(keeps); });
   fresh_.forEach(id => { S.cards[id].arr = false; });
   // A card that returns to the player whose turn starts now is ready to attack.
-  EV.settled = new Set(back.filter(id => S.cards[id].owner === next));
+  EV.settled = new Set(back.filter(id => allies(S.cards[id].owner, next)));
   sendBack(back);
-  loreLate(from);
+  teamMembers(from).forEach(loreLate);
   pruneMutes(from);
   const wasExtra = !!S.xt;
-  if (turn.extra) { S.extra.splice(S.extra.lastIndexOf(next), 1); S.norm = turn.norm; S.xt = 1; } else { delete S.norm; delete S.xt; }
+  if (turn.extra) { S.extra.splice(S.extra.lastIndexOf(turn.who), 1); S.norm = turn.norm; S.xt = 1; } else { delete S.norm; delete S.xt; }
   S.active = next; S.seq++;
   if (S.done[S.seq]) delete S.done[S.seq].lore;   // this turn began before and was undone
   endTurnExtras();
   copies.forEach(id => { if (S.cards[id]) stopCopy(S.cards[id]); });
-  if (S.fields[next].au) untapped = untapInner(next);
-  loreEarly(next);
+  for (const i of teamMembers(next)) if (S.fields[i].au && isIn(i)) { const got = untapInner(i); if (!untapped || ownBoard(i)) untapped = got; }
+  teamMembers(next).forEach(loreEarly);
   // An extra turn is not part of the round, and neither are players who are out.
-  if (!wasExtra) S.had = [...new Set([...S.had, from])].filter(i => i < S.players);
+  if (!wasExtra) S.had = [...new Set([...S.had, ...teamMembers(from)])].filter(i => i < S.players);
   const inside = playersIn();
   if (!wasExtra && inside.length && inside.every(i => S.had.includes(i))) { S.turn++; S.had = []; }
   for (const k of Object.keys(S.done)) if (Number(k) < S.seq - 5) delete S.done[k];
@@ -1979,7 +2003,7 @@ function passTurn(turn) {
   return { next, extra: turn.extra, boosted, back, untapped };
 }
 function afterTurn({ next, extra, boosted, back, untapped }) {
-  toast(`${S.fields[next].name}'s ${extra ? 'extra ' : ''}turn${untapped ? untapText(untapped, true) : ''}${boosted.length ? `. Boosts cleared from ${boosted.length}` : ''}${back.length ? `. ${back.length} back to ${back.length > 1 ? 'their owners' : 'its owner'}` : ''}`);
+  toast(`${teamName(next)}'s ${extra ? 'extra ' : ''}turn${untapped ? untapText(untapped, true) : ''}${boosted.length ? `. Boosts cleared from ${boosted.length}` : ''}${back.length ? `. ${back.length} back to ${back.length > 1 ? 'their owners' : 'its owner'}` : ''}`);
   setDue('u');
   // Without the phase tracker the draw step has no moment of its own: its reminders come now too (v43).
   if (mayRemind()) for (const key of uses('phases') ? ['u'] : ['u', 'w']) {
@@ -2022,7 +2046,7 @@ function pruneMutes(from = null) {
 }
 function reverseOrder() {
   change(() => { S.dir = -S.dir; });
-  toast(S.dir < 0 ? `Turn order reversed: ${S.fields[nextPlayer()].name} is next` : `Turn order clockwise: ${S.fields[nextPlayer()].name} is next`);
+  toast(S.dir < 0 ? `Turn order reversed: ${teamName(nextPlayer())} is next` : `Turn order clockwise: ${teamName(nextPlayer())} is next`);
 }
 /* Cards go to their owners' fields, with whatever is attached. Used inside change(). Hosts first, then anything still away. */
 function sendBack(ids) {
@@ -2058,8 +2082,8 @@ const PHASES = { u: ['UP', 'Upkeep', 'upkeep'], w: ['DRAW', 'Draw step', 'draw']
 /* Is this card's reminder for the active player's turn? o: see turnOf in cards.js; without it (card data from before SCHEMA 13) its controller's.
    The enchanted player ('e') or opponent ('q') is the one on whose field the card lies, when that is not its owner's. */
 function onTurn(o, c) {
-  const mine = sideOf(c) === S.active, here = c.field === S.active;
-  return o === 'a' ? true : o === 'f' ? here : o === 'o' ? !mine : o === 'm' ? S.monarch === S.active
+  const mine = hasTurn(sideOf(c)), here = hasTurn(c.field);
+  return o === 'a' ? true : o === 'f' ? here : o === 'o' ? !mine : o === 'm' ? hasTurn(S.monarch)
     : o === 'e' || o === 'q' ? (c.field !== c.owner ? here : o === 'e' || !mine) : mine;
 }
 /* Whose screen shows them. PlayCommander: notices and halo only the active player's, a chip also where one of your own cards triggers. */
@@ -2081,7 +2105,7 @@ function phaseItems(key, every = false) {
   for (const c of Object.values(S.cards)) {
     if (c.field >= S.players || !inPlay(c)) continue;
     const rules = c.fd ? [] : rulesOf(c), auto = rules.some(r => r.k === 'tr' && r.t.includes(PHASES[key][2])), on = c.flag?.[key] ?? auto;
-    if (on && !auto) { if (c.field === S.active) add(c, 's', 'Reminder set by hand'); }
+    if (on && !auto) { if (hasTurn(c.field)) add(c, 's', 'Reminder set by hand'); }
     else if (on) {
       for (const r of rules) {
         const i = r.k === 'tr' ? r.t.indexOf(PHASES[key][2]) : -1;
@@ -2090,7 +2114,7 @@ function phaseItems(key, every = false) {
         if (m.ok !== false) add(c, 's', r.tx || '', key === 'c' ? r.ap : null, m.why, r.act || null);
       }
     }
-    if (key === 'm' && c.lq === S.seq && c.field === S.active && !c.fd) { const n = countersOn(c, 'lore'), t = chaptersOf(c)[n]; if (t) { add(c, 's', `Chapter ${roman(n)}: ${t}`); found.get(`${c.field}|${face(c).n}|s|Chapter ${roman(n)}: ${t}`).quiet = 1; } }
+    if (key === 'm' && c.lq === S.seq && hasTurn(c.field) && !c.fd) { const n = countersOn(c, 'lore'), t = chaptersOf(c)[n]; if (t) { add(c, 's', `Chapter ${roman(n)}: ${t}`); found.get(`${c.field}|${face(c).n}|s|Chapter ${roman(n)}: ${t}`).quiet = 1; } }
     if (key !== 'c') continue;
     for (const r of rules) {
       if (r.k === 'at' && onTurn(r.o, c) && !(r.h && !c.host) && !(r.self && !isCreature(c))) { const m = need(r, c); if (m.ok !== false) add(c, r.g, r.t, r.ap, m.why); }
@@ -2099,7 +2123,7 @@ function phaseItems(key, every = false) {
   }
   return [...found.values()];
 }
-const monarchDraws = key => key === 'e' && S.monarch === S.active;
+function monarchDraws(key) { return key === 'e' && hasTurn(S.monarch); }
 const itemNames = list => {
   const names = tally(list.flatMap(x => x.ids.map(() => face(x.c).n)));
   return `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` +${names.length - 4} more` : ''}`;
@@ -2137,7 +2161,7 @@ function phaseDialog(key, ending = false, only = null) {
     persist(); drawPhases();
   }
   setDue(key);
-  const who = S.fields[S.active].name;
+  const who = teamName(S.active);
   const back = () => phaseItems(key).some(x => !only || only.includes(x.part)) || ending ? phaseDialog(key, ending, only) : closeOverlay();
   const row = x => {
     const go = x.ap ? btn('Apply', () => { if (applyCombat(x)) { go.textContent = 'Applied ✓'; go.disabled = true; } }, { class: 'boostbtn', 'aria-label': `Apply ${face(x.c).n}` }) : null;
@@ -2194,10 +2218,10 @@ function applyCombat(x) {
 /* ---------- attackers: only asked for when a card on the board gives attacking creatures something ---------- */
 const attackersMatter = () => Object.values(S.cards).some(c => c.field < S.players && inPlay(c) && !c.fd && rulesOf(c).some(caresAttack));
 let picking = false;
-const mayAttack = c => !!c && c.field === S.active && inPlay(c) && !isEmblem(c) && isCreature(c);
+const mayAttack = c => !!c && hasTurn(c.field) && inPlay(c) && !isEmblem(c) && isCreature(c);
 function startPicking() {
   closeOverlay();
-  picking = true; selecting = true; boxMode = false; focus = focus === null || focus === S.active ? focus : null;
+  picking = true; selecting = true; boxMode = false; focus = focus === null || hasTurn(focus) ? focus : null;
   sel = new Set(Object.values(S.cards).filter(c => c.atk && mayAttack(c)).map(c => c.id));
   render();
 }
@@ -2214,7 +2238,7 @@ function finishPicking() {
     else dropExalted();
   });
   render();
-  toast(`${ids.length} attacker${ids.length === 1 ? '' : 's'}${skipped ? `. ${skipped} skipped: only ${S.fields[S.active].name}'s creatures can attack now` : ''}`);
+  toast(`${ids.length} attacker${ids.length === 1 ? '' : 's'}${skipped ? `. ${skipped} skipped: only ${teamName(S.active)}'s creatures can attack now` : ''}`);
 }
 
 /* ---------- notes on cards: a short reminder, it changes no rules ---------- */
@@ -2496,7 +2520,7 @@ function drawSelbar() {
   if (bar.hidden) return bar.replaceChildren();
   const fill = (...parts) => bar.replaceChildren(...parts.filter(Boolean));   // replaceChildren would write "null"
   if (picking) return fill(
-    el('strong', {}, sel.size ? `${sel.size} attacking` : `Tap ${S.fields[S.active].name}'s attackers`),
+    el('strong', {}, sel.size ? `${sel.size} attacking` : `Tap ${teamName(S.active)}'s attackers`),
     btn('All creatures', () => setSel(Object.values(S.cards).filter(mayAttack).map(c => c.id))),
     sel.size ? btn('Clear', clearSel) : null,
     btn('Cancel', () => { stopPicking(); render(); }, { class: 'cancel' }),
@@ -2843,7 +2867,7 @@ function fieldNode(i, seat) {
     }
   });
   if (!Object.values(S.cards).some(c => c.field === i)) body.append(el('p', { class: 'nocards' }, 'No cards yet'));
-  const active = S.active === i;
+  const active = hasTurn(i);
   // v35: one quiet row. The count, the monarch tick box and the field-wide buttons are gone from here: Counters, Boost,
   // the monarch, Destroy and Exile are in ⋯ (strip.js moreMenu). End turn only on the active field, the crown only on the monarch's.
   // v36: full screen has one bar: this header, with the top bar's most used buttons in .barleft and .barmid (extras.js fillBar).
@@ -2856,11 +2880,12 @@ function fieldNode(i, seat) {
         el('div', { class: 'mbanner' },
           el('button', { type: 'button', class: 'name', title: focus === i ? 'Back to all fields' : 'Show this field full screen',
             onclick: () => { focus = focus === i ? null : i; render(); } }, f.name),
+          S.teams ? el('span', { class: 'teamtag', title: `Team ${'ABCD'[teamOf(i)]}: ${teamName(i)}` }, 'ABCD'[teamOf(i)]) : null,
           S.monarch === i ? el('span', { class: 'crown', title: 'Monarch', 'aria-label': `${f.name} is the monarch` }, '♛') : null,
           isIn(i) ? null : el('span', { class: 'outtag', title: S.out[i] === 'dead' ? 'Out of the game: treated as if not there. ⋯ → Back in the game' : 'Away: treated as if not there. ⋯ → Back in the game' }, OUT_WORDS[S.out[i]]))),
       // v38: + Card and + Token on the left, after life, in both views (PlayCommander hides .tools > .add: keep them in a .tools).
       el('div', { class: 'tools addtools' }, ...adds), quickTools(i), full ? el('div', { class: 'barleft' }) : null, full ? el('div', { class: 'barmid' }) : null,
-      active ? btn('End turn', () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
+      active && isIn(i) ? btn(endLabel(), () => tryEndTurn(), { class: 'endturn now', 'aria-label': `End ${f.name}'s turn` }) : null,
       btn(focus === i ? '✕ Close' : '⛶', () => { focus = focus === i ? null : i; render(); },
         { class: 'zoom', 'aria-label': focus === i ? 'Back to all fields' : 'Show this field full screen' }),
       full ? btn('Follow', toggleFollow, { class: 'follow', 'aria-pressed': String(follow), title: 'Full screen moves to whoever’s turn it is' }) : null,
@@ -2869,6 +2894,8 @@ function fieldNode(i, seat) {
         btn('⋯', e => moreMenu(i, e.currentTarget), { class: 'morebtn', title: 'Counters, boost, monarch, emblem, phase all, rename, destroy, exile', 'aria-label': `More for ${f.name}` }))),
     playerBar(i), body, stripNode(i));
 }
+/* PlayCommander, Two-Headed Giant: both players of a team end the turn. */
+function endLabel() { return 'End turn'; }
 function render() {
   dropFx();
   pruneMutes();
@@ -4024,7 +4051,7 @@ function copyPlaces(me, how) {
     for (const x of Object.values(S.cards)) {
       if (x.id === me.id || x.fd || x.field !== i || !inPlay(x) || isEmblem(x)) continue;
       if (r.ty && !r.ty.some(t => is(x, t)) || r.na && isAura(x) || r.tb && !hasTribe(x, r.tb.toLowerCase())) continue;
-      if (r.s === 'y' && sideOf(x) !== sideOf(me) || r.s === 'o' && sideOf(x) === sideOf(me)) continue;
+      if (r.s === 'y' && sideOf(x) !== sideOf(me) || r.s === 'o' && allies(sideOf(x), sideOf(me))) continue;
       if (r.ct && !x.counters && !x.generic && !customList(x).length && !loyaltyOf(x)) continue;
       if (!seen.has(identity(x))) seen.set(identity(x), x);
     }
@@ -4032,7 +4059,7 @@ function copyPlaces(me, how) {
   }
   const fits = f => (!r.ty || r.ty.some(t => new RegExp(`\\b${t}\\b`).test((f.t || '').split('//')[0].split('—')[0]))) && !(r.na && /\bAura\b/.test(f.t || ''));
   for (const [zone, on, word] of [['grave', r.gy, 'graveyard'], ['exile', r.x, 'exile']]) if (on) for (let i = 0; i < S.players; i++) {
-    if (on === 'y' && i !== sideOf(me) || on === 'o' && i === sideOf(me) || !isIn(i)) continue;
+    if (on === 'y' && i !== sideOf(me) || on === 'o' && allies(i, sideOf(me)) || !isIn(i)) continue;
     const list = S.piles[zone][i].filter(x => x.o !== UNKNOWN.o && x.faces?.[0] && fits(x.faces[0]));
     if (list.length) out.push({ k: `${zone}${i}`, label: `${S.fields[i].name}'s ${word}`, list: list.map(x => ({ n: `${x.faces[0].n}${x.faces[0].p != null ? ` · ${x.faces[0].p}/${x.faces[0].h}` : line(x.faces[0])}`, src: { o: x.o, n: x.n, faces: x.faces, face: 0 } })) });
   }
@@ -4280,7 +4307,7 @@ function entersTapped(c, fresh) {
 function countersPut(c, name, n, ef = true, skip = null) {
   let plus = 0, times = 1, half = false;
   for (const [r, p] of liveRules('cx')) {
-    if (skip?.has(p.id) || r.ef && !ef || r.c && r.c !== name.toLowerCase() || r.by && (r.by === 'y') !== (sideOf(p) === sideOf(c)) || !reaches(r.w, p, c)) continue;
+    if (skip?.has(p.id) || r.ef && !ef || r.c && r.c !== name.toLowerCase() || r.by && (r.by === 'y' ? sideOf(p) !== sideOf(c) : allies(sideOf(p), sideOf(c))) || !reaches(r.w, p, c)) continue;
     if (r.a) plus += r.a; else if (r.half) half = true; else times *= r.x;
   }
   n = (n + plus) * times;
@@ -4355,8 +4382,8 @@ function alertBox(i) {
   box.timer = setTimeout(end, ALERT_MS);
   return box;
 }
-function addNotice(text, action, i = S.active) {
-  if (!(i >= 0 && i < S.players)) i = S.active;
+function addNotice(text, action, i = turnField()) {
+  if (!(i >= 0 && i < S.players)) i = turnField();
   const box = alertBox(i);
   // "Open" leaves the other notices: upkeep and draw step can come together (v43).
   const node = el('div', { class: 'notice' }, el('span', {}, text),
@@ -4368,7 +4395,7 @@ function addNotice(text, action, i = S.active) {
   return node;
 }
 /* The field for a notice about these cards: theirs, or the active player's when they are on several fields (one button does them all at once). */
-function noticeAt(ids) { const l = new Set(ids.map(id => S.cards[id]?.field)); return l.size === 1 ? [...l][0] : S.active; }
+function noticeAt(ids) { const l = new Set(ids.map(id => S.cards[id]?.field)); return l.size === 1 ? [...l][0] : turnField(); }
 /* New alerts take the place of that player's old ones. The others keep theirs. */
 function showNotices(lines) {
   for (const i of new Set(lines.map(x => x.at))) closeAlerts(i);

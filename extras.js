@@ -48,7 +48,7 @@ function normalizeExtras() {
   S.mull ??= perPlayer(() => null);
   S.stack ??= []; S.arrows ??= []; S.phase ??= { seq: 0, i: 0, v: 2 }; S.started ??= null;
   if (S.phase.v !== 2) { if (S.phase.i >= 5) S.phase.i += 2; S.phase.v = 2; }   // before v28 Combat was one step
-  for (const f of S.fields) { f.life ??= START_LIFE; f.pc ??= {}; f.cd ??= {}; f.mana ??= {}; }
+  for (const f of S.fields) { f.life ??= startLife(); f.pc ??= {}; f.cd ??= {}; f.mana ??= {}; }
 }
 /* Undo and Redo leave these as they are. */
 function keepExtras(next) {
@@ -60,8 +60,8 @@ function endTurnExtras() { S.fields.forEach(f => { f.mana = {}; }); S.arrows = [
 function describeExtras(prev, ev) {
   const out = [];
   S.fields.forEach((f, i) => {
-    const was = prev.fields[i], life = was.life ?? START_LIFE;
-    if (life !== f.life) out.push([`${f.name}: life ${life} → ${f.life}`, '']);
+    const was = prev.fields[i], life = was.life ?? startLife();
+    if (life !== f.life) out.push([`${f.name}: life ${teamLife(i) - f.life + life} → ${teamLife(i)}`, '']);
     for (const [k, , label] of COUNTERS) {
       const d = (f.pc[k] || 0) - (was.pc?.[k] || 0);
       if (d) out.push([`${f.name}: ${label.toLowerCase()} ${signed(d)}`, '']);
@@ -260,7 +260,7 @@ function bumpCommander(i, who, d) {
     dealt();
   }, null, merge);
 }
-const worstCommander = f => Object.values(f.cd).filter(x => x.n > 0).sort((a, b) => b.n - a.n)[0] || null;
+const worstCommander = i => Object.values(teamCd(i)).filter(x => x.n > 0).sort((a, b) => b.n - a.n)[0] || null;
 /* v34: mana is a floating column above the commander zone (strip.js stripNode): a circle per colour showing the amount,
    − on its left and + on its right, no panel behind it. A thin handle under it folds the column down and opens it again.
    Open or folded is kept per field on this device (MANA_TRAY), not in the game and not in Undo. */
@@ -316,14 +316,14 @@ let trayOpen = null;   // the field whose tray is open; one at a time, not saved
 const trayWhat = () => [uses('life') ? 'add or subtract life' : null, uses('cmdr') ? 'commander damage' : null, uses('pcount') ? 'counters' : null].filter(Boolean).join(', ');
 function playerBar(i) {
   const f = S.fields[i], row = [];
-  const worst = uses('cmdr') ? worstCommander(f) : null;
-  const lost = uses('life') && f.life <= 0 || uses('pcount') && f.pc.poison >= 10 || !!worst && worst.n >= LETHAL;
+  const worst = uses('cmdr') ? worstCommander(i) : null, life = teamLife(i);
+  const lost = uses('life') && life <= 0 || uses('pcount') && teamPoison(i) >= poisonMax() || !!worst && worst.n >= LETHAL;
   const open = trayOpen === i;
   const tab = (...kids) => el('button', { type: 'button', class: 'traytab' + (open ? ' open' : ''), 'data-tray': i, onclick: () => toggleTray(i),
     'aria-expanded': String(open), 'aria-label': `${f.name}: ${open ? 'close' : 'open'} ${trayWhat()}` }, ...kids);
   if (uses('life')) row.push(el('div', { class: 'lifecol' }, el('div', { class: 'lifebox' },
     btn('−', () => bumpLife(i, -1), { 'aria-label': `${f.name}: life minus one` }),
-    btn(`♥ ${f.life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${f.name}: ${f.life} life. Tap to change by more or set it` }),
+    btn(`♥ ${life}`, () => playerDialog(i), { class: 'lifenum', 'aria-label': `${teamName(i)}: ${life} life. Tap to change by more or set it` }),
     btn('+', () => bumpLife(i, 1), { 'aria-label': `${f.name}: life plus one` })),
     hasTray() ? tab(chevron(open)) : null));
   // v36: full screen has the tab beside the + instead of under the life total.
@@ -344,7 +344,7 @@ function toggleTray(i) { trayOpen = trayOpen === i ? null : i; render(); }
 function closeTray() { if (trayOpen === null) return; trayOpen = null; render(); }
 /* Rows: commander damage grouped by the player it came from (others only, unless you somehow took some from your own), then counters. */
 function trayRows(i) {
-  const f = S.fields[i], out = [];
+  const f = S.fields[i], out = [], all = teamCd(i), team = (n, sum) => S.teams && sum !== n ? `${n} (team ${sum})` : n;   // your own, and the team's when a teammate has some too
   const row = (label, value, down, up, bad, cls = '') => el('div', { class: 'trayrow ' + cls },
     el('span', { class: 'trayname', title: label }, label), el('output', { class: bad ? 'bad' : '' }, String(value)),
     btn('−', down, { 'aria-label': `${label} minus one` }), btn('+', up, { 'aria-label': `${label} plus one` }));
@@ -357,13 +357,13 @@ function trayRows(i) {
       out.push(el('h5', {}, dot(j), S.fields[j].name));
       for (const who of mine) {
         const n = f.cd[who.key]?.n || 0;
-        out.push(row(who.key.endsWith('|?') ? S.fields[j].name : who.name, n, () => bumpCommander(i, who, -1), () => bumpCommander(i, who, 1), n >= LETHAL));
+        out.push(row(who.key.endsWith('|?') ? S.fields[j].name : who.name, team(n, all[who.key]?.n || 0), () => bumpCommander(i, who, -1), () => bumpCommander(i, who, 1), (all[who.key]?.n || 0) >= LETHAL));
       }
     }
     if (uses('pcount')) out.push(el('hr'));
   }
   if (uses('pcount')) for (const [k, icon, label] of COUNTERS)
-    out.push(row(`${icon} ${label}`, f.pc[k] || 0, () => bumpPlayer(i, k, -1), () => bumpPlayer(i, k, 1), k === 'poison' && f.pc[k] >= 10, 'pcrow'));
+    out.push(row(`${icon} ${label}`, k === 'poison' ? team(f.pc[k] || 0, teamPoison(i)) : f.pc[k] || 0, () => bumpPlayer(i, k, -1), () => bumpPlayer(i, k, 1), k === 'poison' && teamPoison(i) >= poisonMax(), 'pcrow'));
   return out;
 }
 /* v42: Add and Subtract, side by side, with Submit under them (Enter submits too). The boxes stay the same nodes while the tray is open, so a
@@ -479,15 +479,15 @@ function playerDialog(i) {
   if (uses('life')) {
     const by = el('input', { type: 'number', min: 1, max: 999, value: lifeBy, inputmode: 'numeric', 'aria-label': 'Life amount' });
     const n = () => (lifeBy = Math.min(999, Math.max(1, Math.floor(Number(by.value)) || 1)));
-    const set = el('input', { type: 'number', value: f.life, inputmode: 'numeric', 'aria-label': 'Set life to' });
-    const apply = () => { const v = Math.trunc(Number(set.value)); if (set.value === '' || !Number.isFinite(v)) return nope('Type a number.'); { const d = Math.max(-999, Math.min(9999, v)) - f.life; changeLife(i, Math.max(0, d), Math.max(0, -d)); } playerDialog(i); };
+    const set = el('input', { type: 'number', value: teamLife(i), inputmode: 'numeric', 'aria-label': 'Set life to' });
+    const apply = () => { const v = Math.trunc(Number(set.value)); if (set.value === '' || !Number.isFinite(v)) return nope('Type a number.'); { const d = Math.max(-999, Math.min(9999, v)) - teamLife(i); changeLife(i, Math.max(0, d), Math.max(0, -d)); } playerDialog(i); };
     set.addEventListener('keydown', e => { if (e.key === 'Enter') apply(); });
-    parts.push(step('♥ Life', f.life, () => bumpLife(i, -1), () => bumpLife(i, 1), f.life <= 0 ? 'zero' : ''),
+    parts.push(step('♥ Life', teamLife(i), () => bumpLife(i, -1), () => bumpLife(i, 1), teamLife(i) <= 0 ? 'zero' : ''),
       el('div', { class: 'amount' }, el('span', {}, 'By'), btn('−', again(() => bumpLife(i, -n())), { 'aria-label': 'Lose that much life' }), by, btn('+', again(() => bumpLife(i, n())), { 'aria-label': 'Gain that much life' })),
       el('div', { class: 'amount' }, el('span', {}, 'Set to'), set, btn('Set', apply, { class: 'setlife' })));
   }
   openId = null;
-  overlay('center', el('div', { class: 'dialog player', role: 'dialog', 'aria-label': f.name }, el('h2', {}, dot(i), f.name), ...parts, btn('Done', closeOverlay, { class: 'add' })));
+  overlay('center', el('div', { class: 'dialog player', role: 'dialog', 'aria-label': teamName(i) }, el('h2', {}, dot(i), teamName(i)), ...parts, btn('Done', closeOverlay, { class: 'add' })));
   $('#overlay .dialog.player').scrollTop = y;
 }
 
@@ -516,7 +516,7 @@ function untapStop(i) {
       if (/^As long as [^,]+ is untapped,/i.test(line) && p.tapped) continue;
       const said = line.replace(/^As long as [^,]+, /i, ''), mine = sideOf(p) === i;
       if (/^(?:This|~)\b/.test(said) || said.startsWith(face(p).n)) continue;   // about itself: see staysTapped
-      if (/^(?:You|Skip)\b/i.test(said) ? mine : /^Your opponents|your opponents control/i.test(said) ? !mine : true) return face(p).n;
+      if (/^(?:You|Skip)\b/i.test(said) ? mine : /^Your opponents|your opponents control/i.test(said) ? !allies(sideOf(p), i) : true) return face(p).n;
     }
   }
   return null;
@@ -564,30 +564,33 @@ function autoButton(i) {
    not there (app.js inPlay), their turns are passed over, nobody can attack them, "each opponent" leaves them out. In Undo.
    A player goes out by themselves at 0 or less life, 10 poison or 21 damage from one commander, unless a card keeps them in (deathWatch). */
 const OUT_WORDS = { dead: 'OUT', away: 'AWAY' };
-const lifeSign = (i, state = S) => { const f = state.fields[i]; return JSON.stringify([f.life, f.pc?.poison || 0, Math.max(0, ...Object.values(f.cd || {}).map(x => x.n))]); };
+const lifeSign = (i, state = S) => JSON.stringify([teamLife(i, state), teamPoison(i, state), Math.max(0, ...Object.values(teamCd(i, state)).map(x => x.n))]);
 function setOut(i, how) {
   let got = null;
+  // A team loses together, and comes back together. Away is each player's own: the teammate goes on alone.
+  const who = how === 'dead' || !how && S.out[i] === 'dead' ? teamMembers(i) : [i], names = who.length > 1 ? teamName(i) : S.fields[i].name, are = who.length > 1 ? 'are' : 'is';
   change(() => {
     dropFx();
-    if (!how) { delete S.out[i]; S.fields[i].alive = lifeSign(i); return; }   // back at 0 life: stays in until the numbers change
-    S.out[i] = how;
-    S.extra = S.extra.filter(x => x !== i);
-    if (S.monarch === i) { const n = isIn(S.active) ? S.active : nextPlayer(i); S.monarch = isIn(n) ? n : null; }
-    if (S.active === i && playersIn().length) got = passTurn(whoNext());
-  }, `${S.fields[i].name} is ${how === 'dead' ? 'out of the game' : how ? 'away' : 'back in the game'}`);
+    if (!how) { for (const j of who) { delete S.out[j]; S.fields[j].alive = lifeSign(j); } return; }   // back at 0 life: stays in until the numbers change
+    for (const j of who) S.out[j] = how;
+    S.extra = S.extra.map(x => who.includes(x) ? leadOf(x) : x).filter(isIn);   // a teammate who is still in takes it
+    if (who.includes(S.monarch)) { const n = isIn(leadOf(S.active)) ? leadOf(S.active) : nextPlayer(i); S.monarch = isIn(n) ? n : null; }
+    if (!isIn(S.active) && isIn(leadOf(S.active))) S.active = leadOf(S.active);
+    else if (who.includes(S.active) && playersIn().length) got = passTurn(whoNext());
+  }, `${names} ${are} ${how === 'dead' ? 'out of the game' : how ? 'away' : 'back in the game'}`);
   if (got) afterTurn(got);
-  toast(`${S.fields[i].name} is ${how === 'dead' ? 'out of the game' : how ? 'away' : 'back in the game'}${got ? `. ${S.fields[S.active].name}'s turn` : ''}`, 3500);
+  toast(`${names} ${are} ${how === 'dead' ? 'out of the game' : how ? 'away' : 'back in the game'}${got ? `. ${teamName(S.active)}'s turn` : ''}`, 3500);
 }
 /* Has this player lost? "Can't lose the game" stops everything, "don't lose the game for having 0 or less life" only that. */
 function hasLost(i) {
-  const f = S.fields[i], low = uses('life') && f.life <= 0;
-  const other = uses('pcount') && (f.pc.poison || 0) >= 10 || uses('cmdr') && (worstCommander(f)?.n || 0) >= LETHAL;
+  const low = uses('life') && teamLife(i) <= 0;   // v55: in a team, what keeps one player in the game keeps the other in too
+  const other = uses('pcount') && teamPoison(i) >= poisonMax() || uses('cmdr') && (worstCommander(i)?.n || 0) >= LETHAL;
   if (!low && !other) return false;
   dropFx();
-  if (Object.values(S.cards).some(c => c.field === i && inPlay(c) && countersOn(c, 'enlightened') > 0)) return false;   // The Book of Exalted Deeds
+  if (Object.values(S.cards).some(c => allies(c.field, i) && inPlay(c) && countersOn(c, 'enlightened') > 0)) return false;   // The Book of Exalted Deeds
   const safe = liveRules('cl').filter(([r, p]) => {
     const host = p.host && S.cards[p.host];
-    if (r.h ? !(host && host.field === i) : r.op ? sideOf(p) === i : sideOf(p) !== i) return false;
+    if (r.h ? !(host && allies(host.field, i)) : r.op ? allies(sideOf(p), i) : !allies(sideOf(p), i)) return false;
     return (!r.att || !!host && isCreature(host)) && holds(r, p);
   });
   return !safe.some(([r]) => !r.lf) && (other || !safe.length);
@@ -603,7 +606,7 @@ function deathWatch(byHand = false) {
   }
 }
 function loses(i) {
-  const instead = liveRules('wl').find(([, p]) => sideOf(p) === i);
+  const instead = liveRules('wl').find(([, p]) => allies(sideOf(p), i));
   if (!instead) return setOut(i, 'dead');
   S.fields[i].alive = lifeSign(i); persist();   // said once
   addNotice(`${S.fields[i].name} would lose: ${face(instead[1]).n} does something else instead. Do that by hand.`, { label: 'Open', run: () => showCard(instead[1].id) }, i);
@@ -612,7 +615,8 @@ function loses(i) {
 function lifeAfter(i, now, n, before) {
   let next = now - n;
   for (const [r, p] of liveRules('lf')) {
-    if (sideOf(p) !== i || r.mon && S.monarch !== i || r.cr && !Object.values(S.cards).some(c => c.field === i && inPlay(c) && isCreature(c))) continue;
+    const me = sideOf(p);
+    if (!allies(me, i) || r.mon && S.monarch !== me || r.cr && !Object.values(S.cards).some(c => c.field === me && inPlay(c) && isCreature(c))) continue;
     if (r.none) return now;
     if (now >= r.n && before >= (r.min || r.n) && next < r.n) next = r.n;
   }
@@ -651,7 +655,7 @@ function setByItself(o, on) { on ? byItself.add(o) : byItself.delete(o); writeSt
 const lifeOf = a => !!(a.g || a.l || a.m || a.a);
 // Life needs somewhere to be kept. Tokens come all the same (v47).
 const mayAct = a => !!a.t || !lifeOf(a) || uses('life');
-const foesOf = side => playersIn().filter(j => j !== side);
+const foesOf = side => playersIn().filter(j => !allies(j, side));
 /* What it comes to, in words. */
 function actText(a, side) {
   const foes = foesOf(side), out = [];
@@ -673,7 +677,7 @@ function doAct(a, src) {
   if (uses('life')) {
     if (a.g) { const { n } = lifeGain(src.side, a.g); f.life += n; addDid(src.side, { v: 'gain' }, n); }
     if (a.m || a.a) { const n = (a.m || 0) + (a.a || 0); f.life -= n; addLost(src.side, { s: src.n, sf: src.side, si: src.id, n, k: 'trig' }); }
-    if (a.l || a.a) for (const j of foesOf(src.side)) drain(j, a.l || a.a, src);
+    if (a.l || a.a) for (const j of a.a ? playersIn().filter(j => j !== src.side) : foesOf(src.side)) drain(j, a.l || a.a, src);
   }
   if (a.c && card) {
     dropFx();
@@ -795,7 +799,7 @@ function lifeGain(i, n) {
   let plus = 0, times = 1;
   const why = [];
   if (n > 0) for (const [r, p] of liveRules('lg')) {
-    if (sideOf(p) !== i || r.low && !(uses('life') && S.fields[i].life <= r.low)) continue;
+    if (sideOf(p) !== i || r.low && !(uses('life') && teamLife(i) <= r.low)) continue;
     if (r.a) plus += r.a; else times *= r.x;
     why.push(face(p).n);
   }
@@ -874,7 +878,7 @@ function spellFits(r, p, o, e, i) {
   return true;
 }
 function costTimes(k, p, o, i) {
-  const mine = sideOf(p), who = k.p === 'O' ? playersIn().filter(j => j !== mine) : [mine];
+  const mine = sideOf(p), who = k.p === 'O' ? playersIn().filter(j => !allies(j, mine)) : [mine];
   if (k.sz) { const c = k.of === 'h' ? p.host && S.cards[p.host] : p; return c ? Math.max(0, sizeOf(c, k.sz) ?? 0) : 0; }
   if (k.v) return who.reduce((n, j) => n + (amountFor(k.v, j)?.[0] || 0), 0);
   if (k.pc) return S.fields[mine].pc?.[k.pc] || 0;
@@ -894,7 +898,7 @@ function costNow(o, i, card = null) {
   if (card?.tax) { generic += card.tax; why.push(`tax +${card.tax}`); }
   for (const [r, p] of costRules()) {
     const mine = sideOf(p) === i;
-    if (r.by === 'y' && !mine || r.by === 'o' && mine || r.off && i === S.active || r.x && card && p.id === card.id || !holds(r, p) || !spellFits(r, p, o, e, i)) continue;
+    if (r.by === 'y' && !mine || r.by === 'o' && allies(sideOf(p), i) || r.off && hasTurn(i) || r.x && card && p.id === card.id || !holds(r, p) || !spellFits(r, p, o, e, i)) continue;
     const n = r.per ? costTimes(r.per, p, o, i) : 1;
     if (!n) continue;
     if (r.col) {
@@ -933,13 +937,13 @@ function exaltedCount(side) {
 }
 function exaltedDue() {
   dropFx();
-  const list = Object.values(S.cards).filter(c => c.atk && c.field === S.active && inPlay(c)), n = list.length === 1 && !list[0].eot.some(b => b.ex) ? exaltedCount(S.active) : 0;
+  const list = Object.values(S.cards).filter(c => c.atk && hasTurn(c.field) && inPlay(c)), n = list.length === 1 && !list[0].eot.some(b => b.ex) ? exaltedCount(list[0].field) : 0;
   return n ? [list[0].id, n] : null;
 }
 function exaltedInner(due = exaltedDue()) { dropExalted(); if (due) S.cards[due[0]].eot.push({ p: due[1], h: due[1], kw: [], lose: [], ex: 1 }); }
-function exaltedNow() { const due = ownBoard(S.active) && exaltedDue(); if (due) change(() => exaltedInner(due), `Exalted: ${face(S.cards[due[0]]).n}`); }
+function exaltedNow() { const due = exaltedDue(); if (due && ownBoard(S.cards[due[0]].field)) change(() => exaltedInner(due), `Exalted: ${face(S.cards[due[0]]).n}`); }
 function dropExalted() {
-  if (Object.values(S.cards).filter(c => c.atk && c.field === S.active).length < 2) return;
+  if (Object.values(S.cards).filter(c => c.atk && hasTurn(c.field)).length < 2) return;
   for (const c of Object.values(S.cards)) if (c.eot.some(b => b.ex)) c.eot = c.eot.filter(b => !b.ex);
 }
 
@@ -977,7 +981,7 @@ function loreInner(list) {
 }
 /* The tracker reached or passed Main 1. */
 function loreStep() {
-  const list = loreDue(S.active);
+  const list = teamMembers(S.active).flatMap(loreDue);
   if (list.length) change(() => loreInner(list.map(c => S.cards[c.id])), `Chapter: ${tally(list.map(c => face(c).n)).join(', ')}`);
 }
 const loreLate = from => { if (uses('phases')) loreInner(loreDue(from)); };
@@ -997,6 +1001,10 @@ const STEP_NAMES = { sa: 'Attack', d: 'Combat damage' };
 function setStep(i) {
   const left = stepNow();
   S.phase = { seq: S.seq, i, v: 2 };
+  stepChanged(left, i);
+}
+/* What comes with a new step. PlayCommander: also on the device of a teammate, when the other one pressed Next. */
+function stepChanged(left, i) {
   if (i >= MAIN1_STEP && !S.done[S.seq]?.lore) loreStep();
   persist(); drawSteps(); clearNotices(); paintDue(); drawArrows();
   const [, key, parts] = STEPS[i];
@@ -1017,7 +1025,7 @@ function nextStep() {
 /* v31: the tracker sits as a pill in the top bar ("Main 1 ▾" and Next). Tapping the name opens the full bar under the top bar;
    picking a step or ▴ closes it again. Open or closed is not saved: it starts closed. */
 let stepsOpen = false;
-const nextLabel = now => now === STEPS.length - 1 ? 'End turn' : now === DAMAGE_STEP && combatPending() ? 'Resolve damage' : 'Next';
+const nextLabel = now => now === STEPS.length - 1 ? endLabel() : now === DAMAGE_STEP && combatPending() ? 'Resolve damage' : 'Next';
 function openSteps(on) { stepsOpen = on; drawSteps(); fitHeaders(); fitChips(); drawArrows(); placeAlerts(); }
 function drawSteps() {
   const bar = $('#steps'), pill = $('#steppill');
@@ -1915,13 +1923,14 @@ function scryfallDialog() {
    A finished game is written down when the game is reset. */
 const MATCH_STORE = 'battlefield-matches-v1', MAX_MATCHES = 200;
 const spanText = ms => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+const wonBy = (g, i) => g.win != null && (g.teams ? Math.floor(g.win / g.teams) === Math.floor(i / g.teams) : g.win === i);
 function matchesDialog() {
   const list = readStore(MATCH_STORE, []);
   const rows = list.map((g, at) => el('div', { class: 'match' },
     el('div', { class: 'matchhead' }, el('b', {}, new Date(g.t).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })),
       el('small', {}, `${g.turns} round${g.turns === 1 ? '' : 's'}${g.start ? ` · ${spanText(g.t - g.start)}` : ''}`),
       btn('✕', () => layerDialog(matchesDialog, 'Delete this game?', btn('Delete', () => { writeStore(MATCH_STORE, readStore(MATCH_STORE, []).filter((_, k) => k !== at)); matchesDialog(); }, { class: 'danger' })), { 'aria-label': 'Delete this game' })),
-    ...g.players.map((p, i) => el('p', { class: g.win === i ? 'won' : '' }, g.win === i ? '🏆 ' : '', p.n, p.c.length ? el('small', {}, ` ${p.c.join(' + ')}`) : null)),
+    ...g.players.map((p, i) => el('p', { class: wonBy(g, i) ? 'won' : '' }, wonBy(g, i) ? '🏆 ' : '', p.n, p.c.length ? el('small', {}, ` ${p.c.join(' + ')}`) : null)),
     g.win == null ? el('small', { class: 'hint' }, 'No winner written down') : null));
   layerDialog(featuresDialog, 'Match history', el('div', { class: 'copylist tall' }, ...(rows.length ? rows : [el('p', { class: 'where' }, 'No games yet. When you reset a game you can save it here.')])));
   $('#overlay .dialog').classList.add('wide');
@@ -1929,9 +1938,9 @@ function matchesDialog() {
 /* The extra rows in the Reset window, and what they do before and after the board is cleared. */
 function resetExtras() {
   const result = el('select', { 'aria-label': 'Match history' }, el('option', { value: 'no' }, 'Don’t save'), el('option', { value: '' }, 'Save, no winner'),
-    ...Array.from({ length: S.players }, (_, i) => el('option', { value: i }, `${S.fields[i].name} won`)));
+    ...Array.from({ length: S.players }, (_, i) => el('option', { value: i }, `${teamName(i)} won`)));
   const inside = [...Array(S.players).keys()].filter(i => S.out[i] !== 'dead');
-  result.value = S.players > 1 && inside.length === 1 ? String(inside[0]) : S.turn > 1 ? '' : 'no';   // v45: the last one left won
+  result.value = S.players > 1 && inside.length && inside.every(i => allies(i, inside[0])) ? String(inside[0]) : S.turn > 1 ? '' : 'no';   // v45: the last one left won
   const decks = readStore(DECK_STORE, {}), have = [...Array(8).keys()].filter(i => decks[i]?.list?.length && (S.zones.lib[i].length || S.zones.hand[i].length));
   const again = el('input', { type: 'checkbox', id: 'keepdecks' });
   const mull = mullSelect();   // takes effect with Confirm
@@ -1942,7 +1951,7 @@ function resetExtras() {
       el('label', { class: 'span' }, 'Match history', result)].filter(Boolean),
     before() {
       if (result.value === 'no') return;
-      const game = { t: Date.now(), start: S.started, turns: S.turn, win: result.value === '' ? null : Number(result.value),
+      const game = { t: Date.now(), start: S.started, turns: S.turn, win: result.value === '' ? null : Number(result.value), ...(S.teams ? { teams: S.teams } : {}),
         players: Array.from({ length: S.players }, (_, i) => ({ n: S.fields[i].name, c: commandersOf(i).map(c => (c.orig || c.hid || c).n) })) };
       writeStore(MATCH_STORE, [game, ...readStore(MATCH_STORE, [])].slice(0, MAX_MATCHES));
     },
@@ -1952,7 +1961,7 @@ function resetExtras() {
       S.zones = { lib: perPlayer((_, i) => keep && have.includes(i) ? shuffled(decks[i].list) : []), hand: perPlayer(() => []) };
       S.fields.forEach((f, i) => { if (keep && have.includes(i) && decks[i].pa) f.pa = decks[i].pa; else delete f.pa; });
       S.mull = perPlayer(() => null); S.stack = []; delete S.opts.topUp; S.arrows = []; S.phase = { seq: 0, i: 0, v: 2 }; S.started = null;
-      for (const f of S.fields) Object.assign(f, { life: START_LIFE, pc: {}, cd: {}, mana: {}, lost: [], did: [] });
+      for (const f of S.fields) Object.assign(f, { life: startLife(), pc: {}, cd: {}, mana: {}, lost: [], did: [] });
     }
   };
 }
@@ -1977,7 +1986,7 @@ function shortcutsDialog() {
 /* The field under the mouse; otherwise the one shown full size, or the active player's. */
 function keyField() {
   const node = mouseAt && document.elementsFromPoint(mouseAt.x, mouseAt.y).map(n => n.closest('#board .field')).find(Boolean);
-  return node ? Number(node.dataset.field) : focus ?? S.active;
+  return node ? Number(node.dataset.field) : focus ?? turnField();
 }
 const keyAllowed = (name, list) => ['h', 'l', 'b'].includes(name) ? uses('library') : name === 'k' ? uses('stack') && !list[0].fd : true;
 /* Keys that need no card. True when the key was one of them. */
@@ -1995,11 +2004,11 @@ function globalKey(e, key, ctrl) {
   if (e.shiftKey && /^[a-z]$/.test(key)) return false;
   if (key === '[' || key === ']') { sizeStep(key === ']' ? 1 : -1); return true; }
   if (/^[0-9]$/.test(key)) {
-    const p = key === '9' ? S.active : Number(key) - 1;   // v35: 9 = whoever's turn it is
+    const p = key === '9' ? turnField() : Number(key) - 1;   // v35: 9 = whoever's turn it is
     if (p < S.players) { focus = p < 0 || focus === p ? null : p; render(); }
     return true;
   }
-  const run = { u: () => untapField(S.active), o: coinDialog, i: shortcutsDialog, n: () => openSearch(i, true), y: toggleFollow,
+  const run = { u: () => untapField(turnField()), o: coinDialog, i: shortcutsDialog, n: () => openSearch(i, true), y: toggleFollow,
     ...(uses('mana') ? { m: () => { const f = manaKeyField(); if (f !== null) toggleManaTray(f); } } : {}),
     ...(uses('phases') ? { q: nextStep } : {}),
     ...(uses('library') ? { d: () => { drawCards(i, 1); }, s: () => shuffleLibrary(i), v: () => S.zones.lib[i].length ? searchLibrary(i) : libraryView(i), p: () => topDialog(i) } : {}) };
@@ -2110,14 +2119,14 @@ function pickSize(body) {
 /* Follow: full screen moves when the turn does (End turn, Undo, another device). Not during a drag or while picking cards. */
 function toggleFollow() {
   if (follow && focus !== null) follow = false;
-  else { follow = true; focus = S.active; followed = S.active; }
+  else { follow = true; focus = turnField(); followed = S.active; }
   render();
 }
 function followTurn() {
   if (focus === null) { follow = false; return; }   // closing full screen, in whatever way, switches it off
   if (!follow || drag || picking || followed === S.active) return;
   followed = S.active;
-  focus = S.active;
+  focus = turnField();
 }
 /* The field whose mana tracker key M opens or folds. PlayCommander: your own. */
 function manaKeyField() { return S.active; }

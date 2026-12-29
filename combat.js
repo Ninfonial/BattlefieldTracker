@@ -56,7 +56,7 @@ function declareAttack(from, b) {
   const list = from.map(id => S.cards[id]).filter(c => c && mayAttack(c));
   if (!list.length) return false;
   const def = walker ? sideOf(walker) : playerOf(b);
-  if (def === S.active) { nope(`${S.fields[S.active].name} can't attack ${walker ? 'their own planeswalker' : 'themselves'}. Drawn as a plain line.`); return false; }
+  if (hasTurn(def)) { nope(`${teamName(S.active)} can't attack ${walker ? 'their own planeswalker' : 'themselves'}. Drawn as a plain line.`); return false; }
   const warn = [];
   change(() => {
     for (const x of list) {
@@ -79,12 +79,15 @@ function declareAttack(from, b) {
 function declareBlock(from, b) {
   const att = S.cards[b];
   if (!attackTarget(att)) return false;
-  const list = from.map(id => S.cards[id]).filter(c => c && c.id !== b && inPlay(c) && !isEmblem(c) && isCreature(c) && sideOf(c) !== S.active);
+  const list = from.map(id => S.cards[id]).filter(c => c && c.id !== b && inPlay(c) && !isEmblem(c) && isCreature(c) && !hasTurn(sideOf(c)));
   if (!list.length) return false;
   const warn = [];
   if (hasKw(att, 'flying')) list.filter(c => !hasKw(c, 'flying') && !hasKw(c, 'reach')).forEach(c => warn.push(`${face(att).n} has flying, ${face(c).n} has no flying or reach`));
   if (hasKw(att, 'unblockable')) warn.push(`${face(att).n} can’t be blocked`);
   list.filter(c => c.tapped).forEach(c => warn.push(`${face(c).n} is tapped`));
+  // Teams: a player also blocks for their teammate, but not for another team.
+  const goal = attackTarget(att), def = playerOf(goal) ?? (S.cards[goal] ? sideOf(S.cards[goal]) : null);
+  if (S.teams && def !== null) list.filter(c => !allies(sideOf(c), def)).forEach(c => warn.push(`${face(att).n} attacks another team than ${face(c).n}’s`));
   change(() => {
     let k = blockersOf(b).length;
     for (const x of list) { const c = S.cards[x.id]; c.blk = b; c.bo = ++k; }
@@ -130,10 +133,10 @@ function damageTimes(src, to) {
     if (c.field >= S.players || !inPlay(c) || c.fd) continue;
     for (const r of rulesOf(c)) {
       if (r.k !== 'dd' || !reaches(r.w, c, src)) continue;
-      if (r.odd && (CardDB.info(src.o)?.m ?? 0) % 2 !== 1 || r.nw && !(src.arr && src.field === S.active) || r.xh && c.host === src.id) continue;
+      if (r.odd && (CardDB.info(src.o)?.m ?? 0) % 2 !== 1 || r.nw && !(src.arr && hasTurn(src.field)) || r.xh && c.host === src.id) continue;
       if (r.ct && !(c.ctype && hasTribe(src, c.ctype)) || r.ac && !(src.counters || src.generic || customList(src).length)) continue;
-      const mine = side === sideOf(c);
-      if (r.to === 'a' || r.to === 'o' && !mine || r.to === 'op' && p !== null && !mine || r.to === 'p' && p !== null || r.to === 'y' && p !== null && mine
+      const mine = side === sideOf(c), foe = !allies(side, sideOf(c));
+      if (r.to === 'a' || r.to === 'o' && foe || r.to === 'op' && p !== null && foe || r.to === 'p' && p !== null || r.to === 'y' && p !== null && mine
         || r.to === 's' && to === c.id || r.to === 'h' && to === c.host) x *= r.x;
     }
   }
@@ -277,7 +280,7 @@ function combatPlan() {
 }
 /* What a line shows in the Damage step: the total from one card to one thing. */
 const planLabels = plan => {   // the same, as written on the line: "3", "☠ 3" (poison) or "3 ☠1" (toxic)
-  const m = new Map(), life = S.fields.map((f, i) => uses('life') && f.life <= 0 && unlife(i));
+  const m = new Map(), life = S.fields.map((f, i) => i < S.players && uses('life') && teamLife(i) <= 0 && unlife(i));
   for (const h of plan.hits) {
     const k = `${h.from}>${h.to}`, x = m.get(k) || { n: 0, ps: 0 }, p = playerOf(h.to), inf = p !== null && (h.inf || life[p]);
     m.set(k, { n: x.n + (inf ? 0 : h.n), ps: x.ps + (inf ? h.n : 0) + (h.tox || 0) });
@@ -299,7 +302,7 @@ function combatLines() {
   for (const a of list) {
     const blocked = blockersOf(a.id), target = attackTarget(a), side = sideOf(a);
     const recipients = blocked.length + (hasKw(a, 'trample') ? 1 : 0);
-    const split = showDmg && blocked.length && recipients > 1 && powerOf(a) > 0 && mayAssign() ? () => splitDialog(a.id) : null;
+    const split = showDmg && blocked.length && recipients > 1 && powerOf(a) > 0 && mayAssign(a) ? () => splitDialog(a.id) : null;
     if (!blocked.length || hasKw(a, 'trample')) {
       out.push({ a: a.id, b: target, side, kind: 'combat attackline', label: val(a.id, target), split: blocked.length ? split : null,
         title: `${face(a).n} attacks ${targetName(target)}. Click to take the attack back`, remove: () => cancelAttack(a.id) });
@@ -330,7 +333,7 @@ function damageChoices(plan = combatPlan()) {
 }
 const isTrampler = id => hasKw(S.cards[id], 'trample');
 /* The button in the Damage step: only for attackers Resolve damage does not ask about. */
-const wantsAssign = () => stepNow() === DAMAGE_STEP && combatPending() && mayAssign() && damageChoices().some(id => !isTrampler(id));
+const wantsAssign = () => stepNow() === DAMAGE_STEP && combatPending() && mayAssign() && damageChoices().some(id => !!S.teams || !isTrampler(id));   // teams: Resolve damage asks only about the tramplers of whoever presses it
 function assignButton() { return wantsAssign() ? btn('Assign damage', () => assignDialog(damageChoices()), { class: 'assignbtn' }) : null; }
 /* Resolve damage, as every button does it. */
 function resolveAsking(then = null) {
@@ -401,7 +404,8 @@ function endFight(c) {
 /* The tracker went past Damage with nothing left to resolve: creatures marked with Pick attackers (no line) stop attacking too. */
 function combatOver() {
   if (!mayAssign() || combatPending() || !Object.values(S.cards).some(c => c.atk)) return;
-  const ids = Object.values(S.cards).filter(c => c.atk).map(c => c.id);
+  const ids = Object.values(S.cards).filter(c => c.atk && ownBoard(c.field)).map(c => c.id);
+  if (!ids.length) return;
   change(() => { EV.fought = true; ids.forEach(id => endFight(S.cards[id])); restack(ids); }, 'Combat is over');
 }
 /* What the hits do. { from, to, n, pass, s: name, sf: controller, inf, wit, tox }. own(field): whether this device keeps that field (PlayCommander).
@@ -411,12 +415,12 @@ function landHits(hits, own = () => true) {
   const drained = new Map();   // lifelink: one creature's damage in one pass is one gain, however many it hit (v47)
   for (const h of hits) {
     const src = S.cards[h.from], p = playerOf(h.to), t = S.cards[h.to];
-    if (h.pass !== pass) { pass = h.pass; life = S.fields.map(f => f.life); }
+    if (h.pass !== pass) { pass = h.pass; life = S.fields.map((f, i) => i < S.players ? teamLife(i) : f.life); }
     if (p !== null) {
       if (S.monarch === p && h.n > 0) crown = h.sf;
       if (own(p)) {
         const f = S.fields[p], inf = h.inf || uses('life') && life[p] <= 0 && unlife(p), ps = (inf ? h.n : 0) + (h.tox || 0);
-        const took = inf ? 0 : uses('life') ? f.life - lifeAfter(p, f.life, h.n, life[p]) : h.n;   // v45: Worship and the like keep some of it away
+        const took = inf ? 0 : uses('life') ? teamLife(p) - lifeAfter(p, teamLife(p), h.n, life[p]) : h.n;   // v45: Worship and the like keep some of it away
         if (!inf && uses('life')) f.life -= took;
         if (src?.commander && uses('cmdr')) {
           const real = src.orig || src.hid || src, key = `${src.owner}|${real.o}`;
@@ -532,7 +536,7 @@ const lossRule = (c, tx) => rulesOf(c).find(r => r.k === 'll' && (tx === undefin
 const lossDone = id => S.fields.some((_, i) => lostList(i).some(d => d.k === 'end' && d.si === id));
 /* PlayCommander: only the active player and the card's controller. */
 function mayLoss() { return true; }
-const lossHits = (c, to = null) => playersIn().filter(j => j !== sideOf(c) && (to === null || j === to)).map(j => [j, lostSum(j)]).filter(([, n]) => n);
+const lossHits = (c, to = null) => playersIn().filter(j => !allies(j, sideOf(c)) && (to === null || j === to)).map(j => [j, lostSum(j)]).filter(([, n]) => n);
 const lossText = hits => hits.map(([j, n]) => `${S.fields[j].name} loses ${n}`).join(', ');
 function applyLoss(id, to = null) {
   const c = S.cards[id], r = c && lossRule(c), hits = r ? lossHits(c, to) : [];
