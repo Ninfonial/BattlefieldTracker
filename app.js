@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 55;
+const VERSION = 56;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -3216,7 +3216,7 @@ function pileSections(zone, owner) {
 /* Rows for the list view (v27): the same order as the grid. */
 const pileItems = (zone, owner) => pileSections(zone, owner).flatMap(([, l]) => l)
   .map(r => ({ key: recKey(r), o: r.o, faces: r.faces, pn: r.pn, count: r.count, chips: counterChips(r),
-    open: () => pileCard(zone, owner, recKey(r)), menu: (x, y) => pileMenu(zone, owner, recKey(r), x, y) }));
+    from: () => ({ src: zone, i: owner, key: recKey(r) }), open: () => pileCard(zone, owner, recKey(r)), menu: (x, y) => pileMenu(zone, owner, recKey(r), x, y) }));
 /* Everything leaves the pile for hand, library or anywhere else that is not tracked here. */
 function removeAllDialog(zone, owner) {
   const total = pileTotal(zone, owner);

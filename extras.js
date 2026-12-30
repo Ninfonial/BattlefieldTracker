@@ -1194,7 +1194,8 @@ const lvName = x => {
   return x.pn && ns[0] === x.faces[0].n ? x.pn : ns[0];
 };
 const lvCmc = x => CardDB.info(x.o)?.m ?? null;
-/* items: [{ key, o, faces, pn, count, chips, open(), menu(x, y) }]. opts: { text (own name filter, else the window has one),
+/* items: [{ key, o, faces, pn, count, chips, open(), menu(x, y), from() }]. from(): where the card lies, as on a .pilecard ({ src, i, at or key }):
+   the name and the picture carry it, so both can be dragged out (v56); the tick box and ⋮ cannot. opts: { text (own name filter, else the window has one),
    textOf (the window's filter), ticks {has, flip}, win (names the window) }. */
 function listView(items, opts = {}) {
   if (lv.win !== opts.win) lv = { win: opts.win, key: null, type: '', cmc: '', text: '' };
@@ -1213,6 +1214,8 @@ function listView(items, opts = {}) {
     pic.replaceChildren(x ? cardImage({ o: x.o, faces: x.faces, face: 0, pn: x.pn }, true) : el('p', { class: 'nocards' }, 'Empty'));
     pic.setAttribute('aria-label', x ? `Open ${lvName(x)}` : 'No card');
     pic.disabled = !x;
+    for (const k of ['src', 'i', 'at', 'key']) delete pic.dataset[k];
+    if (x) Object.assign(pic.dataset, x.from());
     list.querySelectorAll('.lvrow').forEach(r => r.classList.toggle('current', !!x && r.dataset.key === x.key));
   };
   pic.addEventListener('click', () => cur?.open());
@@ -1225,7 +1228,7 @@ function listView(items, opts = {}) {
       if (tick) { tick.checked = opts.ticks.has(x); tick.addEventListener('change', () => opts.ticks.flip(x)); }
       const row = el('div', { class: 'lvrow' + (tick?.checked ? ' chosen' : ''), role: 'listitem', data: { key: x.key } },
         tick ? el('label', { class: 'lvtick' }, tick) : null,
-        el('button', { type: 'button', class: 'lvname', onclick: () => show(x) }, el('span', {}, name),
+        el('button', { type: 'button', class: 'lvname', data: x.from(), onclick: () => show(x) }, el('span', {}, name),
           x.count > 1 ? el('b', { class: 'lvtimes' }, `×${x.count}`) : null,
           x.chips?.length ? el('small', { class: 'lvchips' }, x.chips.join(' · ')) : null),
         btn('⋮', e => { const r = e.currentTarget.getBoundingClientRect(); x.menu(r.left, r.bottom + 2); }, { class: 'lvmore', 'aria-label': `More: ${name}` }));
@@ -1261,7 +1264,7 @@ function listView(items, opts = {}) {
 const libItems = (i, list, back) => list.map(x => {
   const s = stub(x.o, i), at = () => x.at ?? S.zones.lib[i].indexOf(x.o);
   return { key: x.at !== undefined && x.pos ? `a${x.at}` : x.o, o: x.o, faces: s.faces, pn: s.pn, count: x.n, at: x.at, src: x,
-    open: () => zoneCard(i, 'lib', at(), back), menu: (px, py) => libCardMenu(i, at(), px, py, back) };
+    from: () => ({ src: 'lib', i, at: at() }), open: () => zoneCard(i, 'lib', at(), back), menu: (px, py) => libCardMenu(i, at(), px, py, back) };
 });
 
 /* ---------- hand and mulligans ----------

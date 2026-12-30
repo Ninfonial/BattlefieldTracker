@@ -249,7 +249,7 @@ function tapLibrary(i) {
 /* What a tap on it opens. */
 function openSrc(s) {
   if (!srcThere(s)) return;
-  if (s.node.matches('.pilecard')) { swallowClick = false; s.node.click(); }
+  if (s.node.matches('.pilecard, .lvname, .lvpic')) { swallowClick = false; s.node.click(); }
   else if (s.zone === 'hand') s.back ? handView(s.i) : zoneCard(s.i, 'hand', s.at, closeOverlay);
   else if (s.zone === 'lib') tapLibrary(s.i);
   else pileView(s.zone, s.i);
