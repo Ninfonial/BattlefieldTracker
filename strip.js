@@ -238,6 +238,7 @@ function dropSrc(s, t) {
     const hand = S.zones.hand[s.i], [o] = hand.splice(s.at, 1);
     hand.splice(t.to > s.at ? t.to - 1 : t.to, 0, o);
     persist(); render();
+    motionSort(s.i, t.to > s.at ? t.to - 1 : t.to);
   } else srcMove(s, t.dest, { ...(t.field === undefined ? {} : { field: t.field }), ...(t.host ? { host: t.host } : {}) });
 }
 

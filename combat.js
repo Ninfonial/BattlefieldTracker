@@ -457,6 +457,7 @@ function resolveCombat(then = null) {
     fought.forEach(id => endFight(S.cards[id]));
     restack(fought);
   }, `Combat damage${lines.length ? `: ${lines.slice(0, 6).join(', ')}${lines.length > 6 ? ` +${lines.length - 6} more` : ''}` : ' (none)'}`);
+  slashHits(plan.hits);   // v57
   then?.();   // e.g. on to Main 2, before the notice below (a new step clears notices)
   // Lethal damage: listed to destroy, not moved by itself. Indestructible ones stay.
   const dying = [...plan.dead].filter(id => S.cards[id] && !indestructible(S.cards[id]));

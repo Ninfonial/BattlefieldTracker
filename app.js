@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 56;
+const VERSION = 57;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -2898,6 +2898,7 @@ function fieldNode(i, seat) {
 function endLabel(i = null) { return 'End turn'; }
 function render() {
   dropFx();
+  const moved = motionLook();   // v57: what moved since the last drawing (motion.js)
   pruneMutes();
   for (const id of [...sel]) if (!S.cards[id]) sel.delete(id);
   const board = $('#board');
@@ -2952,6 +2953,7 @@ function render() {
     btn('Cancel', () => { exiling = null; render(); }));
   // v28.1: the banner and the selection bar above change the board's place, so the lines are drawn again after them.
   drawArrows();
+  motionGo(moved);
 }
 
 /* ---------- Android back button: closes the popup, attach mode or full screen field ---------- */
@@ -3434,6 +3436,7 @@ function resetDialog() {
     el('div', { class: 'confirmrow' }, btn('Cancel', closeOverlay), btn('Confirm', () => {
       extra.before();
       const kept = keep.checked ? Object.values(S.cards).filter(c => c.commander) : [];
+      motionReset();
       S.cards = {};
       for (const c of kept) { sendHome(c); c.tax = 0; S.cards[c.id] = c; }
       S.piles = emptyPiles(); S.monarch = null; S.log = []; S.recent = [];
@@ -4759,6 +4762,8 @@ function autoScroll() {
 }
 function endDrag(drop) {
   const d = drag; drag = null;
+  // Where the picture under the finger was let go: from there it glides to its place (motion.js). It is drawn above the finger.
+  motionDrop = drop && d.moved ? { x: d.x, y: d.y - 37, ids: d.src ? [] : d.ids, src: d.src, t: performance.now() } : null;
   clearTimeout(d.long);
   cancelAnimationFrame(d.raf);
   d.ghost.remove(); d.dock.remove(); $('#insline')?.remove();

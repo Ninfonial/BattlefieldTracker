@@ -911,3 +911,23 @@ body.onefield #board { padding-top:max(6px, env(safe-area-inset-top)); }
 .field header .quicktools { order:3; margin-left:0; display:none; } .field header.onebar .quicktools { order:2; margin-left:0; }
 #board.quick1 .quicktools { display:flex; } .quicktools .q2 { display:none; } #board.quick2 .quicktools .q2 { display:inline-block; }
 .field header .quicktools .qdestroy { border-color:#a3434e; color:#f09595; margin-left:6px; } .field header .quicktools .qexile { border-color:#6b5bb0; color:#b9a8f0; }
+
+/* ---------- v57: movement (motion.js). Over the board and its lines, under the alerts and windows. ---------- */
+#fly { position:fixed; inset:0; z-index:8; pointer-events:none; overflow:hidden; contain:strict; }
+#fly .flyfield { position:absolute; inset:0; }
+#fly .flyer { position:absolute; left:0; top:0; will-change:transform; }
+#fly .flyer > .art { position:absolute; inset:0; box-shadow:0 6px 18px #000b; }
+/* Claw marks: combat damage dealt to a card. */
+.slash { position:absolute; inset:0; pointer-events:none; }
+.slash svg { display:block; width:100%; height:100%; }
+/* Dark, slightly wider edge below, so the red shows on red cards too */
+.slash .cut { fill:#2a0403; stroke:#2a0403; stroke-width:2.2; stroke-linejoin:round; }
+.slash .red { fill:#c4281c; }
+/* Each mark is torn from top right to bottom left, 35 ms after the one before; the thin ones fade first */
+.slash g { clip-path:polygon(200% -100%, 200% -100%, 200% -100%); animation:slashcut 130ms cubic-bezier(.3,0,.3,1) both, slashfade calc(var(--ms) * .3) ease-in both;
+  animation-delay:calc(var(--gone) + var(--i) * 35ms), calc(var(--gone) + var(--ms) * (.52 + var(--late, 0))); }
+.slash g:nth-child(2) { --late:.17; } .slash g:nth-child(3) { --late:.1; } .slash g:nth-child(1) { --late:.05; }
+.slash g { transform-box:view-box; }
+@keyframes slashcut { from { clip-path:polygon(100% 0, 100% 0, 100% 0); } to { clip-path:polygon(100% -110%, 100% 110%, -110% 110%, -110% 0%); } }
+@keyframes slashfade { from { opacity:1; } to { opacity:0; } }
+@media (prefers-reduced-motion:reduce) { .slash g { clip-path:none; animation-name:none, slashfade; } }

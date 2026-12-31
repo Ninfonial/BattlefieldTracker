@@ -1587,6 +1587,7 @@ function useDeck(i, list, lead, text, pa = {}) {
   all[i] = { list, cmd: lead, text, ...(Object.keys(pa).length ? { pa } : {}) };
   writeStore(DECK_STORE, all);
   let left = 0;
+  motionReset();
   change(() => {
     EV.quiet = true;
     S.zones.lib[i] = shuffled(list); S.zones.hand[i] = []; S.mull[i] = null;
@@ -2178,7 +2179,7 @@ async function sendSlowdowns() {
 }
 
 /* ---------- start ---------- */
-function renderExtras() { lossPaint.forEach(f => f()); drawSteps(); drawStack(); fitChips(); drawArrows(); fitFull(); paintDue(); paintPings(); drawTray(); }
+function renderExtras() { lossPaint.forEach(f => f()); drawSteps(); drawStack(); fitChips(); drawArrows(); fitFull(); paintDue(); paintPings(); paintSlashes(); drawTray(); }
 function initExtras() {
   PICKED = readStore(PICKED_STORE, {});
   $('#features').addEventListener('click', featuresDialog);

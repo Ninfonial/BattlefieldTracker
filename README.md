@@ -110,6 +110,12 @@ Tap **↶ Undo**. The last 10 steps can be undone, including mass destroy, even 
 
 ---
 
+## Cards that move
+
+Cards move to where they go: down to the graveyard, exile or command zone, out of the hand, library, graveyard or exile onto the field, and from the library into the hand, where a drawn card rises and turns over on the way. It goes for buttons, menus and keys as well as for dragging; a card you drag glides on from where you let go. A pile shows its new number once the card has landed. A token fades out as it reaches the pile, and a double-faced card turns over in place. When combat damage is resolved, red claw marks show for 2 seconds on every creature and planeswalker that was dealt damage.
+
+All of this is only for the eye: the game changes at once, you can go on without waiting, and Undo stops whatever is still moving. With *reduce motion* on in the device's settings nothing moves and the claw marks only fade.
+
 ## Selecting many cards
 
 **Touch**
