@@ -279,39 +279,44 @@ function combatPlan() {
   return { hits, dead, need, auto, used };
 }
 /* What a line shows in the Damage step: the total from one card to one thing. */
-const planLabels = plan => {   // the same, as written on the line: "3", "☠ 3" (poison) or "3 ☠1" (toxic)
+const planParts = plan => {   // the same with poison apart: { n: damage, ps: poison }
   const m = new Map(), life = S.fields.map((f, i) => i < S.players && uses('life') && teamLife(i) <= 0 && unlife(i));
   for (const h of plan.hits) {
     const k = `${h.from}>${h.to}`, x = m.get(k) || { n: 0, ps: 0 }, p = playerOf(h.to), inf = p !== null && (h.inf || life[p]);
     m.set(k, { n: x.n + (inf ? 0 : h.n), ps: x.ps + (inf ? h.n : 0) + (h.tox || 0) });
   }
-  return new Map([...m].map(([k, x]) => [k, !x.ps ? String(x.n) : x.n ? `${x.n} ☠${x.ps}` : `☠ ${x.ps}`]));
+  return m;
+};
+const partText = list => {   // one or more of them added up, as written on a line: "3", "☠ 3" (poison) or "3 ☠1" (toxic)
+  const n = list.reduce((z, x) => z + x.n, 0), ps = list.reduce((z, x) => z + x.ps, 0);
+  return !ps ? String(n) : n ? `${n} ☠${ps}` : `☠ ${ps}`;
 };
 const planTotals = plan => { const m = new Map(); for (const h of plan.hits) m.set(`${h.from}>${h.to}`, (m.get(`${h.from}>${h.to}`) || 0) + h.n); return m; };
 const combatPending = () => attackers().length > 0;
 
 /* ---------- the lines ---------- */
+/* v58: one entry per attack that gets through (to a player or planeswalker) and one per block. drawArrows (extras.js) joins the attacks on
+   one target into one arrow. The color is the defending player's: whoever attacks is known, whom they attack is not.
+   `part` is the damage dealt along the line, `back` what the attacker takes from that blocker. */
 function combatLines() {
   if (!uses('phases')) return [];
   const list = attackers();
   if (!list.length) return [];
   const showDmg = stepNow() === DAMAGE_STEP;
-  const totals = showDmg ? planLabels(combatPlan()) : null;
-  const val = (a, b) => showDmg ? totals.get(`${a}>${b}`) || 0 : null;
+  const parts = showDmg ? planParts(combatPlan()) : null;
+  const part = (a, b) => showDmg ? parts.get(`${a}>${b}`) || { n: 0, ps: 0 } : null;
   const out = [];
   for (const a of list) {
-    const blocked = blockersOf(a.id), target = attackTarget(a), side = sideOf(a);
+    const blocked = blockersOf(a.id), target = attackTarget(a);
     const recipients = blocked.length + (hasKw(a, 'trample') ? 1 : 0);
-    const split = showDmg && blocked.length && recipients > 1 && powerOf(a) > 0 && mayAssign(a) ? () => splitDialog(a.id) : null;
+    const split = showDmg && blocked.length && recipients > 1 && powerOf(a) > 0 && mayAssign(a) ? a.id : null;
     if (!blocked.length || hasKw(a, 'trample')) {
-      out.push({ a: a.id, b: target, side, kind: 'combat attackline', label: val(a.id, target), split: blocked.length ? split : null,
-        title: `${face(a).n} attacks ${targetName(target)}. Click to take the attack back`, remove: () => cancelAttack(a.id) });
+      out.push({ a: a.id, b: target, side: playerOf(target) ?? sideOf(S.cards[target]), kind: 'attackline', group: `${a.field}>${target}`, part: part(a.id, target), split,
+        title: `${face(a).n} attacks ${targetName(target)}. Click to select, click again to take the attack back`, remove: () => cancelAttack(a.id) });
     }
     for (const b of blocked) {
-      out.push({ a: a.id, b: b.id, side, kind: 'combat attackline', label: val(a.id, b.id), split,
-        title: `${face(a).n} is blocked by ${face(b).n}. Click to take the block back`, remove: () => cancelBlock(b.id) });
-      out.push({ a: b.id, b: a.id, side: sideOf(b), kind: 'combat blockline', label: val(b.id, a.id),
-        title: `${face(b).n} blocks ${face(a).n}. Click to take the block back`, remove: () => cancelBlock(b.id) });
+      out.push({ a: b.id, b: a.id, side: sideOf(b), kind: 'blockline', part: part(a.id, b.id), back: part(b.id, a.id), split,
+        title: `${face(b).n} blocks ${face(a).n}. Click to select, click again to take the block back`, remove: () => cancelBlock(b.id) });
     }
   }
   return out;

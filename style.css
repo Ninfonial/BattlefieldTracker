@@ -687,8 +687,10 @@ body.dragging .fan::before { content:""; position:absolute; left:50%; top:0; bot
 .stackitem .kind { position:absolute; left:0; right:0; bottom:0; background:#000d; color:var(--accent); font-size:9px; font-weight:800; text-align:center; }
 /* Lines. The cursor over one is an X: a click removes it. */
 #arrows { position:fixed; inset:0; width:100%; height:100%; z-index:8; pointer-events:none; } body.dragging #arrows { display:none; }
-#arrows .hit { pointer-events:stroke; cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26'%3E%3Cpath d='M5 5L21 21M21 5L5 21' stroke='%23000' stroke-width='7' stroke-linecap='round'/%3E%3Cpath d='M5 5L21 21M21 5L5 21' stroke='%23ff5547' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E") 13 13, not-allowed; }
-#arrows .arrow:hover .ink { stroke:#ff5547; } #arrows .arrow:hover .tip { fill:#ff5547; }
+#arrows .hit { pointer-events:stroke; cursor:pointer; }
+#arrows .picked .hit { cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26'%3E%3Cpath d='M5 5L21 21M21 5L5 21' stroke='%23000' stroke-width='7' stroke-linecap='round'/%3E%3Cpath d='M5 5L21 21M21 5L5 21' stroke='%23ff5547' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E") 13 13, not-allowed; }
+#arrows > .off { opacity:.13; } #arrows > .own:not(.on) { display:none; }
+#arrows .ink.picked > :not(.tip) { stroke:#ff5547; } #arrows .ink.picked > .tip { fill:#ff5547; }
 body.targeting #arrows .hit { pointer-events:none; } body.targeting .field { cursor:crosshair; }
 
 /* ---------- v21 ---------- */
@@ -777,7 +779,7 @@ h2 .realname { display:block; font-size:13px; font-weight:600; color:var(--dim);
 /* v29: combat */
 .chip.blk { background:#2d6cdf; color:#fff; }
 .chip.dmgchip { background:#5a1820; color:#ffd0d5; border:1px solid #e0384a; } .chip.dmgchip.lethal { background:#e0384a; color:#fff; }
-#arrows .dmgtag { pointer-events:none; } #arrows .dmgtag.split { pointer-events:all; cursor:pointer; }
+#arrows .dmgtag { pointer-events:all; cursor:pointer; }
 #arrows .dmgtag.split rect { stroke-dasharray:5 3; }
 body.targeting #arrows .dmgtag { pointer-events:none; }
 .dmgrow button { min-width:44px; min-height:36px; }

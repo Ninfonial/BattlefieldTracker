@@ -1739,7 +1739,7 @@ function stackDialog(id) {
 
 /* ---------- lines ----------
    Drawn over the board from a card (or something on the stack) to another card, something on the stack, or a player's name.
-   They follow the cards and go when the turn ends. Clicking one removes it. */
+   They follow the cards and go when the turn ends. The first click on one selects it, a second click removes it. */
 let arrowing = null;   // where the new lines start: a list of ids
 const playerOf = id => /^p\d$/.test(id) && Number(id[1]) < S.players ? Number(id[1]) : null;
 const arrowName = id => S.cards[id] ? face(S.cards[id]).n : stackItem(id)?.n || (playerOf(id) !== null ? S.fields[playerOf(id)].name : null);
@@ -1770,7 +1770,8 @@ const arrowNode = id => playerOf(id) !== null ? document.querySelector(`#board .
   || [...document.querySelectorAll('#board .stack.compact')].find(n => n.dataset.ids.split(',').includes(id))?.querySelector('.card') || null;
 // v31: an attachment past the fourth tab has no tab; its line goes to the card it is on.
 const tabHost = n => n?.classList.contains('tabmore') ? n.closest('.stack').querySelector('.card.host') : n;
-/* The part of a card that shows: behind a fan only its name strip. Null when it is scrolled out of sight. */
+/* The part of a card that shows: behind a fan only its name strip. `box` is the picture, for lines that leave or arrive at its edge.
+   v58: a card scrolled out of sight gives the nearest point at the edge of what shows, with `out` = which way it lies. */
 function arrowSpot(id) {
   const n = arrowNode(id);
   if (!n) return null;
@@ -1778,10 +1779,82 @@ function arrowSpot(id) {
   // v26.1: a player is the text itself ("♥ 34" or the name), not the whole button, so the tip lands on the number.
   let r = n.getBoundingClientRect();
   if (player) { const t = document.createRange(); t.selectNodeContents(n); const q = t.getBoundingClientRect(); if (q.width && q.height) r = q; }
-  const x = r.left + r.width / 2, y = strip ? r.top + 8 : r.top + r.height / 2;
-  const boxes = n.closest('#stackpop') ? [n.closest('.stackrow')] : [n.closest('.body'), $('#board')].filter(Boolean);
-  if (boxes.some(b => { const q = b.getBoundingClientRect(); return x < q.left || x > q.right || y < q.top || y > q.bottom; })) return null;
-  return { x, y, r: player ? 0 : strip ? 8 : Math.min(r.width, r.height) * .3, ...(player ? { hw: r.width / 2 + 3, hh: r.height / 2 + 3 } : {}) };
+  let x = r.left + r.width / 2, y = strip ? r.top + 8 : r.top + r.height / 2;
+  const popup = n.closest('#stackpop'), views = (popup ? [n.closest('.stackrow')] : [n.closest('.body'), $('#board')].filter(Boolean)).map(b => b.getBoundingClientRect());
+  const x0 = x, y0 = y;
+  for (const q of views) { x = Math.max(q.left + 6, Math.min(q.right - 6, x)); y = Math.max(q.top + 6, Math.min(q.bottom - 6, y)); }
+  if (views.some(q => x0 < q.left || x0 > q.right || y0 < q.top || y0 > q.bottom)) {
+    return popup || player || views.some(q => !q.width || !q.height) ? null : { x, y, r: 0, out: [x0 - x, y0 - y], box: { left: x, right: x, top: y, bottom: y } };
+  }
+  const art = !strip && !player && n.querySelector('.art')?.getBoundingClientRect(), b = art && art.width ? art : r;
+  return { x: x0, y: y0, r: player ? 0 : strip ? 8 : Math.min(r.width, r.height) * .3, ...(player ? { hw: r.width / 2 + 3, hh: r.height / 2 + 3 } : {}),
+    // What shows of it: a card half under the edge of its field has its edge there.
+    box: { left: b.left, right: b.right, top: Math.max(b.top, ...views.map(q => q.top)), bottom: Math.min(strip ? b.top + 16 : b.bottom, ...views.map(q => q.bottom)) } };
+}
+/* v58: one fight at a time. What is pointed at (a list of ids or line keys) or was clicked (one key) keeps its lines, the others fade. Only looks:
+   on this screen, never saved or sent. Every drawn part has `keys`: the cards, players and lines it belongs to. */
+let lineHover = null, lineHeld = null;
+function paintLines() {
+  const parts = [...$('#arrows').children], has = n => n.keys.some(k => f.includes(k));
+  if (lineHeld && !parts.some(n => n.keys.includes(lineHeld))) lineHeld = null;
+  let f = lineHeld ? [lineHeld] : !drag && !arrowing && lineHover || [];
+  if (!parts.some(has)) f = [];
+  for (const n of parts) {
+    const on = f.length > 0 && has(n);
+    n.classList.toggle('on', on); n.classList.toggle('off', f.length > 0 && !on);
+    n.classList.toggle('picked', !!lineHeld && n.line === lineHeld && lineHeld[0] !== 'T');
+  }
+}
+const holdLine = key => { lineHeld = key; paintLines(); };
+/* A line can lie over a button in a header: the button goes first. */
+const underLine = e => e.isTrusted && document.elementsFromPoint(e.clientX, e.clientY).find(n => !n.closest('#arrows'))?.closest('.field > header button, .field header button, #top button');
+function clickLine(e, key, remove) {
+  const b = underLine(e);
+  e.stopPropagation();
+  if (b) return b.click();
+  if (remove && lineHeld === key) { lineHeld = null; remove(); paintLines(); } else holdLine(key);
+}
+function watchLines() {
+  const at = n => {
+    const line = n.closest?.('#arrows [data-line]');
+    if (line) return [line.dataset.line];
+    const tile = n.closest?.('#board .stack.compact'), card = n.closest?.('#board .card[data-id], #stackpop [data-item]'), life = n.closest?.('#board .field .lifenum, #board .field header .name');
+    return tile ? tile.dataset.ids.split(',') : card ? [card.dataset.id || card.dataset.item] : life ? [`p${life.closest('.field').dataset.field}`] : null;
+  };
+  document.addEventListener('pointerover', e => {
+    const to = e.pointerType === 'mouse' ? at(e.target) : null;
+    if (String(to) !== String(lineHover)) { lineHover = to; paintLines(); }
+  });
+  document.addEventListener('pointerdown', e => { if (lineHeld && !e.target.closest?.('#arrows')) holdLine(null); }, true);
+}
+/* The attackers of one target from one field are joined: a thin line from each to a point just clear of their row, and one thick arrow from there.
+   Where that point lies goes by the cards on the screen alone, so every device joins them in the same way. */
+function joinAttacks(list) {
+  const groups = new Map();
+  for (const x of list) { if (!groups.has(x.group)) groups.set(x.group, []); groups.get(x.group).push(x); }
+  const out = [], level = new Map();
+  for (const [key, all] of groups) {
+    const t = arrowSpot(all[0].b), stems = new Map();   // tokens drawn as one tile share a line
+    if (!t) continue;
+    for (const x of all) {
+      const n = arrowNode(x.a), p = arrowSpot(x.a);
+      if (p) stems.has(n) ? stems.get(n).list.push(x) : stems.set(n, { p, list: [x] });
+    }
+    if (stems.size) out.push({ key, all, t, stems: [...stems.values()], field: key.split('>')[0] });
+  }
+  for (const g of out) {
+    const seen = g.stems.filter(s => !s.p.out), by = seen.length ? seen : g.stems, mid = by.reduce((z, s) => z + s.p.x, 0) / by.length;
+    const top = Math.min(...by.map(s => s.p.box.top)), low = Math.max(...by.map(s => s.p.box.bottom));
+    const down = g.t.y > low, edge = down ? low : top, room = Math.abs(g.t.y - edge), x = mid + (g.t.x - mid) * .3;
+    Object.assign(g, { down, edge, room, x, side: `${g.field}${down}` });
+  }
+  // Groups from one row meet at different heights, so that they do not lie on each other.
+  for (const g of [...out].sort((a, b) => Math.abs(a.t.x - a.x) - Math.abs(b.t.x - b.x))) {
+    const k = level.get(g.side) || 0;
+    level.set(g.side, k + 1);
+    g.y = g.edge + (g.down ? 1 : -1) * (14 + 9 * k);
+  }
+  return out;
 }
 function drawArrows() {
   const svg = $('#arrows'), before = S.arrows.length;
@@ -1791,49 +1864,112 @@ function drawArrows() {
   clear.hidden = !S.arrows.length;
   clear.textContent = `Clear lines (${S.arrows.length})`;
   const make = (tag, props, ...kids) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) n.setAttribute(k, v); n.append(...kids); return n; };
-  const out = [], labels = [];
-  const pairs = new Map();   // lines between the same two things in the same direction bow further out, one after another
-  // v29: combat lines come from the cards (attacking, blocking), plain lines from S.arrows.
-  const specs = [...S.arrows.map(x => ({ a: x.a, b: x.b, remove: () => removeArrow(x) })), ...combatLines()];
-  for (const arrow of drag ? [] : specs) {
-    const { a, b } = arrow, p = arrowSpot(a), q = arrowSpot(b);
-    if (!p || !q) continue;
-    const key = `${a}>${b}`, nth = pairs.get(key) || 0;
-    pairs.set(key, nth + 1);
-    // v24: every line is a curve bent to its own left, so A→B and B→A bow apart instead of lying on top of each other.
-    // The bend depends only on the two ends and the line's place in S.arrows, so every device draws the same curve.
+  const unit = (x, y) => { const l = Math.hypot(x, y) || 1; return [x / l, y / l]; };
+  // v58: all black edges lie under all colors, so no line cuts another one where they cross. Then the numbers, and what can be clicked.
+  const edges = [], inks = [], hits = [], tags = [];
+  const path = (d, w, stroke, more) => make('path', { d, fill: 'none', stroke, 'stroke-width': w, 'stroke-linecap': 'round', ...more });
+  const shape = (points, fill, more) => make('polygon', { points, fill, 'stroke-linejoin': 'round', ...more });
+  const tip = (x, y, ux, uy, z) => `${x},${y} ${x - ux * z - uy * z * .62},${y - uy * z + ux * z * .62} ${x - ux * z + uy * z * .62},${y - uy * z - ux * z * .62}`;
+  const put = (o, { d, w, colour, dash, head, extra = [], out = [] }) => {
+    const edge = make('g', {}, path(d, w + 4, '#000')), ink = make('g', { class: 'ink' }, path(d, w, colour, dash ? { 'stroke-dasharray': dash, 'stroke-linecap': 'butt' } : {}));
+    // An end that is scrolled out of sight: a small head at the edge, pointing at where the card is.
+    for (const p of out) if (p.out) { const [ux, uy] = unit(...p.out); extra.push(['polygon', { points: tip(p.x + ux * 5, p.y + uy * 5, ux, uy, 13) }]); }
+    for (const points of head ? [head] : []) { edge.append(shape(points, '#000', { stroke: '#000', 'stroke-width': 4 })); ink.append(shape(points, colour, { class: 'tip' })); }
+    for (const [tag, props] of extra) { edge.append(make(tag, { ...props, fill: '#000', stroke: '#000', 'stroke-width': 4 })); ink.append(make(tag, { ...props, class: 'tip', fill: colour })); }
+    for (const n of [edge, ink]) { n.keys = o.keys; n.line = o.line; }
+    edges.push(edge); inks.push(ink);
+    const hit = make('g', { class: o.cls }, make('title', {}), path(o.hit || d, o.wide || 18, 'transparent', { class: 'hit' }));
+    hit.firstChild.textContent = o.title; hit.dataset.line = hit.line = o.line; hit.keys = o.keys;
+    hit.addEventListener('click', e => clickLine(e, o.line, o.remove));
+    hits.push(hit);
+  };
+  // `split`: the attackers whose damage is assigned from this number.
+  const tag = (x, y, text, colour, keys, line, { from, to, split = [], cls = '', title = 'Damage' }) => {
+    const w = 14 + String(text).length * 9, t = make('g', { class: 'dmgtag' + (split.length ? ' split' : '') + cls, transform: `translate(${Math.round(x)},${Math.round(y)})` },
+      make('title', {}, split.length ? 'Damage. Tap to split it' : title),
+      make('rect', { x: -w / 2, y: -13, width: w, height: 26, rx: 13, fill: '#10131a', stroke: colour, 'stroke-width': 3 }),
+      make('text', { x: 0, y: 6, 'text-anchor': 'middle', fill: '#fff', 'font-size': 17, 'font-weight': 800 }, String(text)));
+    if (from) t.dataset.from = from;
+    if (to) t.dataset.to = to;
+    t.dataset.line = line; t.keys = keys;
+    t.addEventListener('click', e => { if (split.length) { e.stopPropagation(); assignDialog(split); } else clickLine(e, line); });
+    tags.push(t);
+  };
+  /* One line by itself. v24: a curve bent to its own left, so A→B and B→A bow apart instead of lying on top of each other. The bend depends only on
+     the two ends and the line's place in S.arrows, so every device draws the same curve. */
+  const single = (o, p, q, colour, nth = 0) => {
     const len = Math.hypot(q.x - p.x, q.y - p.y) || 1, ux = (q.x - p.x) / len, uy = (q.y - p.y) / len;
-    const bend = Math.min(len * .22, 90) * (1 + nth * .6);
-    const cx = (p.x + q.x) / 2 + uy * bend, cy = (p.y + q.y) / 2 - ux * bend;
-    const unit = (x, y) => { const l = Math.hypot(x, y) || 1; return [x / l, y / l]; };
+    const bend = Math.min(len * .22, 90) * (1 + nth * .6), cx = (p.x + q.x) / 2 + uy * bend, cy = (p.y + q.y) / 2 - ux * bend;
     const [sx0, sy0] = unit(cx - p.x, cy - p.y), [ex0, ey0] = unit(q.x - cx, q.y - cy);
     // A player's end stops at the edge of the number's text, whichever side the line comes from.
     const qr = q.hw ? Math.min(q.hw / (Math.abs(ex0) || 1e-6), q.hh / (Math.abs(ey0) || 1e-6)) : Math.min(q.r, len * .2);
     const sx = p.x + sx0 * Math.min(p.r, len * .2), sy = p.y + sy0 * Math.min(p.r, len * .2), ex = q.x - ex0 * qr, ey = q.y - ey0 * qr;
-    const colour = COLORS[arrow.side ?? (S.cards[a] ? sideOf(S.cards[a]) : stackItem(a).by)][1], bx = ex - ex0 * 16, by = ey - ey0 * 16;
-    const curve = to => ({ d: `M${sx},${sy} Q${cx},${cy} ${to}`, fill: 'none', 'stroke-linecap': 'round' });
-    const line = curve(`${bx},${by}`), head = `${ex},${ey} ${bx - ey0 * 10},${by + ex0 * 10} ${bx + ey0 * 10},${by - ex0 * 10}`;
-    // The last one is not seen: it makes the line easy to hit.
-    const g = make('g', { class: 'arrow' }, make('title', {}), make('path', { ...line, stroke: '#000', 'stroke-width': 9 }), make('polygon', { points: head, fill: colour, stroke: '#000', 'stroke-width': 4, 'stroke-linejoin': 'round' }),
-      make('path', { ...line, class: 'ink', stroke: colour, 'stroke-width': 5 }), make('polygon', { points: head, class: 'tip', fill: colour }),
-      make('path', { ...curve(`${ex},${ey}`), class: 'hit', stroke: 'transparent', 'stroke-width': 18 }));
-    g.firstChild.textContent = arrow.title || `${arrowName(a)} → ${arrowName(b)}. Click to remove`;
-    if (arrow.kind) g.classList.add(...arrow.kind.split(' '));
-    g.addEventListener('click', arrow.remove);
-    out.push(g);
-    // v29: damage on a combat line in the Damage step, at the middle of the curve. Tapped to split an attacker's damage.
-    if (arrow.label != null) {
-      const mx = (sx + 2 * cx + ex) / 4, my = (sy + 2 * cy + ey) / 4, txt = String(arrow.label), w = 14 + txt.length * 9;
-      const tag = make('g', { class: 'dmgtag' + (arrow.split ? ' split' : ''), transform: `translate(${mx},${my})` },
-        make('title', {}, arrow.split ? 'Damage. Tap to split it' : 'Damage'),
-        make('rect', { x: -w / 2, y: -13, width: w, height: 26, rx: 13, fill: '#10131a', stroke: colour, 'stroke-width': 3 }),
-        make('text', { x: 0, y: 6, 'text-anchor': 'middle', fill: '#fff', 'font-size': 17, 'font-weight': 800 }, txt));
-      tag.dataset.from = a; tag.dataset.to = b;
-      if (arrow.split) tag.addEventListener('click', e => { e.stopPropagation(); arrow.split(); });
-      labels.push(tag);
-    }
+    put({ ...o, hit: `M${sx},${sy} Q${cx},${cy} ${ex},${ey}` }, { d: `M${sx},${sy} Q${cx},${cy} ${ex - ex0 * 16},${ey - ey0 * 16}`, w: 5, colour, head: tip(ex, ey, ex0, ey0, 16), out: [p] });
+    return [sx, sy, cx, cy, ex, ey];
+  };
+  // A number on a long line stands at its middle, or a little further along where it would cover a button.
+  const taken = [...document.querySelectorAll('.field header button, #top button')].map(b => b.getBoundingClientRect()).filter(r => r.width);
+  const along = (x0, y0, cx, cy, x1, y1) => {
+    const at = t => [(1 - t) ** 2 * x0 + 2 * t * (1 - t) * cx + t * t * x1, (1 - t) ** 2 * y0 + 2 * t * (1 - t) * cy + t * t * y1];
+    return [.5, .42, .58, .34, .66, .26, .74, .2, .8].map(at).find(([x, y]) => !taken.some(r => x > r.left - 20 && x < r.right + 20 && y > r.top - 14 && y < r.bottom + 14)) || at(.5);
+  };
+  // v29: combat lines come from the cards (attacking, blocking), plain lines from S.arrows.
+  const combat = drag ? [] : combatLines(), pairs = new Map();   // plain lines between the same two things in the same direction bow further out, one after another
+  for (const x of drag ? [] : S.arrows) {
+    const p = arrowSpot(x.a), q = arrowSpot(x.b), line = `${x.a}>${x.b}`;
+    if (!p || !q || p.out && q.out) continue;
+    const nth = pairs.get(line) || 0;
+    pairs.set(line, nth + 1);
+    single({ cls: 'arrow', line, keys: [x.a, x.b, line], title: `${arrowName(x.a)} → ${arrowName(x.b)}. Click to select, click again to remove`, remove: () => removeArrow(x) },
+      p, q, COLORS[S.cards[x.a] ? sideOf(S.cards[x.a]) : stackItem(x.a).by][1], nth);
   }
-  svg.replaceChildren(...out, ...labels);
+  for (const { key, all, t, stems, x: jx, y: jy, down } of joinAttacks(combat.filter(x => x.kind === 'attackline'))) {
+    const colour = COLORS[all[0].side][1], to = all[0].b, trunk = `T${key}`, dmg = all[0].part, split = all.filter(x => x.split).map(x => x.split);
+    const keyOf = x => `${x.a}>${x.b}`, one = s => ({ cls: 'arrow combat attackline', line: keyOf(s.list[0]), title: s.list[0].title, remove: s.list[0].remove });
+    if (stems.length === 1) {
+      const [s] = stems, n = s.list.length, line = keyOf(s.list[0]), keys = [...s.list.flatMap(x => [x.a, keyOf(x)]), to];
+      if (s.p.out && t.out) continue;
+      const at = single({ ...one(s), keys }, s.p, t, colour);
+      if (dmg || n > 1) tag(...along(...at), dmg ? partText(all.map(x => x.part)) : `×${n}`, colour, keys, line, { from: s.list[0].a, to, split, title: dmg ? 'Damage' : `${n} attackers` });
+      continue;
+    }
+    const s = down ? 1 : -1, keys = [trunk, to, ...all.flatMap(x => [x.a, keyOf(x)])];
+    for (const st of stems) {
+      const { p, list } = st, y = p.out ? p.y : down ? p.box.bottom : p.box.top, own = [...list.flatMap(x => [x.a, keyOf(x)]), to, trunk];
+      put({ ...one(st), keys: own, wide: 14 }, { d: `M${p.x},${y} C${p.x},${jy} ${(p.x + jx) / 2},${jy} ${jx},${jy}`, w: 3.5, colour, out: [p] });
+      // Each attacker's own number, shown while this fight is in focus.
+      if (dmg) tag(p.x + (list[0].split ? 34 : 0), y - s * 2, partText(list.map(x => x.part)), colour, own, keyOf(list[0]), { from: list[0].a, to, cls: ' own' });
+    }
+    const dx = t.x - jx, dy = t.y - jy, steep = Math.abs(dy) > Math.abs(dx) * .35;
+    const cx = jx + dx * (steep ? .12 : .5), cy = steep ? jy + dy * .5 : Math.min(jy, t.y) - Math.min(40, Math.abs(dx) * .12), [ux, uy] = unit(t.x - cx, t.y - cy);
+    const r = t.hw ? Math.min(t.hw / (Math.abs(ux) || 1e-6), t.hh / (Math.abs(uy) || 1e-6)) : t.r, ex = t.x - ux * r, ey = t.y - uy * r;
+    put({ cls: 'trunk', line: trunk, keys, title: `${all.length} attack ${targetName(to)}. Click to see only these`, hit: `M${jx},${jy} Q${cx},${cy} ${ex},${ey}`, wide: 22 },
+      { d: `M${jx},${jy} Q${cx},${cy} ${ex - ux * 20},${ey - uy * 20}`, w: 8, colour, head: tip(ex, ey, ux, uy, 23) });
+    tag(...along(jx, jy, cx, cy, ex, ey), dmg ? partText(all.map(x => x.part)) : `×${all.length}`, colour, keys, trunk, { to, split, cls: ' total', title: dmg ? 'Damage that gets through' : `${all.length} attackers` });
+  }
+  // Blocks: one dashed line each, a dot at the blocker and a bar at the attacker. What a card takes stands beside that card.
+  const fights = new Map();
+  let low = 0;   // blocks between cards side by side hang under them, each at its own depth
+  for (const x of combat) if (x.kind === 'blockline') { if (!fights.has(x.b)) fights.set(x.b, []); fights.get(x.b).push(x); }
+  for (const [att, list] of fights) {
+    const q = arrowSpot(att), wide = q ? q.box.right - q.box.left : 0, step = Math.min(18, wide / list.length), all = [att, ...list.flatMap(x => [x.a, `${x.a}>${att}`])];
+    if (!q) continue;
+    let far = -1;
+    list.forEach((x, i) => {
+      const p = arrowSpot(x.a), colour = COLORS[x.side][1], line = `${x.a}>${att}`, keys = [x.a, att, line];
+      if (!p || p.out && q.out) return;
+      const level = p.box.bottom > q.box.top && q.box.bottom > p.box.top, s1 = level || q.y > p.y ? 1 : -1, s2 = level ? 1 : -s1;   // which side of each card: 1 = its lower edge
+      const x1 = p.x, y1 = p.out ? p.y : s1 > 0 ? p.box.bottom : p.box.top, x2 = q.x + (i - (list.length - 1) / 2) * step, y2 = q.out ? q.y : (s2 > 0 ? q.box.bottom : q.box.top) + s2 * 5;
+      const pull = level ? 26 + 15 * (low++ % 5) : Math.max(24, Math.min(90, Math.abs(y2 - y1) * .5)), bar = Math.min(18, step - 2);
+      put({ cls: 'arrow combat blockline', line, keys, title: x.title, remove: x.remove, wide: 16 }, { d: `M${x1},${y1} C${x1},${y1 + s1 * pull} ${x2},${y2 + s2 * pull} ${x2},${y2}`, w: 3.5, colour, dash: '11 7', out: [p, q],
+        extra: [...(p.out ? [] : [['circle', { cx: x1, cy: y1, r: 5 }]]), ...(q.out ? [] : [['rect', { x: x2 - bar / 2, y: y2 - 3, width: bar, height: 6, rx: 2 }]])] });
+      if (x.part && !p.out) tag(x1, y1 + s1 * 15, partText([x.part]), COLORS[sideOf(S.cards[att])][1], keys, line, { from: att, to: x.a, split: x.split ? [x.split] : [] });
+      far = -s2;
+    });
+    if (list[0].back && !q.out) tag(q.x, far > 0 ? q.box.bottom : q.box.top, partText(list.map(x => x.back)), COLORS[list[0].side][1], all, `${list[0].a}>${att}`, { from: list.map(x => x.a).join(), to: att, title: 'Damage it takes' });
+  }
+  svg.replaceChildren(...edges, ...inks, ...hits, ...tags);
+  paintLines();
   arrowSig = spotsSig();
 }
 /* v28.1: where every line end is right now. If anything moved without a redraw (the top bar or a header changed height,
@@ -1841,6 +1977,7 @@ function drawArrows() {
 let arrowSig = '';
 const spotsSig = () => [...S.arrows, ...combatLines()].map(x => [x.a, x.b].map(id => { const s = arrowSpot(id); return s ? `${Math.round(s.x)},${Math.round(s.y)}` : '-'; }).join('>')).join('|');
 function watchArrows() {
+  watchLines();
   const ro = new ResizeObserver(moveArrows);
   ro.observe($('#board')); ro.observe(document.body);
   setInterval(() => { if ((S.arrows.length || combatLines().length) && !drag && !arrowFrame && spotsSig() !== arrowSig) drawArrows(); }, 400);
