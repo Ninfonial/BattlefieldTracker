@@ -462,12 +462,44 @@ function fitHeaders() {
   for (const { field, head, bar, fits } of list) { field.classList.remove('fitting'); if (!fits) head.after(bar); }
   fitQuick();
 }
-/* v43: with up to six reminder chips the top bar can need a row more. If it saves that row, each chip shows its number under its name. */
-function fitChips() {
-  const top = $('#top'), tall = (top.classList.remove('shortchips'), top.offsetHeight);
-  if (focus !== null || $('#phases').children.length < 2) return;
-  top.classList.add('shortchips');
-  if (top.offsetHeight >= tall) top.classList.remove('shortchips');
+/* v60: the top bar is one row. What is rarely used is always in ☰; when the row is too narrow, each reminder chip shows its number under its name and
+   then more goes into ☰, in this order. Card data and ☰ always stay. A button that is hidden anyway (PlayCommander) does not come into ☰. */
+const TOP_RARE = ['seating', 'owners', 'features', 'reset'];
+const TOP_FOLD = [['full'], ['dir'], ['destroyAll', 'exileAll'], ['find'], ['log'], ['smaller', 'bigger'], ['triggers'], ['selectmode']];
+const TOP_LAST = ['destroyAll', 'exileAll', 'reset'];   // under a line in ☰
+function fitTop() {
+  const top = $('#top'), away = id => $('#' + id)?.classList.add('away'), full = () => top.scrollWidth > top.clientWidth;
+  top.classList.remove('shortchips', 'wraps');
+  top.querySelectorAll('.away').forEach(n => n.classList.remove('away'));
+  if (focus !== null) return;   // full screen: the field's own bar (fitFull)
+  $('#players').closest('label').classList.add('away'); TOP_RARE.forEach(away);
+  if (full() && $('#phases').children.length > 1) top.classList.add('shortchips');
+  for (const ids of TOP_FOLD) { if (!full()) break; ids.forEach(away); }
+  if (full()) top.classList.add('wraps');   // rather two rows than a button out of reach
+  // No divider beside an empty group.
+  let open = true, mark = null;
+  for (const n of top.children) {
+    if (n.classList.contains('spacer')) { if (open) mark?.classList.add('away'); break; }
+    if (n.classList.contains('topsep')) { if (open) n.classList.add('away'); else { open = true; mark = n; } } else if (n.offsetWidth) open = false;
+  }
+}
+function topMenu() {
+  const r = $('#topmenu').getBoundingClientRect(), names = { dir: `Order: ${S.dir < 0 ? 'reversed' : 'clockwise'}`, full: '⛶ Full screen' };
+  // In ☰ because there is no room or it is rare, not because it is switched off.
+  const gone = n => { if (!n.classList.contains('away') || n.hidden) return false; n.classList.remove('away'); const seen = getComputedStyle(n).display !== 'none'; n.classList.add('away'); return seen; };
+  const list = [...$('#top').children].filter(n => n.matches('button') && gone(n)), item = n => { const b = btn(names[n.id] || n.textContent, inMenu(() => n.click()), { class: n.className.replace('away', ''), data: { press: n.id } }); b.disabled = n.disabled; return b; };
+  const sizes = list.some(n => n.id === 'smaller'), rest = list.filter(n => !['smaller', 'bigger', ...TOP_LAST].includes(n.id)), last = list.filter(n => TOP_LAST.includes(n.id));
+  let players = null;
+  if (gone($('#players').closest('label'))) {
+    players = $('#players').cloneNode(true); players.id = 'menuplayers'; players.value = S.players;
+    players.addEventListener('change', () => { closeCtx(); $('#players').value = players.value; $('#players').dispatchEvent(new Event('change')); });
+  }
+  menuAt(r.right, r.bottom + 4, 'Menu',
+    sizes ? el('div', { class: 'barrow' }, el('span', {}, 'Card size'), btn('A−', () => sizeStep(-1), { 'aria-label': 'Smaller cards' }), btn('A+', () => sizeStep(1), { 'aria-label': 'Bigger cards' })) : null,
+    players ? el('label', { class: 'barrow' }, el('span', {}, 'Players'), players) : null,
+    ...rest.map(item), last.length ? el('hr', { class: 'menusep' }) : null, ...last.map(item));
+  ctx.classList.add('topm');
+  putMenu(ctx, r.right - ctx.offsetWidth, r.bottom + 4);
 }
 let lifeBy = 5;
 function playerDialog(i) {
@@ -1006,7 +1038,7 @@ function setStep(i) {
 /* What comes with a new step. PlayCommander: also on the device of a teammate, when the other one pressed Next. */
 function stepChanged(left, i) {
   if (i >= MAIN1_STEP && !S.done[S.seq]?.lore) loreStep();
-  persist(); drawSteps(); clearNotices(); paintDue(); drawArrows();
+  persist(); drawSteps(); fitTop(); clearNotices(); paintDue(); drawArrows();
   const [, key, parts] = STEPS[i];
   if (left <= ATTACK_STEP && i > ATTACK_STEP) exaltedNow();   // v45
   if (i > DAMAGE_STEP) combatOver();   // v41
@@ -1026,7 +1058,7 @@ function nextStep() {
    picking a step or ▴ closes it again. Open or closed is not saved: it starts closed. */
 let stepsOpen = false;
 const nextLabel = now => now === STEPS.length - 1 ? endLabel() : now === DAMAGE_STEP && combatPending() ? 'Resolve damage' : 'Next';
-function openSteps(on) { stepsOpen = on; drawSteps(); fitHeaders(); fitChips(); drawArrows(); placeAlerts(); }
+function openSteps(on) { stepsOpen = on; drawSteps(); fitHeaders(); fitTop(); drawArrows(); placeAlerts(); }
 function drawSteps() {
   const bar = $('#steps'), pill = $('#steppill');
   const on = uses('phases');
@@ -2316,15 +2348,16 @@ async function sendSlowdowns() {
 }
 
 /* ---------- start ---------- */
-function renderExtras() { lossPaint.forEach(f => f()); drawSteps(); drawStack(); fitChips(); drawArrows(); fitFull(); paintDue(); paintPings(); paintSlashes(); drawTray(); }
+function renderExtras() { lossPaint.forEach(f => f()); drawSteps(); drawStack(); fitTop(); drawArrows(); fitFull(); paintDue(); paintPings(); paintSlashes(); drawTray(); }
 function initExtras() {
   PICKED = readStore(PICKED_STORE, {});
   $('#features').addEventListener('click', featuresDialog);
   $('#cleararrows').addEventListener('click', clearArrows);
+  $('#topmenu').addEventListener('click', topMenu);
   document.addEventListener('scroll', moveArrows, true);
   document.addEventListener('scroll', e => { if (!e.target.closest?.('.field, #alerts, #overlay')) placeAlerts(); }, true);
   new ResizeObserver(() => { fitManaTrays(); placeAlerts(); }).observe($('#board'));
-  window.addEventListener('resize', () => { fitHeaders(); fitChips(); fitManaTrays(); fitFull(); placeStack(); moveArrows(); drawTray(); placeAlerts(); });
+  window.addEventListener('resize', () => { fitHeaders(); fitTop(); fitManaTrays(); fitFull(); placeStack(); moveArrows(); drawTray(); placeAlerts(); });
   watchArrows();
   // A turn that changed during a drag: full screen follows once the card is let go.
   document.addEventListener('pointerup', () => setTimeout(() => { if (follow && focus !== null && followed !== S.active && !drag && !picking) render(); }, 0));

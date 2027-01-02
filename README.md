@@ -1,7 +1,7 @@
 # Battlefield Tracker
 Tablet/phone based MTG battlefield tracker for large in person games
 
-Out of the box it tracks the **battlefield only**. Life, commander damage, player counters, mana, phases, library and hand, and the stack are optional: switch on what you want under **Features** in the top bar.
+Out of the box it tracks the **battlefield only**. Life, commander damage, player counters, mana, phases, library and hand, and the stack are optional: switch on what you want under **Features** in the top bar's **☰**.
 
 > Built primarily for tablets and phones, installed as an app straight from the browser. No account, no store, no ads.
 
@@ -50,9 +50,10 @@ To refresh later, open **Card data → Update from Scryfall**. Do this once when
 ## How to play with it
 
 ### Set up
-- Choose **Players** (4 to 8) in the top bar.
+- The top bar is one row. **☰** at its right end has Players, Seating, Return to owners, Features and Reset game, and whatever does not fit on a narrower screen.
+- Choose **Players** (4 to 8) in **☰**.
 - Rename a field with **⋯ → Rename…** in its header. Tapping a player's name shows that field full screen (**9** on the keyboard shows the active player's field).
-- **Seating** matches the screen to your real table: pick seats on the left and right ends and how many sit along the top. Seats are numbered clockwise from the top left.
+- **Seating** (☰) matches the screen to your real table: pick seats on the left and right ends and how many sit along the top. Seats are numbered clockwise from the top left.
 - **A− / A+** make the cards on the fields smaller or larger so everyone can read them across the table. The hand, library, graveyard, exile and commander zone keep their size.
 - **Full screen** (**⛶** in a field's header, or tap the name) puts everything on one bar. **☰** at its right end holds the rest of the top bar.
   - **Follow** moves full screen to whoever's turn it is. You can still look at another player; it moves again at the next turn. Closing full screen switches it off.
@@ -72,6 +73,9 @@ Every field's header is one row: the player's dot and name (♛ on the monarch),
 ### Work with a card
 - **Point at a card** with a mouse, or hold a stylus just above it, to see it large on the other side of the screen. Works in windows too. Card backs and face-down cards stay hidden.
 - **Double-tap a card** (or double-click) to tap or untap it.
+- Every creature shows its power and toughness in the corner; a gold ring means other cards change it. A **Vehicle** shows it only while it is a creature.
+- **Crewed** on an enlarged Vehicle makes it an artifact creature until end of turn; tap it again to take that back. You tap the crew yourself.
+- **Hexproof** shows now and then as thin veils of light, **shroud** as violet mist, **ward** as two lights circling the card. Gained and lost abilities count.
 - **Tap a card** to enlarge it. From there: Tap/Untap, Counters, P/T, Add copy, Attach to…, Phase, Destroy, Exile, Blink, Remove; on a land also Earthbend. **More** has the rest: reminders, notes, face down, Becomes…, Types…, Choose printing…, Set base P/T….
 - **Press, hold a moment, then drag** to move a card to another field or section, or onto a pile in the strip.
 - **Drop a card on a creature** to attach an aura or equipment. Auras go with their host; equipment stays behind. Dropped on something already attached (say an Aura on a creature's Equipment), it goes on the creature underneath.
@@ -160,7 +164,7 @@ G, E, H, L, B and K also work over a card in your hand and over the top card of 
 
 ## Features you can switch on
 
-**Features** in the top bar holds every switch. Off hides a feature and keeps what it holds.
+**Features** in the top bar's **☰** holds every switch. Off hides a feature and keeps what it holds.
 
 | Feature | What it adds |
 |---|---|

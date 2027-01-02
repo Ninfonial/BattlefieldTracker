@@ -4,7 +4,7 @@ BATTLEFIELD TRACKER - QUICK START
 A big, readable board for in-person Commander games. Put a tablet or phone
 in the middle of the table so everyone can see every permanent, token,
 counter and graveyard. Life, mana, library and more are optional: see
-"Features" in the top bar.
+"Features" in the top bar's menu (the three lines).
 
 
 1. INSTALL (one time)
@@ -25,7 +25,7 @@ counter and graveyard. Life, mana, library and more are optional: see
 
 3. SET UP THE TABLE
 -------------------
- - Players menu (top bar): choose 4 to 8 players.
+ - Players (top bar, in the menu at its right end): choose 4 to 8 players.
  - Rename a field: ⋯ (in its header) → Rename….
  - Seating: match the screen to your real seats.
  - A- / A+: make cards smaller or larger so everyone can read them.
@@ -123,7 +123,7 @@ counter and graveyard. Life, mana, library and more are optional: see
    reminders for this turn. Tap them, or ignore them and end the turn.
    A card that says "if you gained life this turn" reminds only when you
    entered it, so change your life total before you end the turn.
- - "Features" in the top bar switches on life, commander damage, player
+ - "Features" in the top bar's menu switches on life, commander damage, player
    counters, mana, phases, library and hand, and the stack. Commander
    damage and player counters open from the small tab under the life total.
  - Point at a card with a mouse (or hold a stylus just above it) to see it

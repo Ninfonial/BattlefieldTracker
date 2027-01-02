@@ -8,7 +8,7 @@ const DESTROY = [['Artifacts', 'Artifact'], ['Creatures', 'Creature'], ['Enchant
 const SIZES = [54, 68, 84, 104, 128];
 const STORE = 'battlefield-state-v1';
 const MAX_PILE = 5;
-const VERSION = 59;
+const VERSION = 60;
 const COMPACT_AT = 11;       // this many identical tokens become one tile
 const MAX_LOG = 300, MAX_RECENT = 12, MAX_UNDO = 10, MAX_UNDO_CHARS = 40e6;
 const NOTE_PICKS = ['Goaded', 'Can\'t block', 'Can\'t attack', 'Doesn\'t untap'];
@@ -581,9 +581,26 @@ function typePanel(c) {
     ...list.map(x => {
       if (x.from !== 'by hand') return el('p', { class: 'where' }, typeText(x));
       const h = hand[++k], text = typeText(x).replace(' (by hand)', '');
-      return h ? el('div', { class: 'noterow keptboost typerowhand' }, el('span', {}, el('b', {}, text), el('small', {}, h.till === 'x' ? ' until removed' : ' until end of turn')),
+      return h && !h.cw ? el('div', { class: 'noterow keptboost typerowhand' }, el('span', {}, el('b', {}, text), el('small', {}, h.till === 'x' ? ' until removed' : ' until end of turn')),
         btn('✕', () => { change(() => { S.cards[id].types.splice(hand.indexOf(h), 1); if (!S.cards[id].types.length) delete S.cards[id].types; }, `${face(c).n}: types changed back`); showCard(id); }, { 'aria-label': `Remove: ${text}` })) : null;
     }));
+}
+/* v60: Crewed, on the enlarged card of a Vehicle: an artifact creature until end of turn, as an entry of c.types with `cw` (passTurn ends it). */
+const crewed = c => !!c.types?.some(x => x.cw);
+function crew(id) {
+  const c = S.cards[id], on = !crewed(c);
+  change(() => {
+    const k = S.cards[id];
+    k.types = [...(k.types || []).filter(x => !x.cw), ...(on ? [{ t: ['Creature'], ad: 1, till: 'e', cw: 1, at: newestTime() }] : [])];
+    if (!k.types.length) delete k.types;
+    k.group = newGroup(); dropFx(); normalize(); joinPile(k);   // normalize: its row first, then the stack there
+  }, `${face(c).n}: ${on ? 'crewed until end of turn' : 'no longer crewed'}`);
+}
+function crewRow(c) {
+  if (c.phased || c.fd || c.host || !hasTribe(c, 'Vehicle')) return null;
+  const on = crewed(c);
+  return el('div', { class: 'stationbox crewbox' }, btn('Crewed', () => { crew(c.id); showCard(c.id); }, { class: 'toggle crewbtn' + (on ? ' on' : ''), 'aria-pressed': String(on) }),
+    el('small', { class: 'where' }, on ? 'An artifact creature until end of turn.' : isCreature(c) ? 'A creature already, because of something else.' : 'Not a creature until crewed.'));
 }
 const LOST_SO_FAR = { has: id => !!TY?.get(id)?.lost, get: id => { const e = TY?.get(id); return e?.lost ? { t: -1, from: e.lost } : undefined; } };
 /* Cards that lose all abilities (Humility, Frogify): id → { t: when, from }. Their own rules count for nothing. */
@@ -2352,6 +2369,7 @@ function triggersDialog() {
   dialog('Triggers', el('div', { class: 'copylist tall' }, ...(blocks.length ? blocks : [el('p', { class: 'where' }, 'Nothing is flagged.')]),
       hand.length ? el('h3', { class: 'handhead' }, 'Check by hand') : null, ...hand),
     CardDB.ready && !CardDB.current ? btn('Update card data to flag cards automatically', dataDialog) : null);
+  pinHead();
 }
 /* Every line is one Undo step, so tapping a line undoes everything above it. Steps no longer kept cannot be reached. */
 function logDialog() {
@@ -2365,6 +2383,7 @@ function logDialog() {
   dialog('Game log', rows.length ? el('ol', { class: 'log' }, ...rows) : el('p', { class: 'where' }, 'Nothing yet.'),
     el('small', { class: 'hint' }, 'Newest first. Tap a line to go back to that point. Dimmed lines are too old to go back to.'));
   $('#overlay .dialog').classList.add('wide');
+  pinHead();
 }
 function goBackDialog(steps, line) {
   layerDialog(logDialog, 'Go back to this point?',
@@ -2556,6 +2575,25 @@ function openCtx(x, y, id, tile = null, handle = false) {
     if (tappable(ids).length > 1) buttons.splice(1, 0, btn('Tap / untap how many…', () => { closeCtx(); tapSomeDialog(ids); }));
   }
   ctx = placeMenu(x, y, sel.size > 1 ? `${sel.size} selected` : face(S.cards[id]).n, buttons);
+  groupMenu(ctx, x, y);
+}
+/* v60: the card menu in groups, each in rows of three (one or two left over share a row), so it is short enough not to scroll. */
+const MENU_GROUPS = [/^(Open|Tap|Untap|Phase)/, /^(Counters|Boost|Earthbend|Types|Note)/, /^(Destroy|Sacrifice|Exile|Blink)/, /^(To hand|Library|Move to|Remove)/, /./];
+function groupMenu(menu, x, y) {
+  const parts = MENU_GROUPS.map(() => []);
+  for (const b of menu.querySelectorAll(':scope > button')) parts[MENU_GROUPS.findIndex(g => g.test(b.textContent))].push(b);
+  parts.filter(l => l.length).forEach((list, k) => {
+    const threes = list.length === 4 ? 0 : Math.floor(list.length / 3) * 3, left = list.length - threes;
+    list.forEach((b, i) => { b.classList.toggle('t', i < threes); b.classList.toggle('w', left === 1 && i === list.length - 1); });
+    if (k) menu.append(el('hr', { class: 'menusep' }));
+    menu.append(...list);
+  });
+  menu.classList.add('grouped');
+  putMenu(menu, x, y);
+}
+function putMenu(menu, x, y) {
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
 }
 function placeMenu(x, y, title, buttons) {
   const menu = el('div', { id: 'ctx', role: 'menu' }, el('div', { class: 'ctxhead' }, title), ...buttons);
@@ -2700,7 +2738,9 @@ function badges(c, big = false) {
   const flags = flagKeys(waiting(c) ? NO_FLAGS : flagsOf(c));
   const holds = c.holds?.length || 0;
   const lost = [...new Set([...lostKw(c), ...[...fx.lk.keys()].filter(k => printedKw(c).includes(k))])];
-  if (!modified(c) && !tax && !c.fd && loy === null && !ptShown(c) && !flags.length && !holds && !c.ctype && !lost.length && !c.orig && !c.notes?.length && !c.atk && !c.back && !c.blk && !c.dmg) return null;
+  // v60: every creature shows its size; a Vehicle only while it is a creature. The enlarged card: as before, only when something changed it.
+  const pt = c.fd || (ptShown(c) || !big && !waiting(c) && isCreature(c)) && (hasPT(c) || isCreature(c)) && !stationOff(c) && (big || isCreature(c) || !hasTribe(c, 'Vehicle'));
+  if (!modified(c) && !tax && loy === null && !pt && !flags.length && !holds && !c.ctype && !lost.length && !c.orig && !c.notes?.length && !c.atk && !c.back && !c.blk && !c.dmg) return null;
   const b = el('div', { class: 'badges' });
   if (flags.length) b.append(el('span', { class: 'chip trig' }, `⏰ ${flags.map(k => PHASES[k][0]).join(' ')}`));
   if (c.atk) b.append(el('span', { class: 'chip atk', title: attackTarget(c) ? `Attacking ${targetName(attackTarget(c))}` : 'Attacking' }, '⚔ ATK'));
@@ -2730,7 +2770,7 @@ function badges(c, big = false) {
     `● ${Math.abs(c.counters)}× ${c.counters > 0 ? '+1/+1' : '-1/-1'}`));
   if (c.dp || c.dt) b.append(el('span', { class: 'chip mod' }, `mod ${signed(c.dp)}/${signed(c.dt)}`));
   // A face-down card has no printed P/T on show, so its 2/2 is always written out.
-  if (c.fd || ptShown(c) && (hasPT(c) || isCreature(c)) && !stationOff(c)) b.append(el('span', { class: 'pt' + (fx.dp || fx.dt || fx.sb ? ' fx' : ''), ...(big && !c.fd ? { onclick: () => whyDialog(c.id), title: 'Why this number?' } : {}) }, big ? currentPT(c) : badgePT(c)));
+  if (pt) b.append(el('span', { class: 'pt' + (fx.dp || fx.dt || fx.sb ? ' fx' : ''), ...(big && !c.fd ? { onclick: () => whyDialog(c.id), title: 'Why this number?' } : {}) }, big ? currentPT(c) : badgePT(c)));
   return b;
 }
 /* Effects from other cards: one solid colour for one effect, half and half for two, colour-wheel slices for more.
@@ -2953,6 +2993,7 @@ function render() {
     btn('Cancel', () => { exiling = null; render(); }));
   // v28.1: the banner and the selection bar above change the board's place, so the lines are drawn again after them.
   drawArrows();
+  paintAuras();   // v60: hexproof, shroud, ward (aura.js)
   motionGo(moved);
 }
 
@@ -3136,6 +3177,13 @@ function paintCaution() {
   $('#caution').style.top = `${Math.round(Math.max(...bottoms)) + 6}px`;
 }
 function dialog(title, ...content) { layerDialog(null, title, ...content); }
+/* v60: title and Close stay at the top of the window that is open, only its list scrolls. */
+function pinHead() {
+  const d = $('#overlay .dialog');
+  d.querySelector(':scope > .cancel')?.remove();
+  d.prepend(el('div', { class: 'stickyhead' }, d.querySelector('h2'), btn('Close', dismiss)));
+  d.classList.add('pinned');
+}
 function layerDialog(back, title, ...content) {
   openId = null;
   overlay('center', el('div', { class: 'dialog', role: 'dialog', 'aria-label': title },
@@ -3694,12 +3742,13 @@ function showCard(id) {
       btn('−', redo(() => change(() => { const x = S.cards[id]; x.dmg = Math.max(0, (x.dmg || 0) - 1); if (!x.dmg) delete x.dtd; }, null, `dmg${id}`)), { 'aria-label': 'Less damage', disabled: c.dmg ? false : '' }),
       btn('+', redo(() => change(() => { const x = S.cards[id]; x.dmg = (x.dmg || 0) + 1; }, null, `dmg${id}`)), { 'aria-label': 'More damage' })) : null,
     stationRow,
+    solid ? crewRow(c) : null,
     typeRow,
     boostable([id]).length ? btn('Boost…', () => boostDialog([id], face(c).n), { class: 'boostbtn' }) : null,
     canBend(c) ? btn('Earthbend…', () => bendDialog(id, () => showCard(id)), { class: 'bendbtn' }) : null,
     c.hid ? btn(`Turn face up (${c.hid.n})`, redo(() => change(() => showAgain(S.cards[id]))), { class: 'add' })
     : c.fd ? btn('Turn face up', () => { closeOverlay(); openSearch(c.field, false, false, { title: 'Turn face up: which card?', onPick: entry => turnFaceUp(id, entry) }); }, { class: 'add' }) : null,
-    solid || c.faces.length > 1 ? el('div', { class: 'actions row3' },
+    solid || c.faces.length > 1 ? el('div', { class: 'actions row3' + (solid ? ' tapphase' : '') },
       solid ? btn(c.tapped ? 'Untap' : 'Tap', redo(() => change(() => { S.cards[id].tapped = !S.cards[id].tapped; }))) : null,
       solid ? btn(c.phased ? 'Phase in' : 'Phase out', redo(() => togglePhase(id)), { class: 'phasebtn', disabled: phasedByHost ? '' : false,
         title: phasedByHost ? 'Phased out with the card it is attached to' : false }) : null,
@@ -3710,9 +3759,9 @@ function showCard(id) {
       solid ? btn('Exile', () => { closeOverlay(); identifyThen(id, () => change(() => removeCards([id], 'exile'))); }, { class: 'exilebtn' }) : null,
       btn('Remove', () => { closeOverlay(); change(() => removeCards([id])); })),
     solid ? el('div', { class: 'actions row3 blinks' }, ...blinkButtons([c], fn => () => { closeOverlay(); fn(); })) : null,
-    c.fd ? null : btn('Add copy', () => copyDialog(id), { class: 'add' }),
     solid && uses('library') ? el('div', { class: 'actions row3' }, ...[['hand', 'To hand'], ['top', 'Library top'], ['bottom', 'Library bottom']].map(([dest, label]) =>
       btn(label, () => { closeOverlay(); binDrop([id], dest); }, { class: 'zonebtn' }))) : null,
+    c.fd ? null : btn('Add copy', () => copyDialog(id), { class: 'add copybtn' }),
     more,
     c.fd ? null : textPanel(c.o, c.face),
     c.fd ? null : tokenMaker(c),
@@ -3721,6 +3770,9 @@ function showCard(id) {
       ...attached.map(a => el('div', {}, btn(face(a).n, () => showCard(a.id), { class: 'link' }),
         btn('Detach', redo(() => detach(a.id)))))) : null,
     btn('Close', closeOverlay, { class: 'cancel' }));
+  // v60: a caption above each group.
+  for (const [q, text] of [['.ctrrow, .dmgrow, .stationbox, .boostbtn', 'Counters, damage and boosts'], ['.tapphase', 'Tap and phase'], ['.leave', 'Leave the battlefield'], ['.copybtn, .morebox', 'More']])
+    [...panel.children].find(n => n.matches(q))?.before(el('div', { class: 'mcap' }, text));
   if (bareId !== id) bareId = null;
   const big = el('div', { class: 'big' + cardClass(c) + (bareId ? ' bare' : ''), data: { id } }, cardImage(c, true), badges(c, true), fxBadge(c), ownerDot(c), tokenBadge(c), creatureBadge(c), commanderBadge(c), markTag(c), legBadge(c), phaseTag(c));
   const bare = btn(bareId ? 'Show badges' : 'Hide badges', () => {

@@ -60,7 +60,7 @@ button:disabled { opacity:.35; }
 .chip { font-size:max(10px, calc(var(--cw) * .13)); padding:0 3px; }
 .counter { background:#3fa46a; color:#04150a; } .counter.neg { background:#e0626c; color:#1d0406; }
 .mod { background:#5aa2e8; color:#04111f; }
-.pt { font-size:max(13px, calc(var(--cw) * .216)); padding:1px 4px; background:#fff; color:#000; }
+.pt { font-size:max(9.1px, calc(var(--cw) * .1512)); padding:.7px 2.8px; border-radius:3.5px; background:#fff; color:#000; }
 .card.attached.hasmod .badges { justify-content:flex-start; flex-direction:row; flex-wrap:wrap; align-items:flex-start; justify-content:flex-end; }
 .card.attached .badges .chip, .card.attached .badges .pt { font-size:10px; }
 /* v31: tucked attachments. The host keeps its size; one thin tab per attachment peeks out of its right edge (bottom edge when tapped). */
@@ -112,7 +112,7 @@ button:disabled { opacity:.35; }
 .status { margin:0; }
 .view { display:flex; gap:14px; width:100%; height:100%; align-items:center; justify-content:center; }
 .big { position:relative; flex:none; width:min(52vw, calc((100dvh - 80px) / 1.396), 520px); aspect-ratio:5 / 6.98; touch-action:none; }
-.big .badges { padding:8px; gap:5px; } .big .chip { font-size:18px; padding:2px 8px; } .big .pt { font-size:34px; padding:2px 12px; }
+.big .badges { padding:8px; gap:5px; } .big .chip { font-size:18px; padding:2px 8px; } .big .pt { font-size:34px; padding:2px 12px; border-radius:5px; }
 .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; width:380px; max-height:100%; overflow:auto; display:flex; flex-direction:column; gap:8px; }
 .panel p { margin:0; } .where { color:var(--dim); } .now { font-size:22px; font-weight:800; } .now small { display:block; font-size:12px; font-weight:400; color:var(--dim); }
 .stepper { display:grid; grid-template-columns:1fr 48px 52px 48px; align-items:center; text-align:center; gap:4px; } .stepper span { text-align:left; }
@@ -933,3 +933,73 @@ body.onefield #board { padding-top:max(6px, env(safe-area-inset-top)); }
 @keyframes slashcut { from { clip-path:polygon(100% 0, 100% 0, 100% 0); } to { clip-path:polygon(100% -110%, 100% 110%, -110% 110%, -110% 0%); } }
 @keyframes slashfade { from { opacity:1; } to { opacity:0; } }
 @media (prefers-reduced-motion:reduce) { .slash g { clip-path:none; animation-name:none, slashfade; } }
+
+/* ---------- v60: looks ---------- */
+/* One-row top bar. Buttons moved into a field's bar (full screen) are not in #top, so they keep their own look there. */
+#topmenu, #top .topsep { display:none; }
+body:not(.onefield) #top { flex-wrap:nowrap; gap:5px; padding:5px 8px; padding-top:max(5px, env(safe-area-inset-top)); }
+body:not(.onefield) #top.wraps { flex-wrap:wrap; }
+#top > :not(.spacer) { flex:none; } #top > button { white-space:nowrap; }
+#top > button:not(.reversed) { background:transparent; border-color:transparent; }
+#top > button:not(.reversed):is(#smaller, #bigger, #undo, #redo, #topmenu, #stackbtn, #cleararrows, #data) { background:#252a34; border-color:var(--line); }
+#top > button.danger:not(.reversed) { background:color-mix(in srgb, var(--danger) 45%, transparent); }
+#top > button.exilebtn:not(.reversed) { background:color-mix(in srgb, #5a4a8c 50%, transparent); }
+#top > button.stackbtn:not(.reversed):not(#_) { background:#6a4a7d; }
+#top > #selectmode[aria-pressed="true"]:not(#_) { background:var(--accent); }
+body:not(.onefield) #top > .topsep { display:block; width:1px; height:22px; margin:0 4px; background:#3a4150; }
+body:not(.onefield) #top > .away { display:none; }
+body:not(.onefield) #topmenu { display:block; min-width:42px; }
+#top > #smaller, #top > #undo { border-radius:8px 0 0 8px; } #top > #bigger, #top > #redo { border-radius:0 8px 8px 0; margin-left:-6px; }
+#ctx.topm { display:grid; grid-template-columns:1fr 1fr; width:min(320px, calc(100vw - 8px)); }
+#ctx.topm :is(.ctxhead, .barrow, .menusep, [data-press="reset"]) { grid-column:1 / -1; max-width:none; } #ctx.topm [data-press="reset"] { color:#f09595; }
+/* Thin dark scrollbars (PC; a tablet has its own) */
+body, body * { scrollbar-width:thin; scrollbar-color:#454c5b transparent; }
+/* Pointing, pressing, keyboard focus: a wash inside works on every button color */
+button, select { transition:box-shadow .12s, border-color .12s; }
+@media (hover:hover) {
+  button:not(:disabled):hover, select:hover { box-shadow:inset 0 0 0 99px #ffffff17; border-color:#566075; }
+  .pilecard:hover { outline:2px solid #8b94a8; outline-offset:1px; }
+}
+button:not(:disabled):active { box-shadow:inset 0 0 0 99px #00000045; border-color:#566075; transition-duration:0s; }
+:focus-visible { outline:2px solid #8cc6ff; outline-offset:2px; } :is(#ctx, .results, .log, .copylist) :focus-visible { outline-offset:-2px; }
+/* Whose turn it is */
+.field.active { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent), 0 0 16px 1px #e0b54a59; }
+.field.active > header { background:linear-gradient(#e0b54a42, #e0b54a1c), color-mix(in srgb, var(--pc, transparent) 7%, var(--panel)); box-shadow:inset 0 4px 0 var(--accent); }
+.field.active > header .name { color:#ffe3a0; }
+/* Digits of one width; the card menu and the enlarged card in groups */
+body, button, input, select, output { font-variant-numeric:tabular-nums; }
+#ctx.grouped { display:grid; grid-template-columns:repeat(6, 1fr); gap:4px; width:min(318px, calc(100vw - 8px)); padding:8px; }
+#ctx.grouped > * { grid-column:span 3; min-width:0; } #ctx.grouped > .t { grid-column:span 2; text-align:center; padding-inline:4px; }
+#ctx.grouped > :is(.ctxhead, .menusep, .w) { grid-column:1 / -1; max-width:none; } #ctx.grouped .menusep { margin:3px 0; border-color:#3f4655; }
+.mcap { margin:6px 0 0; padding-top:9px; border-top:1px solid #3f4655; font-size:12px; font-weight:600; color:var(--dim); } .panel > .mcap + * { margin-top:-2px; }
+/* Title and Close stay, only the list scrolls; its headings stay while their part scrolls by */
+.stickyhead { display:flex; align-items:center; gap:8px; } .stickyhead h2 { flex:1; }
+.dialog.pinned { overflow:hidden; padding-bottom:10px; } .dialog.pinned .stickyhead { padding-bottom:8px; border-bottom:1px solid var(--line); }
+.dialog.pinned > :is(.copylist, .log) { flex:0 1 auto; min-height:0; max-height:none; overflow-y:auto; }
+.dialog.pinned .copylist h3 { position:sticky; top:0; z-index:1; margin:0; padding:7px 0 5px; background:var(--panel); }
+.pilegroup h3 { position:sticky; top:0; z-index:6; margin-top:0; padding:5px 0; background:var(--panel); }
+
+/* Hexproof, shroud and ward (aura.js). Only transform and opacity move, so the browser's compositor does the work. */
+.aura { position:absolute; inset:0; pointer-events:none; container-type:size; border-radius:5% / 3.6%; z-index:0; }
+.aura * { position:absolute; display:block; } .aura i { animation-delay:var(--d, 0s); }
+.aura .auraclip { inset:0; border-radius:inherit; overflow:hidden; }
+.aura.came { animation:auracome .7s ease-out; }
+@keyframes auracome { from { opacity:0; } }
+.hy .glow { inset:0; border-radius:inherit; box-shadow:0 0 0 max(1px, 1.2cqw) #8fe9d6, 0 0 7cqw 1.5cqw #4ff0d066; opacity:.75; }
+.hy .wake { inset:0; border-radius:inherit; opacity:0; } .hy .bloom { box-shadow:0 0 11cqw 2.5cqw #8dffe78c, 0 0 24cqw 5cqw #a99bff55; }
+.hy .film { inset:0; background:radial-gradient(ellipse 75% 65% at 50% 50%, #bffff000 45%, #a5ffeb5c 100%); }
+.hy .veil { left:50%; top:50%; width:190cqw; height:285cqw; margin:-142.5cqw 0 0 -95cqw; background:center/100% 100%; }
+.hy .v1 { background-image:url("aura-veil1.webp"); opacity:.85; } .hy .v2 { background-image:url("aura-veil2.webp"); opacity:.68; }
+.hy .dust { inset:-6% 0; opacity:0; background:center/100% 100%; } .hy .d1 { background-image:url("aura-dust1.webp"); } .hy .d2 { background-image:url("aura-dust2.webp"); }
+.sh .glow { inset:0; border-radius:inherit; box-shadow:0 0 0 max(1px, 1.2cqw) #7a5cc0, 0 0 10cqw 4cqw #6a3fd0cc, 0 0 22cqw 6cqw #4a1f9a88; animation:shglow 10s ease-in-out infinite; }
+@keyframes shglow { 0%, 100% { opacity:.7; } 50% { opacity:1; } }
+.sh .film { inset:0; background:radial-gradient(ellipse 62% 56% at 50% 46%, #2a124800 35%, #2a124880 100%); }
+.sh .mist { top:0; left:0; width:200%; height:100%; background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='280'%3E%3Cfilter id='f' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.012 .022' numOctaves='3' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .74 0 0 0 0 .62 0 0 0 0 1 3.4 0 0 0 -1.35'/%3E%3C/filter%3E%3ClinearGradient id='g' x2='0' y2='1'%3E%3Cstop offset='.07' stop-color='%23333'/%3E%3Cstop offset='.16' stop-color='%23fff'/%3E%3Cstop offset='.8' stop-color='%23fff'/%3E%3Cstop offset='.91' stop-color='%23333'/%3E%3C/linearGradient%3E%3Cmask id='k'%3E%3Crect width='200' height='280' fill='url(%23g)'/%3E%3C/mask%3E%3Cg mask='url(%23k)'%3E%3Crect width='200' height='280' filter='url(%23f)'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 50% 100%; }
+.sh .m1 { opacity:.42; animation:shmist 12s linear infinite; } .sh .m2 { opacity:.26; animation:shmist 20s linear infinite reverse; }
+@keyframes shmist { to { transform:translateX(-50%); } }
+/* Ward: --wt = seconds for one turn (aura.js WARD_TURN), --l = tail length. Nothing is drawn between the two lights. */
+.wa { --l:calc(42% * .95); --wt:20s; }
+.wa .ring { inset:-4cqw; border-radius:7% / 5%; padding:max(2.5px, 2.4cqw); overflow:hidden; -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask:linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.wa .ring b { left:50%; top:50%; width:200cqh; height:200cqh; margin:-100cqh 0 0 -100cqh; background:conic-gradient(#cfdcff00 0 calc(50% - var(--l)), #cfdcff calc(50% - var(--l) * .38), #fff calc(50% - var(--l) * .07) 50%, #cfdcff00 50.6% calc(100% - var(--l)), #cfdcff calc(100% - var(--l) * .38), #fff calc(100% - var(--l) * .07) 99.4%, #cfdcff00 100%); animation:waturn var(--wt) linear infinite; animation-delay:var(--r, 0s); }
+@keyframes waturn { to { transform:rotate(1turn); } }
+@media (prefers-reduced-motion:reduce) { .aura, .aura * { animation:none !important; } .hy .wake { opacity:.6; } button, select { transition:none; } }
