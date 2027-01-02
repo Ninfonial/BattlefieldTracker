@@ -1156,7 +1156,7 @@ function libMany(i, ats, dest, random = false) {
 /* A grid of cards; each is { o, at, n } and a tap calls pick.
    extra.menu(x, event): a right-click with the mouse on a card. extra.ticks {has(x), flip(x)}: a tick box on every card (v23). */
 const zoneGrid = (list, pick, chosen = null, src = null, extra = {}) => el('div', { class: 'pilebody' }, list.length ? el('div', { class: 'pilegrid' }, ...list.map(x => {
-  const s = stub(x.o, src?.i ?? null), ticked = !!extra.ticks?.has(x);
+  const s = stub(x.o, (src || extra.from)?.i ?? null), ticked = !!extra.ticks?.has(x);
   const card = el('button', { type: 'button', class: 'pilecard' + (chosen?.has(x.at) || ticked ? ' chosen' : ''), data: { at: x.at, ...(src || {}) }, 'aria-label': src?.back ? 'Card in hand' : s.n, onclick: () => pick(x) },
     src?.back ? cardBack() : cardImage(s), x.n > 1 ? el('span', { class: 'times' }, `×${x.n}`) : null);
   if (extra.menu) card.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); if (lastPointer === 'mouse') extra.menu(x, e); });
@@ -1327,7 +1327,7 @@ function handView(i) {
     return overlay('center', zoneShell('Hand', 'Hand', i,
       el('p', { class: 'status' }, `${ten ? 'Return' : 'Put'} ${b.need} card${b.need > 1 ? 's' : ''} ${ten ? 'to the library' : 'on the bottom'}: ${b.picked.size} picked.`),
       el('div', { class: 'pileactions' }, btn(ten ? 'Return and shuffle' : 'Put on the bottom', finishBottom, { class: 'add', id: 'bottomdone', disabled: b.picked.size === b.need ? false : '' }), btn('Back', () => { bottoming = null; handView(i); })),
-      zoneGrid(list, x => { b.picked.has(x.at) ? b.picked.delete(x.at) : b.picked.size < b.need && b.picked.add(x.at); handView(i); }, b.picked)),
+      zoneGrid(list, x => { b.picked.has(x.at) ? b.picked.delete(x.at) : b.picked.size < b.need && b.picked.add(x.at); handView(i); }, b.picked, null, { from: { src: 'hand', i } })),
       () => { bottoming = null; closeOverlay(); });
   }
   const rule = mullRule(), nextCost = rule === 'cmdr' ? S.mull[i] ?? 0 : 0, back = opening ? owed(i) : 0;
